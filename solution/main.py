@@ -94,6 +94,7 @@ def main() -> None:
     options = argparse.ArgumentParser()
     options.add_argument("--demo", action="store_true", help="invented people, and a clock you can move")
     options.add_argument("--file", help="where to save (resourcehub.db, or demo.db with --demo)")
+    options.add_argument("--host", default="127.0.0.1", help="who can reach it: 127.0.0.1 is this machine only")
     options.add_argument("--port", type=int, default=8000)
     options.add_argument("--no-log", action="store_true", help="only to measure what the log costs")
     given = options.parse_args()
@@ -103,12 +104,14 @@ def main() -> None:
         app = build(database, DemoClock(database, DEMO_START), counted_codes(next_code(database)), "demo-operator", log)
         print(f"Demo. Sign in as ana@example.com, ben@example.com or cal@example.com with {DEMO_PASSWORD}")
     else:
-        operator_key = os.environ.get("OPERATOR_KEY") or secrets.token_urlsafe(16)
+        operator_key = os.environ.get("OPERATOR_KEY")
+        if not operator_key:                    # one that you chose is never printed: Docker keeps what we print
+            operator_key = secrets.token_urlsafe(16)
+            print(f"The operator's key for settle.py is {operator_key}")
         app = build(database, SystemClock(), random_code, operator_key, log)
-        print(f"The operator's key for settle.py is {operator_key}")
     start_sweep(app.state.catalog, log=log)
-    print(f"ResourceHub is open on http://127.0.0.1:{given.port} and saves in {file}. Ctrl+C closes it.", flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=given.port, log_level="warning", proxy_headers=False)   # a visitor cannot say where they come from
+    print(f"ResourceHub is open on http://{given.host}:{given.port} and saves in {file}. Ctrl+C closes it.", flush=True)
+    uvicorn.run(app, host=given.host, port=given.port, log_level="warning", proxy_headers=False)   # a visitor cannot say where they come from
 
 
 if __name__ == "__main__":

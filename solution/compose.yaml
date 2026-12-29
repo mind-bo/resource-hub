@@ -1,0 +1,19 @@
+name: resourcehub
+
+services:
+  a: &copy                                  # remember this block as "copy"
+    build: .
+    image: resourcehub
+    command: ["--demo"]
+    environment: ["OPERATOR_KEY"]           # passed on from your shell or .env, if it is set there
+    ports: ["127.0.0.1:8001:8000"]          # your machine : container
+    volumes: ["a-data:/data"]
+
+  b:
+    <<: *copy                               # the same, except for the two lines below
+    ports: ["127.0.0.1:8002:8000"]
+    volumes: ["b-data:/data"]
+
+volumes:
+  a-data:
+  b-data:

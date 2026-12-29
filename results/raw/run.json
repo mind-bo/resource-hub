@@ -1,26 +1,7 @@
 {
  "groups": {
-  "browser": {
-   "began": "2026-12-28 20:52 UTC",
-   "files": [
-    "test_browser.py"
-   ],
-   "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "951c3d9b7c48"
-  },
-  "races": {
-   "began": "2026-12-28 20:52 UTC",
-   "files": [
-    "test_races.py",
-    "test_crash.py",
-    "test_api.py",
-    "test_same_request.py"
-   ],
-   "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "951c3d9b7c48"
-  },
   "lists": {
-   "began": "2026-12-28 20:52 UTC",
+   "began": "2026-12-28 21:05 UTC",
    "files": [
     "test_lists.py",
     "test_upgrade.py",
@@ -28,10 +9,10 @@
     "test_twice.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "951c3d9b7c48"
+   "code": "2ebdd422292d"
   },
   "rest": {
-   "began": "2026-12-28 20:52 UTC",
+   "began": "2026-12-28 21:05 UTC",
    "files": [
     "test_accounts.py",
     "test_cache.py",
@@ -50,30 +31,45 @@
     "test_restart.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "951c3d9b7c48"
+   "code": "2ebdd422292d"
+  },
+  "races": {
+   "began": "2026-12-28 21:05 UTC",
+   "files": [
+    "test_races.py",
+    "test_crash.py",
+    "test_api.py",
+    "test_same_request.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "2ebdd422292d"
+  },
+  "browser": {
+   "began": "2026-12-28 21:05 UTC",
+   "files": [
+    "test_browser.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "2ebdd422292d"
+  },
+  "container": {
+   "began": "2026-12-28 21:10 UTC",
+   "files": [
+    "test_container.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "2ebdd422292d"
   }
  },
  "runs": [
   [
-   "77bce26a9775",
-   "2026-12-26 22:40 UTC, browser, lists, races, rest: 1,970 passed"
+   "43f4331ba570",
+   "2026-12-28 14:26 UTC, browser, lists, races, container, rest: 1,987 passed"
   ],
   [
-   "7abdcb225a51",
-   "2026-12-27 02:00 UTC, browser, lists, races, rest: 1,972 passed"
-  ],
-  [
-   "fc1c8a1aa4e1",
-   "2026-12-27 21:59 UTC, browser, lists, races, rest: 1,973 passed"
-  ],
-  [
-   "5292435372de",
-   "2026-12-28 14:42 UTC, browser, lists, races, rest: 1,974 passed"
-  ],
-  [
-   "951c3d9b7c48",
-   "2026-12-28 20:52 UTC, browser, lists, races, rest: 1,992 passed"
+   "2ebdd422292d",
+   "2026-12-28 21:05 UTC, browser, lists, races, container, rest: 2,005 passed"
   ]
  ],
- "code": "951c3d9b7c48"
+ "code": "2ebdd422292d"
 }

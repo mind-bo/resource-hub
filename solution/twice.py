@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.cookiejar import CookieJar
 from itertools import combinations
 from pathlib import Path
@@ -137,6 +137,30 @@ def promised_twice(files: list[Path]) -> set[str]:
             if any(overlaps(*one, *other) for one, other in combinations(periods, 2))}
 
 
+def prepare_running(addresses: list[str], drills: int) -> list[str]:
+    """The same start as prepare, for two copies that run already: asked for over HTTP, as Ana would."""
+    codes = []
+    for address in addresses:
+        ana = Browser().sign_in(address, "ana")
+
+        def ask(method: str, path: str, body: dict | None = None) -> dict:
+            status, answer, _ = ana.ask(method, address + path, body)
+            if status != 200:
+                raise SystemExit(f"{address}{path}: {answer}")
+            return answer
+
+        now = datetime.fromisoformat(ask("GET", "/api/demo")["now"])
+        if (early := (SATURDAY.replace(hour=14) - now) // timedelta(minutes=1)) > 0:
+            ask("POST", "/api/demo/wait", {"minutes": early})
+        codes.append([ask("POST", "/api/items", DRILL | {"time_zone": "America/Detroit"})["code"] for _ in range(drills)])
+        for code in codes[-1]:
+            ask("POST", f"/api/items/{code}/windows", {"start": "2027-01-09T09:00", "end": "2027-01-09T18:00"})
+            ask("POST", f"/api/items/{code}/steps/borrow-now-on")
+    if codes[0] != codes[1]:
+        raise SystemExit("The two copies count their items differently. Start with new volumes: docker compose down -v")
+    return codes[0]
+
+
 # --- what else goes wrong ---
 
 def other_faults(a: str, b: str, drill: str) -> Iterator[str]:
@@ -169,7 +193,14 @@ def main() -> None:
     options = argparse.ArgumentParser()
     options.add_argument("--rounds", type=int, default=100)
     options.add_argument("--ports", type=int, nargs=2, default=[8001, 8002])
+    options.add_argument("--at", nargs=2, metavar="ADDRESS", help="use two copies that run already, such as two containers")
     given = options.parse_args()
+    if given.at:
+        rounds = race(*given.at, prepare_running(given.at, given.rounds))
+        winners = Counter(sum(status == 200 and answer["state"] == "Confirmed" for status, answer, _ in answers)
+                          for answers in rounds)
+        print(f"{len(rounds)} rounds. Confirmed: nobody {winners[0]}, one {winners[1]}, both {winners[2]}")
+        return
     folder = Path("twice")
     folder.mkdir(exist_ok=True)
     for old in folder.glob("*.*"):

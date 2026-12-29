@@ -1,4 +1,4 @@
-title = "Challenge 9, multiple server instances"
+title = "Challenge 9.5, containerization"
 
 [groups.browser]
 files = ["test_browser.py"]
@@ -9,6 +9,65 @@ files = ["test_lists.py", "test_upgrade.py", "test_fill.py", "test_twice.py"]
 
 [groups.races]
 files = ["test_races.py", "test_crash.py", "test_api.py", "test_same_request.py"]
+
+[groups.container]
+files = ["test_container.py"]
+needs = ["docker"]
+alone = true
+
+[[checks]]
+name = "One command"
+test = "test_container.py::test_one_command_starts_everything_on_a_new_machine"
+done = "The folder was copied to a new place, our image was removed, and the one command ran with a PATH on which there was only docker. Then Ana signed in at both copies."
+expected = "Both copies answer her, and both ports are open on 127.0.0.1 only."
+
+[[checks]]
+name = "The page"
+test = "test_container.py::test_both_copies_serve_every_file_of_the_page"
+done = "Every file under web/ was asked for at both ports and compared with the folder. Then copy b was asked again with the ETag that copy a had given."
+expected = "The same bytes and the same ETag, and the answer 304 to the last question. None is different."
+
+[[checks]]
+name = "The known fault"
+test = "test_container.py::test_two_containers_still_promise_the_same_slot_twice"
+done = "Ben asked container a and Cal container b for the same drill until 5 PM, for 100 drills. The files were copied out of the volumes and read."
+expected = "A wanted failure: both are confirmed in all 100 rounds, and all 100 drills are promised twice, against BR-04. The test passes because the product fails, and Challenge 10 turns it round. Each file by itself promises nothing twice."
+
+[[checks]]
+name = "Data stays"
+test = "test_container.py::test_the_data_outlives_the_container_but_not_the_volume"
+done = "Ana listed an item at copy a. The container was killed, removed and started again. Then everything was started again after down, and after down -v."
+expected = "There, there, and gone."
+
+[[checks]]
+name = "A polite stop"
+test = "test_container.py::test_a_polite_stop_finishes_the_request_under_way"
+done = "Half a request was sent, then the container was told to stop, and two seconds later the other half was sent."
+expected = "The request is answered and saved, and the program ends with exit code 0. 137 would mean that it was killed."
+
+[[checks]]
+name = "Not root"
+test = "test_container.py::test_the_program_is_not_root_and_cannot_change_itself"
+done = "Inside the container, the user was asked for, and /app/main.py was opened for writing."
+expected = "A user that is not root, and no permission."
+
+[[checks]]
+name = "Nothing leaks"
+test = "test_container.py::test_nothing_of_this_machine_is_in_the_image"
+done = "Two database files, two logs and a .env with a secret lay in the folder when the image was built."
+expected = "All of our program and its page is in the image, and none of those files. The secret is not in its description or its history either."
+
+[[checks]]
+name = "The key is not printed"
+test = "test_container.py::test_the_operators_key_works_and_is_never_printed"
+done = "A container was started with an operator's key of our own. Then settle.py ran in it."
+expected = "The tool works, and docker logs does not show the key."
+
+[[checks]]
+name = "Time zones"
+test = "test_container.py::test_the_time_zone_names_that_browsers_send_are_known"
+done = "An item was listed with each of three time zone names. Two of them are older names."
+expected = "200 for each."
 
 [[checks]]
 name = "The same slot twice"
