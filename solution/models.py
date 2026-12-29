@@ -1,0 +1,208 @@
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from zoneinfo import ZoneInfo
+
+
+class Refused(Exception):
+    """A step the rules do not allow. Nothing has changed."""
+
+
+class ItemState(StrEnum):
+    IN_SERVICE = "In service"
+    AWAITING_INSPECTION = "Awaiting inspection"
+    MAINTENANCE = "Maintenance"
+    MISSING = "Missing"
+    RETIRED = "Retired"
+
+
+class ReservationState(StrEnum):
+    PENDING = "Pending"
+    CONFIRMED = "Confirmed"
+    FULFILLED = "Fulfilled"
+    DECLINED = "Declined"
+    CANCELLED = "Cancelled"
+    EXPIRED = "Expired"
+
+
+class LoanState(StrEnum):
+    ACTIVE = "Active"
+    RETURN_CLAIMED = "Return claimed"
+    DISPUTED = "Disputed"
+    RETURNED = "Returned"
+    LOST = "Lost"
+
+
+class ReservationKind(StrEnum):
+    BORROW_NOW = "Borrow now"
+    BOOK_FOR_LATER = "Book for later"
+
+
+class EndReason(StrEnum):
+    WITHDRAWN = "withdrawn"
+    CANCELLED_BY_OWNER = "cancelled by owner"
+    CANCELLED_BY_BORROWER = "cancelled by borrower"
+    ITEM_NOT_READY = "item not ready"
+    ITEM_UNAVAILABLE = "item unavailable"
+    DECLINED = "declined"
+    SLOT_TAKEN = "slot taken"
+    APPROVAL_TIMED_OUT = "approval timed out"
+    PICKUP_MISSED = "pickup missed"
+
+
+@dataclass
+class Item:
+    display_code: str
+    name: str
+    time_zone: ZoneInfo
+    state: ItemState = ItemState.IN_SERVICE
+
+    def mark_returned(self) -> None:
+        self._move("be returned", {ItemState.IN_SERVICE}, ItemState.AWAITING_INSPECTION)
+
+    def pass_inspection(self) -> None:
+        self._move("pass inspection", {ItemState.AWAITING_INSPECTION}, ItemState.IN_SERVICE)
+
+    def fail_inspection(self) -> None:
+        self._move("fail inspection", {ItemState.AWAITING_INSPECTION}, ItemState.MAINTENANCE)
+
+    def mark_repaired(self) -> None:
+        self._move("be marked as repaired", {ItemState.MAINTENANCE}, ItemState.AWAITING_INSPECTION)
+
+    def send_to_maintenance(self) -> None:
+        self._move("be sent to maintenance", {ItemState.IN_SERVICE}, ItemState.MAINTENANCE)
+
+    def report_missing(self) -> None:
+        self._move("be reported missing",
+                   {ItemState.IN_SERVICE, ItemState.AWAITING_INSPECTION, ItemState.MAINTENANCE},
+                   ItemState.MISSING)
+
+    def mark_found(self) -> None:
+        self._move("be marked as found", {ItemState.MISSING}, ItemState.AWAITING_INSPECTION)
+
+    def retire(self) -> None:
+        self._move("be retired",
+                   {ItemState.IN_SERVICE, ItemState.MAINTENANCE, ItemState.MISSING},
+                   ItemState.RETIRED)
+
+    def _move(self, action: str, allowed_from: set[ItemState], to: ItemState) -> None:
+        if self.state not in allowed_from:
+            raise Refused(f"{self.display_code} is {self.state}, so it cannot {action}.")
+        self.state = to
+
+
+# Every way a reservation can end without a loan: (from, to) -> the reasons allowed.
+ENDINGS = {
+    (ReservationState.PENDING, ReservationState.DECLINED):
+        {EndReason.DECLINED, EndReason.SLOT_TAKEN, EndReason.ITEM_UNAVAILABLE},
+    (ReservationState.PENDING, ReservationState.CANCELLED):
+        {EndReason.WITHDRAWN},
+    (ReservationState.PENDING, ReservationState.EXPIRED):
+        {EndReason.APPROVAL_TIMED_OUT},
+    (ReservationState.CONFIRMED, ReservationState.CANCELLED):
+        {EndReason.CANCELLED_BY_OWNER, EndReason.CANCELLED_BY_BORROWER,
+         EndReason.ITEM_UNAVAILABLE, EndReason.ITEM_NOT_READY},
+    (ReservationState.CONFIRMED, ReservationState.EXPIRED):
+        {EndReason.PICKUP_MISSED},
+}
+
+
+@dataclass
+class Reservation:
+    id: str
+    kind: ReservationKind
+    start: datetime
+    end: datetime
+    pickup_deadline: datetime
+    approval_deadline: datetime | None = None   # book for later only
+    pickup_code: str | None = None              # created on confirmation
+    state: ReservationState = ReservationState.PENDING
+    end_reason: EndReason | None = None
+
+    def confirm(self, now: datetime) -> None:
+        if self.state is not ReservationState.PENDING:
+            raise Refused(f"{self._now_is()}, so it cannot be approved.")
+        if now >= self.approval_deadline:
+            raise Refused(f"The approval deadline of {self.id} has passed.")
+        self.state = ReservationState.CONFIRMED
+
+    def fulfill(self, code: str, now: datetime) -> None:
+        if self.state is not ReservationState.CONFIRMED:
+            raise Refused(f"{self._now_is()}, so it cannot be handed over.")
+        if now < self.start:
+            raise Refused(f"{self.id} has not started, so it cannot be handed over yet.")
+        if now >= self.pickup_deadline:
+            raise Refused(f"The pickup deadline of {self.id} has passed.")
+        if code != self.pickup_code:
+            raise Refused("That is not the pickup code.")
+        self.state = ReservationState.FULFILLED
+
+    def decline(self, reason: EndReason) -> None:
+        self._end(ReservationState.DECLINED, reason)
+
+    def cancel(self, reason: EndReason) -> None:
+        self._end(ReservationState.CANCELLED, reason)
+
+    def expire(self, reason: EndReason) -> None:
+        self._end(ReservationState.EXPIRED, reason)
+
+    def _end(self, to: ReservationState, reason: EndReason) -> None:
+        if reason not in ENDINGS.get((self.state, to), set()):
+            raise Refused(f"{self._now_is()}, so it cannot end as {to}: {reason}.")
+        self.state = to
+        self.end_reason = reason
+
+    def _now_is(self) -> str:
+        why = f" ({self.end_reason})" if self.end_reason else ""
+        return f"{self.id} is {self.state}{why}"
+
+
+@dataclass
+class Loan:
+    id: str
+    reservation_id: str
+    picked_up_at: datetime
+    due_at: datetime
+    return_claimed_at: datetime | None = None
+    closed_at: datetime | None = None
+    state: LoanState = LoanState.ACTIVE
+
+    def claim_return(self, now: datetime) -> None:
+        self._move("be claimed as back", {LoanState.ACTIVE}, LoanState.RETURN_CLAIMED)
+        self.return_claimed_at = now
+
+    def acknowledge(self, now: datetime) -> None:
+        self._move("be acknowledged as returned",
+                   {LoanState.ACTIVE, LoanState.RETURN_CLAIMED}, LoanState.RETURNED)
+        self.closed_at = now
+
+    def dispute(self) -> None:
+        self._move("be disputed", {LoanState.RETURN_CLAIMED}, LoanState.DISPUTED)
+
+    def settle(self, came_back: bool, now: datetime) -> None:
+        self._move("be settled", {LoanState.DISPUTED},
+                   LoanState.RETURNED if came_back else LoanState.LOST)
+        self.closed_at = now
+
+    def confirm_loss(self, now: datetime) -> None:
+        self._move("be confirmed as lost", {LoanState.ACTIVE}, LoanState.LOST)
+        self.closed_at = now
+
+    def is_open(self) -> bool:
+        return self.closed_at is None
+
+    def is_overdue(self, now: datetime) -> bool:
+        return self.state is LoanState.ACTIVE and now >= self.due_at
+
+    def _move(self, action: str, allowed_from: set[LoanState], to: LoanState) -> None:
+        if self.state not in allowed_from:
+            raise Refused(f"{self.id} is {self.state}, so it cannot {action}.")
+        self.state = to
+
+
+@dataclass(frozen=True)
+class ActivityEntry:
+    at: datetime
+    who: str      # owner, borrower, operator or product
+    what: str
+    record: str   # EQ-1001, R-1 or L-1

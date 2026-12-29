@@ -1,0 +1,23 @@
+{
+ "groups": {
+  "rest": {
+   "began": "2026-12-28 20:39 UTC",
+   "files": [
+    "test_console.py",
+    "test_deadlines.py",
+    "test_desk.py",
+    "test_models.py",
+    "test_session.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "5e4f45624851"
+  }
+ },
+ "runs": [
+  [
+   "5e4f45624851",
+   "2026-12-28 20:39 UTC, rest: 857 passed"
+  ]
+ ],
+ "code": "5e4f45624851"
+}

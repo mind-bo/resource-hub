@@ -1,0 +1,44 @@
+Fri, Jan 8, 2027, 10:00 AM
+EQ-1001 Cordless power drill is In service and ready.
+Type help for the commands.
+> request 2027-01-09 14:00 17:00
+R-1 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
+> wait 8h
+It is Fri, Jan 8, 2027, 6:00 PM.
+> approve
+R-1 is Confirmed. Pickup code 4821 works from Sat, Jan 9, 2027, 2:00 PM until Sat, Jan 9, 2027, 2:30 PM.
+> handover 4821
+Refused: R-1 has not started, so it cannot be handed over yet.
+> wait 20h10m
+It is Sat, Jan 9, 2027, 2:10 PM.
+> handover 4821
+R-1 is Fulfilled.
+L-1 is Active, due Sat, Jan 9, 2027, 5:00 PM.
+> wait 2h50m
+It is Sat, Jan 9, 2027, 5:00 PM.
+> status
+Sat, Jan 9, 2027, 5:00 PM
+EQ-1001 Cordless power drill is In service and on loan.
+R-1 is Fulfilled.
+L-1 is Active and overdue since Sat, Jan 9, 2027, 5:00 PM.
+> claim
+L-1 is Return claimed. The owner has until Mon, Jan 11, 2027, 5:00 PM to answer.
+> wait 5m
+It is Sat, Jan 9, 2027, 5:05 PM.
+> acknowledge
+L-1 is Returned.
+EQ-1001 Cordless power drill is Awaiting inspection.
+* Sat, Jan 9, 2027, 5:05 PM: EQ-1001 awaiting inspection
+> wait 15m
+It is Sat, Jan 9, 2027, 5:20 PM.
+> pass
+EQ-1001 Cordless power drill is In service and ready.
+> history
+Fri, Jan 8, 2027, 10:00 AM borrower  R-1      requested
+Fri, Jan 8, 2027, 6:00 PM  owner     R-1      approved
+Sat, Jan 9, 2027, 2:10 PM  owner     R-1      handed over
+Sat, Jan 9, 2027, 2:10 PM  owner     L-1      started
+Sat, Jan 9, 2027, 5:00 PM  borrower  L-1      said it is back
+Sat, Jan 9, 2027, 5:05 PM  owner     L-1      acknowledged the return
+Sat, Jan 9, 2027, 5:05 PM  product   EQ-1001  awaiting inspection
+Sat, Jan 9, 2027, 5:20 PM  owner     EQ-1001  passed inspection

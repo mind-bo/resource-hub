@@ -1,0 +1,67 @@
+title = "Challenge 0, One Item, One Borrower"
+
+[[checks]]
+name = "Every command in every situation"
+test = "test_desk.py::test_every_command_in_every_situation"
+done = "Each of the 21 commands was given in each of the 16 situations."
+expected = "61 allowed, 275 refused, and no refusal changes anything."
+
+[[checks]]
+name = "Every step of a reservation"
+test = "test_models.py::test_reservation"
+done = "Each of the 29 actions was tried in each of the 6 states."
+expected = "12 allowed, 162 refused."
+
+[[checks]]
+name = "Every step of a loan"
+test = "test_models.py::test_loan"
+done = "Each of the 6 actions was tried in each of the 5 states."
+expected = "7 allowed, 23 refused."
+
+[[checks]]
+name = "Every step of an item"
+test = "test_models.py::test_item"
+done = "Each of the 8 actions was tried in each of the 5 states."
+expected = "12 allowed, 28 refused."
+
+[[checks]]
+name = "Item and loan together"
+test = "test_desk.py::test_only_possible_combinations_are_reached"
+done = "Every allowed command was followed from a new desk, and each of the 20 pairs of item state and loan state was looked for."
+expected = "10 pairs are reached: those marked Yes in the table, and no other."
+
+[[checks]]
+name = "Nobody approves"
+test = "test_deadlines.py::test_approval_times_out_at_the_deadline"
+done = "The drill was requested. The clock moved to one minute before the approval deadline, then to the deadline, and the owner approved."
+expected = "Pending, then Expired, and the approval is refused: approval timed out."
+
+[[checks]]
+name = "Nobody collects"
+test = "test_deadlines.py::test_pickup_missed_when_the_item_is_ready"
+done = "The request was approved. The clock moved to the pickup deadline, then the owner entered the right code."
+expected = "The handover is refused, and the reason noted is: pickup missed."
+
+[[checks]]
+name = "No answer for 48 hours"
+test = "test_deadlines.py::test_no_answer_for_48_hours_disputes_the_return"
+done = "The borrower said the drill is back. The clock moved to one minute before 48 hours, then to 48 hours."
+expected = "Return claimed, then Disputed, and the item is Missing."
+
+[[checks]]
+name = "Random steps"
+test = "test_deadlines.py::test_random_steps_never_break_a_rule"
+done = "200 runs of 200 random commands, with random waits between them."
+expected = "Never two open loans, and never an impossible pair of item and loan."
+
+[[checks]]
+name = "The sessions of the page"
+test = "test_session.py::test_the_session_on_the_page"
+done = "The lines that the page shows after > were typed into the real program, started with --demo."
+expected = "Every printed line is as on the page, and no line differs."
+
+[[checks]]
+name = "At least one hour"
+test = "test_desk.py::test_a_booking_lasts_at_least_one_hour"
+done = "A booking of 59 minutes was asked for, and one of an hour, for later and for now."
+expected = "59 minutes are refused and leave nothing behind. An hour is accepted."
