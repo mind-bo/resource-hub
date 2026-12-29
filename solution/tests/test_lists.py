@@ -8,7 +8,7 @@ import pytest
 
 import lists
 from clock import TestClock
-from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes, in_shards
+from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes, in_shards, pass_on, views_on
 from lists import Filters
 from main import build
 from models import Category, Member, Refused
@@ -33,7 +33,8 @@ def world(new_database):
             for id, name, area in [(OWNER, "Ana", AREAS[0]), (BORROWER, "Ben", AREAS[2]), (OTHER, "Cal", AREAS[3]),
                                    ("M-104", "Dee", AREAS[0]), ("M-105", "Eli", AREAS[0])]:
                 insert(db, "members", to_row(Member(id, name, f"{id}@example.com", area, "no:password")))
-        app = build(shards, TestClock(start), counted_codes(4821), "op")
+        clock = TestClock(start)
+        app = build(shards, views_on(shards, clock), clock, counted_codes(4821), "op")
         dice, catalog = random.Random(items), app.state.catalog
         for n in range(items):
             list_one(catalog, dice)
@@ -134,18 +135,31 @@ def as_query(filters, after=None) -> dict:
     return {name: value.isoformat() if isinstance(value, datetime) else value for name, value in given.items()}
 
 
+def who_answers(app, catalog, dice) -> None:
+    """The views or, as if they were being made, the shards. The views know of a deadline when a worker and the builder have done their part."""
+    ready = dice.random() < 0.5
+    app.state.lists.views.now_complete(ready)
+    if ready:
+        catalog.apply_deadlines()
+        pass_on(catalog)
+
+
 def compare(app, catalog, truth, dice, steps) -> dict[str, int]:
-    """Random commands and random waits. After each, every list says what the desks say. Counts the lines."""
+    """Random commands and random waits. After each, every list says what the desks say, whoever answers. Counts the lines."""
     ask, seen = pager(app), {}
     for _ in range(steps):
         (time_passes if dice.random() < 0.4 else something_happens)(catalog, dice)
+        who_answers(app, catalog, dice)
         who = dice.choice(PEOPLE)
         near = app.state.members.get(who).general_area.casefold()
         for _ in range(4):
             filters = any_filters(catalog, dice)
             right = truth.search(filters, near)
             kind = "now" if filters.available_now else "time" if filters.start else "no time"
-            assert ask(who, "/api/items", as_query(filters)) == [
+            shown = ask(who, "/api/items", as_query(filters))
+            for line in shown:
+                line.pop("calendar", None)      # the seven days come from the views only. See test_views.py
+            assert shown == [
                 line | {"mine": who == OWNER} for line in right], (filters, catalog.clock.now())
             seen[kind] = seen.get(kind, 0) + len(right)
         path, right = dice.choice([
@@ -183,6 +197,7 @@ def test_every_list_says_what_the_desks_say_at_any_moment(world, seed, record_pr
     seen = compare(*world(), random.Random(seed), steps=200)
     names = {"now": "available now", "time": "a search by time", "no time": "a search without a time"}
     record_property("lines compared", ", ".join(f"{names.get(kind, kind)}: {seen[kind]:,}" for kind in sorted(seen)))
+    record_property("different", 0)
     assert min(seen["now"], seen["time"], seen["no time"], seen["/api/activity"], seen["/api/past"]) > 50, seen
 
 
@@ -234,6 +249,7 @@ def test_a_walk_while_the_list_changes(world, seed, record_property):
                     case _: something_happens(catalog, dice)
                 if moments:                                 # the walk begins with its first page
                     moments.append({line["code"]: place(line) for line in truth.search(filters, near)})
+            who_answers(app, catalog, dice)
             page = get(who, "/api/items", as_query(filters, after))
             moments.append({line["code"]: place(line) for line in truth.search(filters, near)})
             assert all(place(line) == moments[-1][line["code"]] for line in page["lines"])

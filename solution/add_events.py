@@ -1,6 +1,6 @@
 """Gives every line of the activity history its event, from the data itself. Two uses, and for both, stop the product first:
 
-once, for databases that Challenge 14 left, and whenever the topic was lost. Then start the product, and run rebuild_history.py.
+once, for databases that Challenge 14 left, and whenever the topic was lost. Then start the product.
 
 python add_events.py"""
 from contextlib import closing
@@ -8,9 +8,10 @@ from contextlib import closing
 import events
 import storage
 from clock import SystemClock
+from database import Unreachable
 from desk import TimeRules
-from history import History
-from main import open_shards
+from main import open_shards, open_views
+from read_views import ReadViews
 from shards import Shards
 
 SHARD = """
@@ -18,14 +19,6 @@ ALTER TABLE activity ADD COLUMN IF NOT EXISTS event JSON;
 ALTER TABLE arriving.activity ADD COLUMN IF NOT EXISTS event JSON;
 CREATE INDEX IF NOT EXISTS activity_waiting ON activity (item_id, id) WHERE event IS NOT NULL;
 DELETE FROM counters WHERE name LIKE 'changes of %';"""          # nobody knows any more who asked for what
-
-
-def add_history(people) -> None:
-    """The table, copied from people.sql."""
-    text = (storage.HERE / "people.sql").read_text()
-    with people.writing() as db:
-        if db.execute("SELECT to_regclass('history') AS there").fetchone()["there"] is None:
-            db.execute(text[text.index("CREATE TABLE history"):text.index("-- Only with --demo")])
 
 
 def add_events(shard) -> int:
@@ -42,13 +35,20 @@ def add_events(shard) -> int:
     return count
 
 
-def run(shards: Shards) -> None:
-    add_history(shards.people)
-    History(shards.people).clear()                  # until it is rebuilt, the shards answer
+def run(shards: Shards, views: ReadViews) -> None:
+    views.clear()                                   # made from the lost topic. The builder makes them again when it starts
     for shard in shards.shards:
         print(f"{shard.name}: {add_events(shard):,} events wait for the announcer")
 
 
+def main() -> None:
+    views = open_views(SystemClock(), patience=3, answer_within=600)
+    with closing(open_shards(answer_within=600)) as shards, closing(views.database.pool):
+        try:
+            run(shards, views)
+        except Unreachable as error:
+            raise SystemExit(f"The database {error} does not answer. Start it, and run this again.") from None
+
+
 if __name__ == "__main__":
-    with closing(open_shards(answer_within=600)) as shards:
-        run(shards)
+    main()

@@ -11,7 +11,8 @@ import pytest
 from confluent_kafka import KafkaException
 
 import web
-from helpers import close_pools, open_database, urls_of
+from clock import SystemClock
+from helpers import close_pools, open_database, urls_of, views_on, views_url
 from topic import Topic
 from web import WINDOW, Person, demo_app, running
 
@@ -43,9 +44,10 @@ def server():
                 break
             time.sleep(0.1)
         with psycopg.connect(f"{address}/postgres", autocommit=True) as db:
-            for shard in urls_of("resourcehub")[1:]:
-                db.execute(f"CREATE DATABASE {shard}")
-        open_database(f"{address}/resourcehub")                  # makes the tables and gives out the buckets, once
+            for other in [*urls_of("resourcehub")[1:], views_url("resourcehub")]:
+                db.execute(f"CREATE DATABASE {other}")
+        shards = open_database(f"{address}/resourcehub")         # makes the tables and gives out the buckets, once
+        views_on(shards, SystemClock()).now_complete()
         close_pools()
         yield address
     finally:
@@ -161,13 +163,13 @@ def kafka():
 
 @pytest.fixture
 def new_url(server):
-    """Makes a new set of databases with empty tables, as often as you call it: people, whose address you get, and two shards."""
+    """Makes a new set of databases with empty tables, as often as you call it: people, whose address you get, two shards and the views."""
     made = []
 
     def new_url() -> str:
         name = f"test_{next(NUMBERS)}"
         with psycopg.connect(f"{server}/postgres", autocommit=True) as db:
-            for new, template in zip(urls_of(name), urls_of("resourcehub")):
+            for new, template in zip([*urls_of(name), views_url(name)], [*urls_of("resourcehub"), views_url("resourcehub")]):
                 db.execute(f"CREATE DATABASE {new} TEMPLATE {template} STRATEGY file_copy")
                 made.append(new)
         return f"{server}/{name}"

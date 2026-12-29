@@ -4,7 +4,7 @@ import os
 import secrets
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import astuple, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -22,15 +22,16 @@ from cache import Recent
 from catalog import Catalog
 from clock import DemoClock, to_utc
 from database import Unreachable
-from desk import LendingDesk, check_length
+from desk import LendingDesk, check_length, minute
 from limit import Limit
-from gather import AllLists, Gathered
+from gather import AllLists, Found, Gathered
 from lists import Filters, Page
 from log import Log, mark, note, note_failure
 from members import Members
 from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
                     Reservation, ReservationKind, ReservationState, TooBusy, TooManyTries, TooOften)
 from notifications import Notifications
+from read_views import first_fit, free_periods
 from sessions import SESSION_LENGTH, Sessions
 from text import show_next
 from tracing import Tracing
@@ -227,7 +228,7 @@ After = Annotated[str | None, Query(max_length=100)]     # where a page begins: 
 PARTIAL = "X-Partial"       # this list lacks the items of a shard that does not answer. The page says so
 
 
-def mind_the_gap(response: Response, found: Gathered) -> None:
+def mind_the_gap(response: Response, found: Gathered | Found) -> None:
     if found.missing:
         response.headers[PARTIAL] = "yes"
 
@@ -377,13 +378,9 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
         filters = Filters(name.casefold(), category, area.casefold(), start, end, available_now)
         near = members.get(who).general_area.casefold()
 
-        def make() -> tuple[tuple[list, str | None], bool]:
-            page, found = lists.search(who, filters, near, after)
-            mind_the_gap(response, found)
-            return ([(row["owner_id"], views.found(row)) for row in page.lines], page.next), found.complete
-
-        found, more = recent.search([*astuple(filters), near, after], make)         # not who
-        return {"lines": [line | {"mine": owner == who} for owner, line in found], "next": more}
+        found = lists.search(who, filters, near, after)
+        mind_the_gap(response, found)
+        return {"lines": [line | {"mine": owner == who} for owner, line in found.lines], "next": found.next}
 
     @app.get("/api/items/{code}")
     def item(who: Who, code: str) -> dict:
@@ -398,19 +395,21 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     @app.get("/api/items/{code}/free")
     def free(who: Who, code: str, end: NaiveDatetime, start: NaiveDatetime | None = None) -> dict:
         """Is this time free, and if not, what is the next one? Without a start it begins now."""
-        with catalog.look(code) as desk:
-            now = desk.clock.now()
-            begin, until = read_period(desk, start, end)
-            begin = begin or now
-            if until <= begin:
-                raise NotUnderstood("The end must be after the start.")
-            check_length(begin, until)
-            if not desk.is_open_to_requests:
-                return {"free": False, "next_free": None}
-            later = max(begin, now)
-            next_free = desk.next_free(later, later + (until - begin))
-            return {"free": later == begin and desk.is_available(begin, until),
-                    "next_free": show.period(next_free, desk.item.time_zone)}
+        if ready := lists.free(who, code):
+            zone, open_to_requests, periods = ready
+        else:
+            with catalog.look(code) as desk:
+                zone, open_to_requests, periods = desk.item.time_zone, desk.is_open_to_requests, list(free_periods(desk, desk.clock.now()))
+        now = catalog.clock.now()
+        begin, until = to_utc(start.replace(tzinfo=zone)) if start else now, to_utc(end.replace(tzinfo=zone))
+        if until <= begin:
+            raise NotUnderstood("The end must be after the start.")
+        check_length(begin, until)
+        if not open_to_requests:
+            return {"free": False, "next_free": None}
+        later = max(begin, now)
+        return {"free": later == begin and any(first <= begin and until <= last for first, last in periods),
+                "next_free": show.period(first_fit(periods, later, minute(until) - minute(begin)), zone)}
 
     @app.get("/api/items/{code}/activity", dependencies=share)
     def item_activity(who: Who, response: Response, code: str, after: After = None) -> dict:
@@ -423,25 +422,26 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     @app.get("/api/borrowing")
     def borrowing(who: Who, response: Response) -> list[dict]:
         def look(desk: LendingDesk) -> dict | None:
-            seen = show.details(desk, who)
+            seen = show.borrowing(desk, who)
             return seen if desk.item.owner_id != who and (seen["reservations"] or seen["loan"]) else None
-        codes, found = lists.borrowing(who)
+        found = lists.borrowing(who, lambda codes: each_desk(codes, look))
         mind_the_gap(response, found)
-        return each_desk(codes, look)
+        return found.lines
 
     @app.get("/api/equipment")
     def equipment(who: Who, response: Response, after: After = None) -> dict:
-        page, found = lists.equipment(who, after)
+        found = lists.equipment(who, after, lambda codes: each_desk(codes, lambda desk: show.equipment(desk, who)))
         mind_the_gap(response, found)
-        return {"lines": each_desk([row["display_code"] for row in page.lines], lambda desk: show.details(desk, who)),
-                "next": page.next}
+        return {"lines": found.lines, "next": found.next}
 
     @app.get("/api/requests")
     def requests(who: Who, response: Response) -> list[dict]:
-        codes, found = lists.requests(who)
+        def look(codes: list[str]) -> list[dict]:
+            waiting = [r for records in each_desk(codes, lambda desk: show.records(desk, who)) for r in records["reservations"] if r["state"] == ReservationState.PENDING]
+            return sorted(waiting, key=lambda r: r["approval_deadline"])
+        found = lists.requests(who, look)
         mind_the_gap(response, found)
-        waiting = [r for records in each_desk(codes, lambda desk: show.records(desk, who)) for r in records["reservations"] if r["state"] == ReservationState.PENDING]
-        return sorted(waiting, key=lambda r: r["approval_deadline"])
+        return found.lines
 
     @app.get("/api/activity", dependencies=share)
     def activity(who: Who, response: Response, after: After = None) -> dict:
@@ -560,15 +560,15 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     return Tracing(app, log, words | {*ITEM_STEPS, *RESERVATION_STEPS, *REPORTS, *os.listdir(WEB)})
 
 
-def visitor(request: Request) -> str:
-    """The address that somebody comes from. The door writes that header."""
-    return request.headers.get("x-real-ip") or request.client.host
-
-
 def read_period(desk: LendingDesk, start, end):
     """Times are typed on the clock of the item's zone, whatever zone the browser is in (BR-16)."""
     zone = desk.item.time_zone
     return tuple(t and to_utc(t.replace(tzinfo=zone)) for t in (start, end))
+
+
+def visitor(request: Request) -> str:
+    """The address that somebody comes from. The door writes that header."""
+    return request.headers.get("x-real-ip") or request.client.host
 
 
 def find_step(steps: dict, name: str):

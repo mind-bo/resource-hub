@@ -17,10 +17,10 @@ from playwright.sync_api import expect, sync_playwright
 import explain
 from events import Event
 from helpers import in_shards, notifier_of, open_database, pass_on, urls_of, work_off, worker_of
-from lists import Lists
 from main import DEMO_PASSWORD
 from models import TooBusy
 from postbox import postbox
+from read_views import ReadViews
 from test_api import book
 from test_replica import replicas_of
 from twice import prepare, promised_twice
@@ -297,11 +297,12 @@ def test_show_more_adds_the_next_page_below(open_browser, people):              
             "condition_notes": "x", "general_area": "Ann Arbor, MI", "pickup_address": "x", "time_zone": "America/Detroit"}
     for _ in range(25):
         assert ana.post("/api/items", tent).status_code == 200
+    cal.get("/api/items")                               # a moment passes, and the views have them
     page = open_browser("cal")
     lines, codes = page.locator(".list > li"), lambda: page.locator(".list .code").all_inner_texts()
     expect(lines).to_have_count(20)
     first = codes()
-    ana.post("/api/items", tent)
+    ana.post("/api/items", tent), cal.get("/api/items")
     page.get_by_role("button", name="Show more").click()
     expect(lines).to_have_count(28)                     # 2 at the start, 25, and the one listed just now
     assert codes()[:20] == first and codes() == [f"EQ-{1001 + n}" for n in range(28)]
@@ -413,7 +414,7 @@ def test_a_reader_who_went_on_is_not_called_back(open_browser, people):
     expect(page.get_by_label("Name")).to_be_focused()
 
 
-def test_a_person_walks_to_the_end_while_items_change(open_browser, people, record_property):                    # FR-11
+def test_a_person_walks_to_the_end_while_items_change(open_browser, app, people, record_property):                    # FR-11
     """60 items, and Cal presses until the button is gone. Before the first two presses Ana lists one, retires one that was shown and one that was not, and moves one."""
     ana, ben, cal = people
     codes = ["EQ-1001", "EQ-1002", *list_items(ana, 58)]
@@ -428,6 +429,7 @@ def test_a_person_walks_to_the_end_while_items_change(open_browser, people, reco
             for n in (shown, ahead):
                 assert ana.post(f"/api/items/{codes[n]}/steps/retire").status_code == 200
             assert ana.send("PATCH", f"/api/items/{codes[moved]}", {"general_area": "Chicago, IL"}).status_code == 200
+            pass_on(app.state.catalog)                          # a moment passes, and the views have it
             became |= {new: "listed", codes[shown]: "retired after it was shown", codes[ahead]: "retired before it was shown",
                        codes[moved]: "moved after it was shown" if moved < 20 else "moved before it was shown"}
         count = rows.count()
@@ -598,6 +600,7 @@ def test_what_ended_last_is_found_or_left_out(open_browser, people, record_prope
     show(page, "explore")
     show(page, "pickup/EQ-1001")
     expect(page.get_by_text("You have no reservation or loan of this item.")).to_be_visible()
+    expect(page.locator("main .msg")).to_contain_text("The last one, R-2, has ended. The history says how")
     assert "R-1" not in page.locator("main").inner_text() and page.locator(".box.strong").count() == 0
     record_property("with 21 later ones Ben reads", page.locator("main .msg").inner_text())
 
@@ -1116,7 +1119,7 @@ def test_the_number_can_be_taken_from_the_screen(open_browser, app, people, monk
     assert "The product said no: EQ-1001 has no window that holds the whole period." in printed
 
     show(page, "explore")
-    monkeypatch.setattr(Lists, "search", lambda *_: 1 / 0)
+    monkeypatch.setattr(ReadViews, "search", lambda *_: 1 / 0)
     press(page, "Show more")
     wrong = page.locator("main [role=alert] .msg")
     expect(wrong).to_have_text(re.compile("^More lines could not be loaded.* Request [0-9a-f]{16}$"))
@@ -1635,17 +1638,17 @@ def test_what_ended_last_is_never_an_older_one(open_browser, new_url, replica, r
         replica.pause()
         assert ana.post(at + "/reservations/R-2/decline").status_code == 200
 
-        def nothing_past(open_it=page.reload):
+        def nothing_past(last, open_it=page.reload):
             open_it()
-            expect(page.get_by_text(none)).to_be_visible()
+            expect(page.locator("main .msg")).to_contain_text(f"{none} The last one, {last}, has ended. The history says how")
             assert "R-1" not in page.locator("main").inner_text()
             return page.locator("main .msg").inner_text()
 
-        said = nothing_past(lambda: show(page, "pickup/EQ-1001"))               # both are old: the last line there is his request
+        said = nothing_past("R-2", lambda: show(page, "pickup/EQ-1001"))               # both are old: the last line there is his request
         record_property("while both are behind Ben reads", said)
         pass_on(app.state.catalog)
         assert ben.get(at + "/activity").json()["lines"][0]["what"] == "declined"
-        record_property("with a new history and an old past list", nothing_past())
+        record_property("with a new history and an old past list", nothing_past("R-2"))
 
         replica.resume()
         replica.catch_up()
@@ -1660,8 +1663,8 @@ def test_what_ended_last_is_never_an_older_one(open_browser, new_url, replica, r
         ana.wait(68 * 60)                                                       # nobody came. A worker saves it, and the event is held back
         assert ana.item()["reservations"] == []
         replica.catch_up()
-        assert ben.get("/api/past").json()["lines"][0]["id"] == "R-3" and ben.get(at + "/activity").json()["lines"][0]["what"] == "approved"
-        record_property("with an old history and a new past list", nothing_past())          # not "It was not collected by" and a wrong time
+        assert ben.get("/api/past").json()["lines"][0]["id"] == "R-3" and ben.web.get(at + "/activity").json()["lines"][0]["what"] == "approved"
+        record_property("with an old history and a new past list", nothing_past("R-3"))          # not "It was not collected by" and a wrong time
         pass_on(app.state.catalog)
         page.reload()
         expect(page.locator(".box.strong")).to_contain_text("It was not collected by Tue, Jan 12, 2027, 10:30 AM.")
@@ -1689,8 +1692,20 @@ def away(app, shard=2):
         shard.pool.connection, shard.breaker.open = connection, False
 
 
+@contextmanager
+def no_views(app):
+    """As if they were being made again, so the shards answer."""
+    app.state.lists.views.now_complete(False)
+    app.state.recent.shared.redis.flushdb()
+    try:
+        yield
+    finally:
+        app.state.lists.views.now_complete()
+
+
 def test_only_a_list_that_lacks_something_says_so(open_browser, app, people, record_property):
-    """Ben has three requests and three unread notices of the drill, and the tent is his. Then the drill's database is away."""
+    """Ben has three requests and three unread notices of the drill, and the tent is his. Then the drill's database is away.
+    The views still have the lines of the drill, but nobody knows if they have all. Later they are away too, and the lines are missing."""
     ana, ben, cal = people
     for _ in range(3):
         r = ben.post("/api/items/EQ-1001/reservations", SLOT).json()["id"]
@@ -1698,6 +1713,7 @@ def test_only_a_list_that_lacks_something_says_so(open_browser, app, people, rec
     page = open_browser("ben", viewport=PHONE, prepare=lambda page: page.clock.install())
     for _ in range(3):                                          # after the first Explore, so that the cache has no answer to it
         ben.post("/api/items/EQ-1001/reservations", SLOT)
+    pass_on(app.state.catalog)
     note, count, seen = page.locator("#partial"), page.locator("#menu"), {}
     show(page, "borrowing")
     expect(page.locator(ROWS)).to_have_count(3)
@@ -1708,6 +1724,17 @@ def test_only_a_list_that_lacks_something_says_so(open_browser, app, people, rec
              "activity": "Ben listed EQ-1002"}         # what each still has, or nothing
     others = ["item/EQ-1002", "reserve/EQ-1002", "manage/EQ-1002", "edit/EQ-1002", "pickup/EQ-1002", "activity/EQ-1002", "new", "profile"]
     with away(app):
+        there = dict.fromkeys(("explore", "borrowing"), "Cordless power drill") | {"equipment": "Four-person tent", "requests": None,
+                                                                                    "notifications": None, "activity": "Ben requested EQ-1001"}
+        for screen, line in there.items():
+            show(page, screen)
+            expect(note).to_have_text(LACKS)
+            expect(page.locator("main")).to_contain_text(line or "Nothing to show right now")
+        show(page, "borrowing")
+        record_property("the views still have", f"{page.locator(ROWS).count()} requests")
+        expect(page.locator(ROWS)).to_have_count(3)
+
+    with away(app), no_views(app):
         for screen in [*lists, *others]:
             show(page, screen)
             seen[screen] = "yes" if note.inner_text() == LACKS else note.inner_text() or "no"
@@ -1745,7 +1772,7 @@ def test_only_a_list_that_lacks_something_says_so(open_browser, app, people, rec
     expect(page.locator(ROWS)).to_have_count(1)
     expect(page.locator(ROWS)).to_contain_text("Cordless power drill")
     expect(note).to_be_empty()
-    with away(app):
+    with away(app), no_views(app):
         show(page, "borrowing")
         expect(note).to_have_text(LACKS)
     press(page, "Try again")
@@ -1755,13 +1782,116 @@ def test_only_a_list_that_lacks_something_says_so(open_browser, app, people, rec
     assert page.problems == ana_there.problems == []
 
 
+def test_a_reservation_without_its_code_says_so(open_browser, app, people, record_property):
+    """No view holds a code or an address. The database with the drill is away: Ben still finds his reservation and his loan, and reads what is missing."""
+    ana, ben, cal = people
+    [ladder] = list_items(ana, 1)                               # in the same database as the drill
+    ana.post(f"/api/items/{ladder}/windows", WINDOW | {"start": "2027-01-08T09:00"}), ana.post(f"/api/items/{ladder}/steps/borrow-now-on")
+    ben.post(f"/api/items/{ladder}/reservations", {"kind": "Borrow now", "end": "2027-01-08T18:00"})
+    ana.post(f"/api/items/{ladder}/reservations/R-1/handover", {"code": "4821", "condition": "Good"})
+    ben.post("/api/items/EQ-1001/reservations", SLOT), ana.post("/api/items/EQ-1001/reservations/R-1/approve")
+    page = open_browser("ben", viewport=PHONE)
+    row = lambda name: page.locator(ROWS).filter(has=page.get_by_role("link", name=name, exact=True))
+    drill, loan = row("Cordless power drill"), row("Tent")
+    show(page, "borrowing")
+    expect(drill.locator(".bigcode")).to_have_text("4822")
+    expect(loan).to_contain_text("Bring it tox")
+    expect(page.get_by_text("cannot be reached")).to_have_count(0)
+    with away(app):
+        page.reload()
+        expect(drill.locator(".chip")).to_have_text("Confirmed")
+        expect(drill).to_contain_text("Sat, Jan 9, 2027, 2:00 PM. Collect it by 2:30 PM")
+        expect(drill.locator(".msg")).to_contain_text("The pickup code and the address cannot be reached right now.")
+        expect(loan).to_contain_text("Fri, Jan 8, 2027, 6:00 PM (in 8 hours)")
+        expect(loan.locator(".msg")).to_contain_text("The address to bring it to cannot be reached right now.")
+        expect(page.locator(".bigcode")).to_have_count(0)
+        expect(page.locator("#partial")).to_have_text(LACKS)
+        assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
+        record_property("the row", drill.locator(".msg").inner_text().replace("\n", " "))
+        shot(page, "code-not-reached-phone")
+    drill.get_by_role("button", name="Try again").click()
+    expect(drill.locator(".bigcode")).to_have_text("4822")
+    expect(drill).to_contain_text("12 Example Street, Ann Arbor")
+    expect(loan).to_contain_text("Bring it tox")
+    expect(page.get_by_text("cannot be reached")).to_have_count(0)
+    record_property("code shown later", "yes")
+    assert page.problems == []
+
+
+SEVEN = ["Fri8", "Sat9", "Sun10", "Mon11", "Tue12", "Wed13", "Thu14"]
+QUIET = "Free days are not shown at this moment. Each item has its calendar."
+
+
+@pytest.mark.parametrize("size", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_explore_shows_seven_days(open_browser, app, people, size, record_property):
+    """Free, taken, kept by the owner, paused and never opened, in two time zones, in pictures and in words. And what stands there without the views."""
+    ana, ben, cal = people
+    make = lambda name, **more: ana.post("/api/items", THING | {"name": name} | more).json()["code"]
+    kept, paused, saw = make("Kept"), make("Paused " + "x" * 90), make("Saw", time_zone="America/Chicago")
+    for code in (kept, paused, saw):
+        ana.post(f"/api/items/{code}/windows", {"start": "2027-01-10T09:00", "end": "2027-01-10T18:00"})
+    ana.post(f"/api/items/{kept}/blocks", {"start": "2027-01-08T00:00", "end": "2027-01-10T09:00"})
+    ana.post(f"/api/items/{paused}/steps/pause")
+    ben.post("/api/items/EQ-1001/reservations", SLOT), ana.post("/api/items/EQ-1001/reservations/R-1/approve")
+    page, paths = open_browser("cal", viewport=size), []
+    row = lambda code: page.locator(ROWS).filter(has_text=code)
+    days = lambda code: [text.replace("\n", "") for text in row(code).locator(".strip li").all_text_contents()]
+    said = lambda code: row(code).locator("p.small b").inner_text()
+
+    def fits():
+        assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
+
+    expect(page.locator(".legend")).to_contain_text("Not offered")
+    nothing = dict.fromkeys(SEVEN, "Not offered")
+    of = lambda **found: [day + word for day, word in (nothing | found).items()]
+    assert days("EQ-1001") == of(Sat9="Partly free") and days("EQ-1002") == days(paused) == of()
+    assert days(kept) == of(Fri8="Owner keeps it", Sat9="Owner keeps it", Sun10="Partly free") and days(saw) == of(Sun10="Free")
+    assert said("EQ-1001") == "Friday, January 8: not offered. Next free day: Sat, Jan 9."
+    assert said("EQ-1002") == "Friday, January 8: not offered. No free day in these seven."
+    assert said(paused) == "Paused by the owner. It takes no new requests."
+    assert said(kept) == "Friday, January 8: owner keeps it all day. Next free day: Sun, Jan 10."
+    heard = row("EQ-1001").locator("p.sr").inner_text()         # one sentence, and the bars are hidden from whoever listens
+    record_property("a screen reader says", heard)
+    assert heard == "Seven days: Friday not offered, Saturday partly free, Sunday not offered, Monday not offered, Tuesday not offered, " \
+                    "Wednesday not offered, Thursday not offered."
+    expect(page.locator("[aria-hidden=true] > .strip")).to_have_count(5)
+    expect(page.locator(".strip .sel")).to_have_count(0)
+    assert not re.search(r"R-1|Ben", page.locator("main").inner_html())
+    fits()
+
+    if size == PHONE:
+        page.locator(".search summary").click()
+    fill(page, "Search", start="2027-01-10T10:00", end="2027-01-10T12:00")      # the strip begins with that day, and it is marked
+    expect(page.locator(ROWS)).to_have_count(2)
+    assert days(saw)[0] == "Sun10Free" and len(days(saw)) == 7 and said(saw) == "Sunday, January 10: free 9:00 AM to 6:00 PM."
+    expect(row(saw).locator(".strip .sel")).to_have_text("Sun10Free")
+    fits()
+
+    app.state.lists.views.now_complete(False)                   # as if they were being made again
+    app.state.recent.shared.redis.flushdb()
+    page.on("request", lambda request: "/api/" in request.url and paths.append(request.url.split("/api/")[1].partition("?")[0]))
+    page.reload()
+    expect(page.get_by_text(QUIET)).to_be_visible()
+    expect(page.locator(ROWS)).to_have_count(5)
+    expect(page.locator(".strip")).to_have_count(0)
+    expect(page.locator(".legend")).to_have_count(0)
+    expect(page.locator("#partial")).to_be_empty()              # no item is missing
+    record_property("questions for the list without a strip", paths.count("items"))
+    assert paths.count("items") == 1 and not [path for path in paths if path.startswith("items/")]
+    fits()
+    if size == PHONE:
+        shot(page, "explore-without-strip-phone")
+    assert page.problems == []
+
+
 def test_pages_while_a_part_goes_and_comes_back(open_browser, app, people, record_property):
+    """Without the views, which would have every line."""
     ana, ben, cal = people
     list_items(ana, 50)
     page = open_browser(viewport=PHONE)
     rows, more, note = page.locator(ROWS), page.get_by_role("button", name="Show more"), page.locator("#partial")
     beside = page.locator("main [role=alert]")
-    with away(app):                                             # the first page lacks something, and the rest does not
+    with away(app), no_views(app):                              # the first page lacks something, and the rest does not
         fill(page, "Sign in", email="cal@example.com", password=DEMO_PASSWORD)
         expect(rows).to_have_count(20)
         expect(note).to_have_text(LACKS)
@@ -1776,7 +1906,7 @@ def test_pages_while_a_part_goes_and_comes_back(open_browser, app, people, recor
     visit(page, "Explore")                                      # a new list
     expect(note).to_be_empty()
     expect(rows).to_have_count(20)
-    with away(app):                                             # the first page has everything, and the second does not
+    with away(app), no_views(app):                              # the first page has everything, and the second does not
         more.click()
         expect(beside).to_have_text(LACKS)
         expect(note).to_have_text(LACKS)
@@ -1982,7 +2112,6 @@ def test_a_search_that_is_refused_says_why(open_browser, app, people, size, reco
         expect(name).to_be_visible()                            # on a phone the form is still open
         record_property("the message", words(page))
         record_property("lines on the screen", rows.count())
-        shot(page, "search-refused-phone") if size == PHONE else None
         asked.clear()
         page.wait_for_timeout(5000)
         record_property("questions sent without a press", len(asked))
@@ -2016,7 +2145,6 @@ def test_the_first_list_is_refused_and_the_form_is_there(open_browser, app, peop
         assert not NOTHING.search(page.locator("main").inner_text())
         record_property("the message", wrong.locator(".msg").inner_text())
         record_property("lines on the screen", rows.count())
-        shot(page, "explore-refused-phone")
         asked.clear()
         page.wait_for_timeout(5000)
         record_property("questions sent without a press", len(asked))
@@ -2116,6 +2244,7 @@ def test_pickup_and_return_does_not_need_the_history(open_browser, app, people, 
         expect(ben_there.get_by_text("Free for this whole time.")).to_be_visible()
         press(ben_there, "Send request")
         says(ben_there, "^Request sent.")
+        pass_on(app.state.catalog)                              # a moment later it is in her list
         fine(ana_there, "requests")
         press(ana_there, "Approve")
         says(ana_there, "^Approved.")
@@ -2669,6 +2798,19 @@ def test_a_return_that_the_owner_disputes(open_browser, people):
     assert "did not answer" not in page.locator("main").inner_text()
 
 
+def test_my_borrowing_says_that_an_item_is_missing(open_browser, people):
+    """The state of the item stands in the row of the loan, whoever answers: the views, or the shards for a member whose own change is on its way."""
+    ana, ben, cal = people
+    lend(ana, ben)
+    ana.post("/api/items/EQ-1001/reports/missing", {"account": "It is gone"})
+    page = open_browser("ben")
+    show(page, "borrowing")
+    expect(page.locator(ROWS).locator(".chip")).to_have_text(["Active", "Missing"])
+    ben.post("/api/items/EQ-1002/steps/borrow-now-on")          # his own, and no event is passed on
+    page.reload()
+    expect(page.locator(ROWS).locator(".chip")).to_have_text(["Active", "Missing"])
+
+
 def test_missing_after_it_is_back_offers_no_loss(open_browser, people):
     """The desk confirms no loss while the borrower says that the item is back."""
     ana, ben, cal = people
@@ -2766,7 +2908,8 @@ def test_an_open_list_says_that_more_has_arrived(open_browser, app, people):
 
 
 def test_news_that_comes_a_moment_later(open_browser, app, people, record_property):
-    """Ben asks while the event is held back. Ana sees the request where she has to act, and the notice when it has come, once. No screen speaks of a fault."""
+    """Ben asks while the event is held back. The page of the drill knows it at once. Ana's list has it with the event, and so has she the notice, once.
+    No screen speaks of a fault."""
     ana, ben, cal = people
     clock = lambda page: page.clock.install()
     page, other = open_browser("ana", viewport=PHONE, prepare=clock), open_browser("ana", viewport=DESKTOP, prepare=clock)
@@ -2790,11 +2933,15 @@ def test_news_that_comes_a_moment_later(open_browser, app, people, record_proper
         assert other.locator("#message").inner_text() == other.locator("#partial").inner_text() == "", screen
         assert not re.search("did not load|No answer|went wrong", other.locator("main").inner_text()), screen
     show(other, "requests")
-    expect(other.get_by_role("heading", name="Ben")).to_be_visible()
-    record_property("Ana's requests", other.locator(ROWS).count())
+    expect(other.get_by_role("heading", name="Nobody is waiting for an answer")).to_be_visible()
+    record_property("Ana's requests before", other.locator(ROWS).count())
+    assert [r["id"] for r in ana.web.get("/api/items/EQ-1001").json()["reservations"]] == ["R-1"]
 
     happened = [Event.from_json(json.dumps(row["event"])) for row in in_shards(app.state.catalog, "SELECT event FROM activity WHERE event IS NOT NULL")]
     assert [event.what for event in happened] == ["requested"] and pass_on(app.state.catalog) == 1
+    other.reload()
+    expect(other.get_by_role("heading", name="Ben")).to_be_visible()
+    record_property("Ana's requests after", other.locator(ROWS).count())
     the_page_asks_again()
     expect(offer).to_be_visible()
     expect(menu).to_have_text("Menu 1 unread")

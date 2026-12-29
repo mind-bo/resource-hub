@@ -10,11 +10,13 @@ from collections.abc import Iterator
 from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, KafkaException, Message, Producer, TopicPartition
 from confluent_kafka.admin import AdminClient, NewTopic
 
+from events import Event
+from log import note, note_failure
 
 NAME = "item-events"
 PARTITIONS = 4              # for good: with another number, an item's next events would go to another partition
 KAFKA_URL = "127.0.0.1:9092"
-READERS = "history", "notifier"
+READERS = "builder", "notifier"
 
 
 class Topic:
@@ -85,6 +87,15 @@ class Topic:
             return [(max(0, place.offset), consumer.get_watermark_offsets(place, timeout=5)[1]) for place in done]
         finally:
             consumer.close()
+
+
+def understood(message: Message) -> Event | None:
+    """One that nobody can read must not hold up the others. It stays in the topic, and the log says where."""
+    try:
+        return Event.from_json(message.value())
+    except Exception as error:
+        note_failure(error)
+        note("not-understood", partition=message.partition(), offset=message.offset())
 
 
 def open_topic() -> Topic:

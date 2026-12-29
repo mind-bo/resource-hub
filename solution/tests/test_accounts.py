@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 
 from clock import TestClock
-from helpers import FRIDAY_10AM
+from helpers import FRIDAY_10AM, views_on
 from members import Members
 from models import NotSignedIn, Refused, TooManyTries
 from sessions import Sessions
@@ -181,7 +181,8 @@ def test_without_demo_there_is_nobody_and_no_demo_clock(new_database):
     from fastapi.testclient import TestClient
     from clock import SystemClock
     from main import build, random_code
-    web = TestClient(build(new_database(), SystemClock(), random_code, "op"))
+    shards = new_database()
+    web = TestClient(build(shards, views_on(shards, SystemClock()), SystemClock(), random_code, "op"))
     assert web.get("/api/demo").status_code == 404
     assert web.post("/api/demo/wait", json={"minutes": 5}).status_code in (404, 405)
     assert web.post("/api/session", json={"email": "ana@example.com", "password": "demo-password"}).status_code == 401

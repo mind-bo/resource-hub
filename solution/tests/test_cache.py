@@ -12,15 +12,16 @@ from fastapi.testclient import TestClient
 import api
 from cache import KEEP_FOR, Recent
 from clock import TestClock
-from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, saved, pass_on
-from lists import Lists
+from database import Unreachable
+from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, saved, pass_on, views_on
 from main import build
 from models import Member, NotFound, Refused, overlaps
+from read_views import ReadViews
 from shared import Shared
 from storage import insert, to_row
 from test_api import RESERVE
 from test_races import at_once
-from web import SLOT, Person, MANY, cache_of, demo_app, every_page, running
+from web import SLOT, Person, MANY, cache_of, demo_app, every_page, made_from_events, running
 
 SECOND = timedelta(seconds=1)
 STRANGER, FAR_STRANGER = "M-104", "M-105"
@@ -40,9 +41,11 @@ class Removes(Recent):
         return "only"
 
     def item_changed(self, *codes):
-        redis = self.shared.redis
-        if keys := [*redis.keys("search:*"), *(f"page:{code}:only" for code in codes)]:
-            redis.delete(*keys)
+        self.shared.redis.delete(*(f"page:{code}:only" for code in codes))
+
+    def searches_changed(self):
+        if keys := self.shared.redis.keys("search:*"):
+            self.shared.redis.delete(*keys)
 
 
 class NeverForgets(Recent):
@@ -50,14 +53,14 @@ class NeverForgets(Recent):
     def _get(self, about, key, make):
         kept = self.__dict__.setdefault("kept", {})
         if key not in kept:
-            kept[key], _ = make()
+            kept[key] = make()
         return kept[key]
 
 
 class KeepsNothing(Recent):
     """Not a fault: the program without a cache, to compare with."""
     def _get(self, about, key, make):
-        return make()[0]
+        return make()
 
 
 # --- the cache alone -----------------------------------------------------------------------------------
@@ -80,11 +83,13 @@ def never():
 
 def test_an_answer_is_made_once_for_all_copies_until_there_is_a_change(cache, other):
     assert cache.page("a", lambda: 1) == 1 and cache.page("a", never) == 1 and other.page("a", never) == 1
-    cache.page("b", lambda: 10), cache.search(["drill"], lambda: ([1], True))
+    cache.page("b", lambda: 10), cache.search(["drill"], lambda: [1])
     other.item_changed("a")
     assert cache.page("a", lambda: 2) == 2 and other.page("a", never) == 2
     assert cache.page("b", never) == 10                     # the page of another item stays
-    assert cache.search(["drill"], lambda: ([1, 2], True)) == [1, 2]    # every search goes
+    assert cache.search(["drill"], never) == [1]            # and searches, for the views do not know of it yet
+    other.searches_changed()
+    assert cache.search(["drill"], lambda: [1, 2]) == [1, 2]    # every search goes
 
 
 def test_nothing_and_an_empty_list_are_kept_too(cache):
@@ -122,7 +127,7 @@ def test_a_clock_that_is_set_back_does_not_make_answers_last_longer(cache):
 
 
 def test_everything_in_redis_has_an_end(cache):
-    cache.page("a", lambda: 1), cache.search(["x"], lambda: ([1], True)), cache.item_changed("b")
+    cache.page("a", lambda: 1), cache.search(["x"], lambda: [1]), cache.item_changed("b")
     redis = cache.shared.redis
     assert len(redis.keys()) == 5 and all(0 < redis.ttl(key) <= 60 for key in redis.keys())
 
@@ -275,7 +280,8 @@ def programs(new_database):
                                    (OTHER, "Calista", "Ypsilanti, MI"), (STRANGER, "Dee", "Ann Arbor, MI"),
                                    (FAR_STRANGER, "Eli", "Ypsilanti, MI")]:
                 insert(db, "members", to_row(Member(id, name, f"{id}@example.com", area, "no:password")))
-        apps = [build(shards, TestClock(FRIDAY_10AM), counted_codes(74821), "op", cache_url=cache_of(shards.people.url), most_requests=MANY) for _ in range(2)]
+        clocks = [TestClock(FRIDAY_10AM), TestClock(FRIDAY_10AM)]
+        apps = [build(shards, views_on(shards, clock), clock, counted_codes(74821), "op", cache_url=cache_of(shards.people.url), most_requests=MANY) for clock in clocks]
         for app, kind in zip(apps, (kind, KeepsNothing)):
             app.state.recent.__class__ = kind
         catalog = apps[0].state.catalog
@@ -283,6 +289,7 @@ def programs(new_database):
             more = {"general_area": "Ypsilanti, MI", "category": "Photography", "name": "Camera"} if n % 3 == 2 else {}
             with catalog.desk(catalog.list_item(OWNER, **DRILL | {"pickup_address": f"{n} Secret Street"} | more)) as desk:
                 desk.add_window(OWNER, FRIDAY_10AM, FRIDAY_10AM + timedelta(days=30))
+        pass_on(catalog)
         return apps
     return make
 
@@ -294,7 +301,7 @@ def browser(app):
     cookies = {who: sessions.start(who) for who in PEOPLE}
 
     def get(who, path, query=None):
-        if "activity" in path or "notifications" in path:       # a moment has passed since the last change
+        if made_from_events(path):                              # a moment has passed since the last change
             pass_on(app.state.catalog)
         answer = web.get(path, params=query, headers={"cookie": f"session={cookies[who]}", "authorization": "Bearer op"})
         if answer.status_code == 401:               # 14 days have passed in this test
@@ -311,6 +318,7 @@ def test_every_cached_answer_was_true_less_than_4_seconds_ago(programs, seed, re
     cached, plain = programs()
     catalog, truth = cached.state.catalog, plain.state.catalog.clock
     ask, ask_file = browser(cached), browser(plain)
+    plain.state.lists.history.count = away                      # so its searches come from the shards
     paths = SEARCHES + [f"/api/items/{code}" for code in CODES]
     moments, old, made = [catalog.clock.now()], 0, 0        # the times of the last 4 seconds
     oldest, private, entries = timedelta(0), 0, 0
@@ -329,7 +337,11 @@ def test_every_cached_answer_was_true_less_than_4_seconds_ago(programs, seed, re
         now = catalog.clock.now()
         moments = [*(m for m in moments if now < m + KEEP_FOR), now]
         for who, path in [(rng.choice(PEOPLE), rng.choice(paths)) for _ in range(6)]:
+            if path in SEARCHES:
+                catalog.apply_deadlines()                       # the views know of a deadline when a worker has saved it
             answer, possible = ask(who, path), []
+            for line in answer["lines"] if path in SEARCHES else []:
+                line.pop("calendar", None)                      # the seven days: the other copy asks the shards, and they do not give them
             for moment in reversed(moments):
                 truth.advance(moment - truth.now())
                 possible.append(ask_file(who, path))
@@ -350,6 +362,10 @@ def test_every_cached_answer_was_true_less_than_4_seconds_ago(programs, seed, re
     record_property("entries searched", entries)
     record_property("private words found", private)
     assert 0 < old < made / 4               # some answers really were a few seconds old
+
+
+def away(*_):
+    raise Unreachable("views")
 
 
 def saved_part(catalog, code, who):
@@ -393,9 +409,9 @@ def test_a_second_search_asks_nothing(programs, monkeypatch, record_property):
     """Whoever asks, and however they write it. People from another area get another order, so another answer."""
     cached, _ = programs()
     catalog, ask, opened, asked = cached.state.catalog, browser(cached), [], []
-    look, search = catalog.look, Lists.search
+    look, search = catalog.look, ReadViews.search
     catalog.look = lambda code: opened.append(code) or look(code)
-    monkeypatch.setattr(Lists, "search", lambda *given: asked.append(given[2]) or search(*given))
+    monkeypatch.setattr(ReadViews, "search", lambda *given: asked.append(given[2]) or search(*given))
     after = []
     for who in PEOPLE:
         ask(who, "/api/items?name=drill"), ask(who, "/api/items?name=DRILL")
@@ -403,7 +419,7 @@ def test_a_second_search_asks_nothing(programs, monkeypatch, record_property):
     record_property("questions to the database by the first person", after[0])
     record_property("by the next four", after[-1] - after[0])
     record_property("items opened", len(opened))
-    assert asked == ["ann arbor, mi"] * 2 + ["ypsilanti, mi"] * 2 and opened == []     # once at each shard, and no search opens a desk
+    assert asked == ["ann arbor, mi", "ypsilanti, mi"] and opened == []     # and no search opens a desk
     for who in (STRANGER, FAR_STRANGER):
         ask(who, "/api/items/EQ-1001")
     assert opened == ["EQ-1001"]
@@ -413,11 +429,11 @@ def test_a_second_search_asks_nothing(programs, monkeypatch, record_property):
 
 # --- your own changes, and everybody else's --------------------------------------------------------------
 
-def test_changes_show_at_once(app, people, record_property):
+def test_changes_show_as_soon_as_the_builder_has_them(app, people, record_property):
     """In the demo the clock stands still, so nothing here can come from an answer that ran out."""
     ana, ben, cal = people
     page, search = "/api/items/EQ-1001", "/api/items?start=2027-01-09T14:00&end=2027-01-09T17:00"
-    codes = lambda: [line["code"] for line in cal.web.get(search).json()["lines"]]
+    codes = lambda: [line["code"] for line in cal.get(search).json()["lines"]]
     assert codes() == ["EQ-1001"] and len(cal.get(page).json()["calendar"]) == 1
     ben.post(RESERVE, SLOT)
     ana.post(f"{RESERVE}/R-1/approve")
@@ -444,24 +460,30 @@ def test_changes_show_at_once(app, people, record_property):
 
 
 def old_answers(new_url, record_property, kind=Recent):
-    """An owner numbers his changes. Nobody who asks after an answer to him may read a smaller number."""
-    done, wrong, answers, url = [0], [], [], new_url()
+    """An owner numbers his changes. Nobody who asks after an answer to him may read a smaller number on the page of the item,
+    and nobody who searches after the builder has it."""
+    page, search, wrong, answers, url = "/api/items/EQ-1001", "/api/items?name=drill", [], [], new_url()
+    done, over = {page: 0, search: 0}, threading.Event()
     a, b = apps = [demo_app(url) for _ in range(2)]
     for app in apps:
         app.state.recent.__class__ = kind
+        app.state.catalog.recent = app.state.recent
+    pass_on(a.state.catalog)
     with running(a) as here, running(b) as there:
         ana, *readers = [Person(address, f"{n}@example.com") for n, address in [("ana", here), *[("cal", here), ("cal", there)] * 2]]
 
         def write():
             for n in range(1, 301):
                 assert ana.send("PATCH", "/api/items/EQ-1001", {"condition_notes": str(n)}).status_code == 200
-                done[0] = n
-            done.append("end")
+                done[page] = n
+                pass_on(a.state.catalog)
+                done[search] = n
+            over.set()
 
         def read(person):
-            while len(done) == 1:
-                for path in ("/api/items/EQ-1001", "/api/items?name=drill"):
-                    least, seen = done[0], person.web.get(path).json()
+            while not over.is_set():
+                for path in (page, search):
+                    least, seen = done[path], person.web.get(path).json()
                     answers.append(path)
                     notes = (seen["lines"][0] if "lines" in seen else seen)["condition_notes"]
                     if (0 if notes == "Good" else int(notes)) < least:
@@ -518,6 +540,8 @@ def test_20_people_book_50_items_from_results_that_never_change(programs, record
         def shop(person):
             answers = []
             for n in range(50):
+                if gate.wait(timeout=60) == 0:              # one of them, for all: whose own change is on its way gets no old answer
+                    pass_on(catalog)
                 gate.wait(timeout=60)
                 results = every_page(person, free_now)
                 assert len(results) == 50                   # it always says that everything is free

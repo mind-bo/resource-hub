@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from catalog import Catalog
 from clock import TestClock
-from database import Database, ShardDatabase
+from database import Database, ShardDatabase, ViewsDatabase
 from desk import LendingDesk
 from models import OPERATOR, Category, Item
 from shards import BUCKETS, Shards
@@ -40,12 +40,16 @@ def new_desk(start: datetime = FRIDAY_10AM) -> LendingDesk:
     return desk
 
 
-OPEN = []
+OPEN, VIEWS = [], {}
 
 
 def urls_of(url) -> list[str]:
-    """All databases that go with this address: people, shard 1 and shard 2."""
+    """The databases that hold what is true: people, shard 1 and shard 2."""
     return [url, f"{url}_1", f"{url}_2"]
+
+
+def views_url(url) -> str:
+    return f"{url}_views"
 
 
 def shard_url(url, code="EQ-1001") -> str:
@@ -62,7 +66,18 @@ def open_database(url, kind=ShardDatabase, shard_urls=None, **options) -> Shards
     return Shards(databases[0], databases[1:])
 
 
+def views_on(shards, clock):
+    """The views that go with these databases. In a test they are complete from the start."""
+    from read_views import ReadViews
+    url = views_url(shards.people.url)
+    if url not in VIEWS:
+        VIEWS[url] = ViewsDatabase(url, patience=30, name="views")
+    return ReadViews(VIEWS[url], clock)
+
+
 def close_pools() -> None:
+    while VIEWS:
+        VIEWS.popitem()[1].pool.close()
     while OPEN:
         OPEN.pop().pool.close()
 
@@ -79,12 +94,30 @@ def change_all(shards, *statements) -> None:
                 db.execute(statement)
 
 
-def lists_of(catalog, *more, kind=None, **options):
+def lists_of(catalog, *more, kind=None, ready=True, **options):
+    """Not ready: as if the views were just being made, so that the shards answer."""
     from gather import AllLists
-    from history import History
     from members import Members
-    people = catalog.shards.people
-    return (kind or AllLists)(catalog.shards, Members(people, catalog.clock), History(people), catalog.clock, *more, **options)
+    views_on(catalog.shards, catalog.clock).now_complete(ready)
+    return (kind or AllLists)(catalog.shards, Members(catalog.shards.people, catalog.clock), views_on(catalog.shards, catalog.clock),
+                              recent_of(catalog), catalog.clock, *more, **options)
+
+
+def recent_of(catalog):
+    """The cache that goes with these databases, as every copy has it."""
+    from cache import Recent
+    from shared import Shared
+    from web import cache_of
+    if not hasattr(catalog, "recent"):
+        catalog.recent = Recent(Shared(cache_of(catalog.shards.people.url)), catalog.clock)
+    return catalog.recent
+
+
+def builder_of(catalog):
+    from builder import Builder
+    from history import History
+    views = views_on(catalog.shards, catalog.clock)
+    return Builder(catalog.shards, views, History(views.database), recent_of(catalog))
 
 
 def worker_of(catalog, mail="127.0.0.1:1", **options):
@@ -113,13 +146,12 @@ def pass_on(catalog) -> int:
     from announcer import SENT, WAITING
     from database import Unreachable
     from events import Event
-    from history import History
     count = 0
     for shard in catalog.shards.shards:
         with suppress(Unreachable):
             while rows := shard.ask(WAITING, [500]):
                 events = [Event.from_json(row["event"]) for row in rows]
-                History(catalog.shards.people).add(events), notifier_of(catalog).tell(events)
+                builder_of(catalog).take(events), notifier_of(catalog).tell(events)
                 with shard.writing() as db:
                     noted = db.execute(SENT, {"items": [row["item_id"] for row in rows], "numbers": [row["id"] for row in rows]}).rowcount
                 count += noted

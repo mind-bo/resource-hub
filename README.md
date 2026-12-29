@@ -1,511 +1,510 @@
-# Challenge 16 — Timeouts and Circuit Breakers
+# Challenge 17 — CQRS
 
-**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,244 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
+**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,279 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
 
-**Other branches:** Before this: `challenge-15-kafka-events`. Next: `challenge-17-cqrs`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
+**Other branches:** Before this: `challenge-16-timeouts-circuit-breakers`. Next: `challenge-18-workflow-orchestration`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
 
 Run every command on this page in the folder `solution`.
 
 ## Problem
 
-Seventeen containers run now, and booking needs only a few of them. We have stopped the others one by one, and booking went on. But a machine does not always die cleanly. Sometimes it takes your question and says nothing.
+A member opens the list of items and asks: what is free on Saturday from 2 to 5 PM? No table in the shards has that answer. There are windows, blocks, reservations and loans. For each item, the database puts them together and works out whether the time is free. Then it does the same for the next item.
 
-**Slow is worse than dead.** A server that is off refuses the connection, and you know that at once. A server that hangs keeps you waiting. While you wait, you hold a thread and perhaps a connection to a database. You hold them for nothing, and the next person cannot have them.
+If many items are free, it stops after 20. If none is, it has to look at all of them. Challenge 7 measured this and left it open. Now two shards share the work, and 200 people use a catalog of 100,000 items. We ran `check.py` against Challenge 16:
 
-We tried it with Challenge 15. Four people borrow drills, and 60 others search. Then we made every search by words slow, and nothing else:
-
-| Challenge 15, for 25 seconds | Bookings confirmed | Median | 95% |
+| Challenge 16, 100,000 items | 100 people | 200 people | 400 people |
 |---|---|---|---|
-| Everything well | 700 of 700 | 27 ms | 76 ms |
-| Searches slow | 8 of 11. Three people gave up after 30 seconds | 1,395 ms | 30 s |
-| Searches slow, both replicas silent | **0 of 4** | 30 s | 30 s |
+| 95% of searches (target 300 ms) | 118 ms | **301 ms, missed** | **479 ms, missed** |
+| A time when nothing is free, 95% | 405 ms | 743 ms | 1,886 ms |
+| Searches that were told to try again | none | 1 in 125 | **every second one** |
 
-No booking needs a search. Still, the slow searches stopped them all, and the logs show how:
+The machine, not the code, sets the exact point where it breaks. On another day, the same script at 200 people gave 741 ms, and one search in four was refused. The reason is always the same: **we work the answer out when somebody asks, again and again, although it changes only when somebody books.**
 
-1. **They took what everybody shares.** A copy has 40 threads and 10 connections to each database. The searches had them.
-2. **A shard that was only busy looked dead.** No connection was free for three seconds, so the copy decided that the shard was away. For the next 5 seconds it refused the bookings, too.
-3. **A copy that was only slow looked dead.** After 5 seconds without an answer the door gave the search to the next copy, which made more work, and stopped using the first one for 3 seconds. Soon it had no copy left to ask. In a run of 90 seconds it answered 4,064 requests with 502, all by itself.
-
-Each of these three rules was sensible when we wrote it. Together they turned something slow into a product that was down.
+More replicas would share this work, and not make it less. An index does not help either, because the answer is in no row. So we turn it round: work it out once, when something changes, and keep it ready.
 
 ## Product
 
-What a member notices: a booking is as quick as ever, whatever the helpers do. And there are two new sentences, for searches, Activity and the history of an item:
+A member sees the same screens, the same lists in the same order, and the same messages. The lists come sooner. Whoever changed something sees it at once, and everybody else a moment later, as before.
 
-| Message | When |
+Two things are new on the screen:
+
+- **Seven days for each result on Explore.** Seven small bars show when the item is free, taken, kept by the owner or not offered, and a sentence says it in words: "Friday, January 8: not offered. Next free day: Sat, Jan 9." The days begin with today, or with the pickup day of a search. Until now you had to open each item to see this.
+- **A sentence where something is missing.** My borrowing can now show a reservation while the database with its pickup code is away. Then the row says: "The pickup code and the address cannot be reached right now." with a button to try again.
+
+For you, there are two tools:
+
+| Command | What it does |
 |---|---|
-| "Many people are searching at this moment. Try again in a few seconds." | this copy already runs as many searches as it may. Told at once |
-| "That takes too long at this moment. Try again, or ask for less." | the database gave the question up after one second |
+| `python rebuild_views.py` | throws all views away, makes them again from the events in Kafka, and compares them with the shards. People go on meanwhile |
+| `python rebuild_views.py --compare` | only compares. If a line is wrong, it names the item, and nobody reads the views until they are made again |
+| `python fresh.py` | changes things as one person, and measures how long it takes until another one sees it |
 
-What you see stays on the screen, and the page says that it is the list from before. What you typed stays, too. And a whole loan, from the request to the inspection, can be done while every search is refused.
-
-There is no new container, table, package or tool. `twice.py` learns one option, so that you can see all this yourself. With `python twice.py --searching 60`, three people race for drills as before, while 60 others search, and it prints how long the three waited.
-
-To make a part hang, use Docker's own command, `docker compose pause cache`. It freezes the container: connections stay open, and nobody answers. `unpause` ends it.
+`rebuild_views.py` takes the place of `rebuild_history.py`. The reader `history` is now called `builder`.
 
 ### The strict rules
 
-1. **Every wait has an end.** And whoever waits inside gives up before whoever waits outside.
-2. **After a part has been silent, nobody waits for it for a while.** Then one request tries it, not all of them.
-3. **Only silence counts, or no connection at all.** A "no" is an answer. So is "this question is too much for me".
-4. **Searches, Activity and Past have a share of each copy, and never more.** All else goes on beside them.
-5. **Refusing at once is better than waiting without hope.** The sentence says what to do.
-6. **Whoever repeats a request pauses longer each time, with a little chance in it, and stops at some point.** And it repeats only what does no harm twice.
-7. **A letter that cannot be sent holds up no deadline.** Letters wait in their queue, and keep their tries.
+1. **A view decides nothing.** A booking is checked at the desk in its shard, as always. A view may be a moment old, and then the desk refuses (BR-14).
+2. **A view can be thrown away** at any moment, all of it or a part, by the tool or by accident. People go on seeing right answers.
+3. **A view that is not complete is not read.** Not half of it either.
+4. **Your own change is in your next list.** Everybody else sees it within 5 seconds.
+5. **An older line never takes the place of a newer one,** however late it comes.
+6. **What time alone changes is right without an event** in the lists of those it concerns: a loan is overdue one second after it was due.
+7. **No view holds a pickup code, an address or a name.** Whoever reads the views learns what is lent, and not where to fetch it.
+8. **The seven days say when, and never who.** They hold no number of a reservation, not even for the owner.
 
 ### What this delivers
 
-The rest of **QR-06**: "Borrowing when email, search or another supporting part is down: still works". And **QR-04**, 95% of confirmations under 500 ms, now also with email, the cache or search *hanging*. The rules stay as they are: BR-04 (no two bookings for one moment) and BR-14 (a search decides nothing) must hold while parts hang. The PRD's row "Part of the product stops or is cut off: carries on without breaking a rule" is met for parts that are silent, too. It is a further step to milestone M5, "Slow or failed parts don't stop borrowing".
+The rest of **QR-05**: a change shows in search in under 5 seconds. Challenge 11 had the cache's half. **QR-03**, 95% of searches under 300 ms, holds for more people than before. Search and item page (**FR-09**, **FR-10**), paging without repeats or gaps (**FR-11**) and the next free time after a refusal (**FR-16**) must work as before. So must **BR-14**, and with it the PRD's row "Search shows a slot that has just gone: refuses it at confirmation". It is one more step to milestone M5.
 
 ## Programming
 
-The thinking order stays the same: **run-time first** (data, process, infrastructure), then **compile-time** (models, libraries). Three questions lead through this page. How long may each wait be? Who stops asking, and who tries again? What may one kind of work take from another?
+The thinking order stays the same: **run-time first** (data, process, infrastructure), then **compile-time** (models, libraries). Keep one question in mind: who may be a moment late here, and who may not?
 
 ### Run-time — What's Actually Happening
 
-![Ana approves R-1 while four parts are silent and searches are slow, and gets "200 Confirmed" as quickly as on any other day. Cal searches for a drill and is told at once, with status 503: "Many people are searching at this moment. Try again in a few seconds." In container a, 5 of the 40 threads are marked: searches may have those at most, and the others are for bookings and everything else. Below them is a box with a breaker for each part. Those of people, shard 1 and shard 2 are closed. Those of cache, replica1 and replica2 are open: nobody asks, and after a rest one request tries again. Containers b and c are the same inside, each with its own breakers. The workers have an open breaker for mail: letters wait, deadlines and reminders go on. On the right, people and both shards work, and each shard gives up a search after 1 second. The replicas, cache and mail are drawn in red, because they are silent, and the lines to them are cut. A green line leads from container a to shard2, for Ana's approval. Below, announcer, kafka, history and notifier are as in Challenge 15. At the bottom: a part that is silent costs one request a moment. A search that is slow costs a place in its own share, never in a booking's.](./diagram.png)
+![Ana approves R-1. Her request goes through the door to container a, where changing something means the desk of one item and one transaction in its shard. A green arrow leads to shard2, which now holds R-1 as Confirmed, and the event. She gets "200 Confirmed", and her commit knows nothing of the views. Steps 2 and 3: the announcer takes the event out of the shard to Kafka, and the builder reads "EQ-1001 has changed". Step 4: the builder asks shard2. Step 5: it writes ready lines into the new container views, a Postgres with the tables items, free and borrowings, and history, which was in people until now. Step 6: Cal searches for a time, and gets a list without the drill. Container a has a yellow box for reading a list: has this member done something that is not in the views yet? No: the ready line. Yes, or the views are away, or a deadline has passed since: ask the shards, as until now. Codes and addresses always come from the shard. People, both shards with their replicas, cache, mail, the workers and the notifier are carried over. At the bottom: the write side is shaped by the rules, the read side by the screen.](./diagram.png)
 
 Each container stands for a machine. Everything runs on your own computer, and separate machines were not tested. The inside of a copy is as shown in Challenge 8.
 
 #### Data
 
-Nothing new is saved. The new data lives in the memory of each process, and it is small:
+Until now, one set of tables served two purposes. For **deciding**, each fact should be there once, with a lock around everything that belongs to one item. For **reading**, the answer should lie there as the screen wants it. No table is good at both. So we keep two, and this has a name: **CQRS**, Command Query Responsibility Segregation. A command changes something, a query asks for something, and each gets a data model of its own. That is all it means.
 
-- **A breaker for each part:** is it open, and when may somebody try again? That is one yes or no and one time.
-- **How many searches run now** in this copy, 0 to 5.
+People often think that CQRS needs a new way to save things: only events, and no tables with the current state. That is **event sourcing**, and it is another idea. Our shards keep their tables, and they remain the truth.
 
-A restart forgets both, and that does no harm. The first request finds out again.
+A **view** is what the read side keeps: lines made from the truth, ready to be shown. We need five of them, and three tables hold them:
+
+| Table in `views` | One line is | Serves |
+|---|---|---|
+| `items` | an item, with all that a line of a list shows | search, My equipment |
+| `free` | a period in which an item is free | search by time, next free slot |
+| `borrowings` | an open request, reservation or loan | My borrowing, Incoming requests |
+
+A fourth table, `history`, is not new. It is the activity history of Challenge 15, which was made from events in the same way. It has moved from `people` to `views`.
+
+`free` is the one that removes the slow search. The drill is open on Saturday from 9 AM to 6 PM, and Ben has it from 2 to 5 PM:
+
+```
+item_id | during
+--------+----------------------------------
+   1001 | Sat  9:00 AM to  1:30 PM           (30 minutes before 2 PM, for the inspection)
+   1001 | Sat  5:30 PM to  6:00 PM           (30 minutes after 5 PM, for the same reason)
+```
+
+All rules about time are in these two lines already. A borrowing needs half an hour for the inspection before the next one begins, so the first period ends at 1:30. Now "is it free from 10 to 12?" is only: does one of these periods contain it? The database has an index for exactly this, and if no period fits, it knows after a look at the index and reads no item at all. (Saturday 5:30 to 6:00 is free, but no booking is that short. The program refuses less than an hour before it asks.)
+
+One rule is easy to get wrong here. If one window ends at noon and the next one begins at noon, these are two lines and not one, because a borrowing must fit into *one* window (BR-06).
+
+**What do we pay for ready lines?** The same fact is now in several places, and the copies can be wrong. So each line carries a number that says how old it is, and a tool can throw everything away and make it again.
 
 #### Process
 
-**First, the end of each wait.** Here are all of them. Two are new.
+One process is new, the **builder**. It takes the place of the reader `history`.
 
-| Who waits | For what | How long | And then |
-|---|---|---|---|
-| The browser | any answer | 10 s | says so, or asks again with the same key |
-| The door | an answer of a copy | 5 s, and 0.3 s for the connection | asks the next copy |
-| A copy or worker | an answer of a database | 4 s, for a replica 2. **New for `people`** | gives the connection up |
-| | a connection that works | 3 s, for a replica 0.5 | the same |
-| | Redis | 0.1 s | goes on without it |
-| A database | a lock that somebody holds | 3 s | ends the question itself |
-| | **a question that only looks (new)** | 1 s | ends the question itself |
-| | the next statement of an open transaction | 2 s, and 8 s for all of it | undoes it |
-| A worker | an answer of the mail server | 5 s, and a letter needs up to 8 | puts the letter off |
-| Others | the end of a worker's lease | 60 s | another worker takes the job |
-| The announcer | Kafka | no end | nobody waits behind it, so it may |
-| Kafka | a sign of life from a reader | 10 s | gives its work to the next reader. Nobody waits for that either, so it stays as it was in Challenge 15 |
+![One change, and the two sides of the product. Left, the write side, shaped by the rules: Ana approves, and in one transaction shard2 turns R-1 from Pending to Confirmed and writes activity number 4 with its event. Each fact is there once, and one lock guards the item. Good for deciding, bad for "who is free on Saturday?", which is worked out item by item. Right, the read side, shaped by the screens: views holds an item with all that a line shows, free on Saturday from 9:00 to 13:30 and from 17:30 to 18:00, R-1 Confirmed for Ben, and the history. The same fact is there several times, each time as one screen wants it. Good for reading, bad for deciding, because it is a moment old. Cal asks who is free from 2 to 5 PM, and the drill is not in his list. Between the two sides, the builder reads the event. It asks the shard how EQ-1001 is now, writes the lines with the number 4, never an older number over a newer one, gives the searches in the cache a new version, and notes that the event has arrived. Below: Ana opens her lists before the builder is done. She has caused 12 events, and 11 have arrived. One is missing, so the shards answer her, slower and always right. A moment later it is 12 and 12, and the views answer her too. Cal has caused nothing, so he never waits.](./concept.png)
 
-Look at the order: 3, 4, 5, 10. **The limit inside is shorter than the one outside.** If a shard gave up a lock after 6 seconds, the door would have left already. Then nobody hears the answer, and the work goes on for no one. It is the same with letters: 8 times 5 seconds is less than the lease of 60.
+1. Ana approves. One transaction in one shard, as always. Her commit knows nothing of views.
+2. The announcer takes the event to Kafka, and the builder reads it: *EQ-1001 has changed, and that was number 4*.
+3. The builder **asks the shard** how the drill is now. It does not try to work this out from the event.
+4. It writes all lines of this item in one transaction, with the number of the last activity entry. If the lines that are there have a higher number, it leaves them alone.
+5. It gives the searches in the cache a new version. Until Challenge 16 the copy did this right after its commit. Now that would be too early: somebody could search in between, find old lines, and keep them under the new version.
+6. Last, it adds the event to `history`. The history is also our list of what has arrived.
 
-**Why does the database need a limit of its own,** when our side stops waiting after 4 seconds? Because our side only hangs up. The database does not notice, and works on the question to the end. People press again, and soon ten questions run that nobody wants. A limit on our side frees *our* thread. A limit in the database frees *the database*. We need both.
+**Why ask, when the event has just told us something?** An event says who did what. It does not hold the calendar, and events from Challenge 15 will never hold more than they do. By asking, one short rule covers all 18 kinds of events. If an event comes twice, we ask twice and write the same. If ten events of one item come together, we ask once. If they come late, we write what is true now, which is better than what was true then.
 
-**Where does 1 second come from?** We measured first. In a catalog of 100,000 items, the slowest search we have is for a time when nothing is free. It asks four questions, and none of them took longer than 0.2 seconds. A limit close to what is normal would cut off good answers on a busy day. A limit of a minute would protect nobody.
+The usual alternative is an event that carries the whole state of the item. The builder would never have to ask, so it could work while the shard is away, and the shard would have less to do. But every private field would go through Kafka and stay there for good. A choice made here: ask.
 
-**Second, the breaker.** The limits alone are not enough. If Redis hangs and a booking waits 0.1 seconds for it, twice, then every booking is 0.2 seconds slower for an hour, although we know the result beforehand. In your house, a circuit breaker cuts the current when something is wrong, so that the rest of the house keeps its light. A **circuit breaker** in a program does the same with questions:
+**Who may see an old line?** Everybody has seen lists that are a moment old since Challenge 11. Only your own change must be there. The question for this is the one of Challenge 15, now for every list: how many events has Ana caused in the shards, and how many of hers have arrived in the views? Equal, and the views may answer. If one is missing, the shards answer, in the way of Challenge 16, with replicas and all.
 
-![Part one, the breaker with its three states. Closed: everybody asks, the usual state. When no answer comes in time, and one is enough, it becomes open: nobody asks, everybody is told at once and goes on without it. When the rest of 1, 5 or 30 seconds is over, it is half-open: one request asks, and the others are still told at once. If there is still no answer, it is open again. If it answers, it is closed again. A box says what opens it: silence for longer than any wait of its own, or no connection at all. And what does not: a no of the rules, a search that the database gave up, one broken line, a wait for a lock, all our connections in use, an address that does not exist. Part two, the share: in one copy, many slow searches run, and Ana approves. Before, one pool of 40 threads is for all. 40 searches have every thread and more wait for one. Ana's approval needs 30 ms of work and waits behind them all. Now, searches have 5 of them at most, each for a second. The next one is told at once to try again. 35 threads are left for everything else, and Ana's approval is confirmed at once.](./concept.png)
+This has one odd effect. Right after your own change, the shards show you the news of others too. A moment later the views answer you again, and they may not have that news yet. So something can appear, go away, and come back, all within the 5 seconds. We measure until it is there to stay.
 
-1. **Closed.** Everybody asks. This is the usual state.
-2. **Open.** The part has been silent. For a while, its **rest**, nobody asks. Everybody is told at once and does what they would have done without an answer.
-3. **Half-open.** The rest is over. *One* request asks. If it gets an answer, the breaker closes. If not, the next rest begins. All others are told at once, as before.
+To let the shards answer is our **old way**, and it is also the way out of all other trouble:
 
-We had most of this already. "Leave it alone for a while" was written by hand for Redis in Challenge 11, for the replicas in 12 and for the shards in 13. Redis lacked the third state: when its second was over, everybody who came asked together and waited together. `people` and the mail server had nothing at all.
-
-| Part | Rest | What people do meanwhile |
-|---|---|---|
-| `cache` | 1 s | ask the database |
-| `replica1`, `replica2` | 5 s | ask the shard |
-| `shard1`, `shard2` | 5 s | "cannot reach its data", for its items only |
-| `people` | 5 s | the same, for everybody. Nobody can be recognized without it |
-| `mail` | 30 s | letters wait in the queue |
-
-The rests of the first three rows are those of the earlier challenges. `mail` rests longest: a try costs a worker 5 seconds, and nobody minds a letter that is half a minute late.
-
-**Why is one failure enough?** Many breakers wait for five in a row, or for half of all requests to fail. That is right where a failure now and then is normal. Our limits are far above what is normal: Redis answered in 0.1 ms here and has 100, and the mail server took a whole letter in 5 ms. If a database that needs milliseconds says nothing for four seconds, one missing answer tells us enough.
-
-**What is a failure?** This is the part to be careful with, because a breaker that opens by mistake stops something that works.
-
-| It happened | Is the part away? |
+| What happened | Who answers |
 |---|---|
-| Silence for longer than any wait that the part would end by itself, or no connection | **yes** |
-| The rules refuse a booking | no, that is an answer |
-| The database gives up a search after a second, or a lock after three | no. It says so itself, so it is alive |
-| One connection breaks | no. The next request gets another one |
-| All 10 connections are in use | no, *we* are busy. In Challenge 15 this counted, see the problem above |
-| The mail server does not know one address | no. It answers well, and refuses this letter only |
+| Nothing | the views |
+| Your own change has not arrived yet | the shards, for you only |
+| `views` is away, or silent | the shards. After half a second, a breaker tells everybody at once |
+| The views are being made again | the shards |
+| A deadline has passed since a line was written | the shards, for this list |
+| A shard is away | the views, with the note that something may be missing: nobody can say what you did there |
 
-**Third, the share.** Now take a search that is really slow, for a second, and not silent. No breaker opens, and that is right. But 40 of them have all threads of a copy, and Ana's approval waits for one. So searches get a share: at most 5 run in a copy at once, and the sixth is told to try again. Ships are built like this. Walls divide the hull, so that a hole fills one part and not the whole ship. Such a wall is a **bulkhead**, and the pattern has its name from there.
+So we did not have to write a third way, and none of the old code went away. That is the price: two ways to answer the same question, and a test that they always say the same.
 
-Why 5? A list holds one connection at a time, and a copy has 10 for each database. So half of them stay free for bookings, and 35 of 40 threads. With five places in each, the three copies answered 43 searches a second in the large catalog, see below.
+**What about time?** Some things change without anybody doing anything. A loan becomes overdue. A request runs out after 24 hours. No event comes in that second. So every item in the views has a `good_until`: the next moment at which time alone changes something. If it has passed, My borrowing, My equipment, Incoming requests and the next free slot ask the desk. A search does not. It would have to check thousands of items for this, and there is no harm in waiting: a worker saves the deadline within a second or so, that is an event, and the builder corrects the line. What somebody books meanwhile is decided at the desk in any case.
 
-**What is in the share?** The lists that may come from a replica: search, Activity and Past. My borrowing, My equipment, requests and notifications are not. They are short, they use an index, and a borrower at the owner's door needs the pickup code. This border is the one of Challenge 12, and using it here is a choice.
+**What is not in the views?** The pickup code and the address. My borrowing takes the ready lines, and then asks the shard for what is missing in a few of them: the code and the address of a Confirmed reservation, and the address of an open loan, because the borrower has to know where to bring the item back. The shard checks once more who is asking. Names are missing too, because a member can change a name without any event about an item. The views hold `M-102`, and the name is looked up when somebody reads.
+
+**The share for searches stays, and so does its size of 5.** We tried other sizes with 400 people. With 5 places, 1.8% of all searches were told to try again. With 10, 2 in 10,000 were, and without a share, none. So the views alone do not need it. But if `views` is away, each search is as heavy as in Challenge 16, and then the share protects the bookings. One size for both cases is enough. At 200 people no search was refused.
 
 #### Infrastructure
 
 ```
-                        ┌──────────── copy a ───────────────┐
-                        │  threads                          │
- 60 people search ────► │ ┌─────────┐    (5 are busy: 503)  │
-                        │ │ 5 of 40 ├──┐                    │     ┌──────────┐
-                        │ └─────────┘  │  ┌──────────────┐  │  ✗  │ replicas │  silent
-                        │              ├─►│ a breaker    ├──┼─────│ cache    │
- Ana approves ────────► │ ┌─────────┐  │  │ for each part│  │     └──────────┘
-                        │ │ 35 more ├──┘  │              ├──┼──►┌──────────────┐
-                        │ └─────────┘     └──────────────┘  │   │ people       │
-                        └───────────────────────────────────┘   │ shard1       │
-                                                                │ shard2       │
-                        ┌──────────── worker1 ──────────────┐   │  1 s for each│
- a deadline passes ───► │ looks go on     (breaker: mail) ──┼─► │  search      │
-                        └───────────────────────────────┬───┘   └──────────────┘
-                                                      ✗ └──────  mail, silent
+   change                                                              read
+     │                                                                  │
+     ▼                                                                  ▼
+┌─────────┐   ┌─────────────────┐                               ┌───────────────┐
+│ a, b, c │──►│ shard1, shard2  │◄──── only if the views ───────│    a, b, c    │
+└─────────┘   │  the truth      │      may not answer           └───────┬───────┘
+              └──┬───────────▲──┘      (first their replicas)           │
+          events │           │ "how is it now?"                         │
+                 ▼           │                                          ▼
+           ┌───────────┐   ┌─┴───────┐   ready lines            ┌───────────────┐
+           │ announcer │   │ builder ├─────────────────────────►│     views     │
+           └─────┬─────┘   └─▲───────┘                          │ items    free │
+                 │  ┌───────┐│                                  │ borrowings    │
+                 └─►│ kafka ├┘                                  │ history       │
+                    └───────┘                                   └───────────────┘
 ```
 
-**Infrastructure** and saved **data** do not grow. **Process** changes: who waits, for how long, and who does not wait any more.
+**Infrastructure** grows by one container, from 17 to 18, and **data** by three tables. **Process** stays the same in number.
 
-**Why does each process have its own breakers,** when three copies could share what they know in Redis? A breaker says what *this* process can reach. If the cable between copy b and `shard1` breaks, then the shard is away for b and well for the others. A shared breaker would close it for all, or for none. And the place where we shared it could hang itself. The price is small: when a part goes silent, each of the three copies finds out alone.
-
-**Fourth, who repeats?** A repeat helps when the trouble is short. When it is long, it makes it worse: a server that has too much to do gets the same questions again. And repeats **multiply**. If the browser tries 4 times, the door asks 3 copies and each copy asks a database 3 times, then one press becomes 36 questions. So we wrote down everybody who repeats:
-
-| Who | Repeats what | Ends | Changed now |
-|---|---|---|---|
-| The browser | a change, with the same request key | after 4 tries, with pauses of 0.5, 1 and 2 s | a little chance in each pause |
-| The door | a request that a copy did not answer | after each copy had it once, and never after a 503 | no. Searches no longer get there: they end before its 5 s |
-| A copy | the question where a moving bucket is | after 2 s | it asked every 0.02 s. Now the pauses grow to 0.25 s |
-| A copy | at the shard, a list that its replica could not give | after one | not if the list was too *slow*. It would be as slow there |
-| A worker | a job | after 40 tries, about a day | no |
-| The announcer and the two readers | an event | never | no. Their order must hold, and each is one program that asks once a second at most |
-
-Why chance? If 50 people fail in the same moment and all wait exactly one second, they come back in the same moment, and fail again. With chance, they spread out.
+- **Why a Postgres of its own?** The tables could lie in `people`. But then a hundred searches would work on the processor that every sign-in and every request needs. And something that you want to throw away should not lie beside something that you must never lose.
+- **Why one builder,** and not one for the views and one for the history? We count arrived events in the history. With one program that writes the lines first and the history last, one number is enough for all lists. With two programs, one could be late while the other says "all here". The architecture draws them as two. One program is a choice made here.
+- **What do the replicas still do?** Past lending comes from them, and so does the whole old way. Their work fell from 88 seconds of processor time to 2 in our measurement below. In a new product you might not start them. Here they carry the searches while the views are away.
 
 ### Compile-Time — How to Implement It
 
-The run-time asks for one small class, one limit in the database, and one share. `desk.py`, `catalog.py`, `cache.py`, `lists.py`, `topic.py`, `reader.py`, the tables and `compose.yaml` stay as they are, line for line. One file is new. `database.py`, `replica.py`, `shared.py` and `explain.py` get shorter.
+The run-time asks for: the tables, one function that turns a desk into lines, one that says when an item is free, a class that reads, and a rule for who may answer. `desk.py`, `models.py`, `catalog.py`, `shards.py`, `worker.py`, `announcer.py` and `notifier.py` stay as they are, line for line. So does `web/`, but for one sentence and a strip of seven days on Explore.
 
-#### `breaker.py`: ask, or leave it alone
+#### `read_views.py`: when is it free?
 
 ```python
-class Breaker:
-    """Closed: everybody may ask. Open: nobody, until the rest is over. Half-open: one asks, and the others are told at once.
-    Each process has its own, for it is about what this process can reach."""
-
-    def __init__(self, name: str, rest: float):
-        self.name = name
-        self.rest = rest                    # seconds
-        self.open = False
-        self.again_at = 0.0
-        self.lock = threading.Lock()
-
-    @property
-    def resting(self) -> bool:
-        return self.open and monotonic() < self.again_at
-
-    def lets_through(self) -> bool:
-        """May this request ask? If it is the one that tries, the others have one more rest to wait for it."""
-        with self.lock:
-            if self.resting:
-                return False
-            self.again_at = monotonic() + self.rest
-            return True
-
-    def worked(self) -> None:
-        if self.open:                       # nearly always not, and then nobody needs the lock
-            ...
-
-    def failed(self, error: BaseException) -> None:
-        """One is enough: our limits are far above what is normal, so an answer that is missing says a lot."""
-        with self.lock:
-            was, self.open, self.again_at = self.open, True, monotonic() + self.rest
-        if not was:
-            note("opened", part=self.name, error=type(error).__name__, rest=self.rest)
+def free_periods(desk: LendingDesk, at: datetime) -> Iterator[tuple[datetime, datetime]]:
+    """What is left of each window without the owner's blocks and the promised times. A borrowing also needs its buffer before the next
+    promise, so each free period ends that much earlier. Then a time is free if one of these periods holds it, and that is all to ask."""
+    taken = sorted([(p.start, p.end) for p in desk.availability if p.kind is PeriodKind.OWNER_BLOCK]
+                   + [(r.start - desk.rules.inspection_buffer, r.blocked_until) for r in desk.reservations if r.blocks_calendar])
+    for window in desk.availability:
+        if window.kind is PeriodKind.WINDOW and window.end > at:
+            begin = window.start
+            for start, end in [*taken, (window.end, window.end)]:
+                if begin < (until := min(start, window.end)) and until > at:
+                    yield begin, until
+                begin = max(begin, end)
 ```
 
 Things worth noticing:
 
-1. **Three states, two fields.** Half-open needs no name of its own. It is "open, and the rest is over".
-2. **`lets_through` sets the next time before it says yes.** So the second one who comes finds a new rest, and is told no. The lock makes sure that there is no moment between the two.
-3. **If the one who tries never comes back,** the next one tries after one more rest. The right to try is lent, like a job in Challenge 14.
-4. **Two log lines, `opened` and `closed`, once each.** `explain.py` turns them into "cache did not answer (TimeoutError), so leave it alone for 1 s". Without them you would not know, a week later, why nobody asked the cache for an hour.
+1. **This is a second way to say what `desk.py` says already.** Two versions of a rule drift apart, so a test must hold them together: 3,000 random calendars, with eight questions each, and the desk has to give the same answer every time. Take the buffer out, or join two windows that touch, and the test fails.
+2. **It never decides.** If it were wrong, a list would be wrong. No slot would be promised twice.
 
-The second thing in this file is `pause`, for everybody who repeats:
+#### `builder.py`: from a desk to lines
 
 ```python
-def pause(tries: int, first: float, longest: float) -> float:
-    """Seconds until the next try: twice as long each time. A little chance keeps many who failed together from coming back together."""
-    return min(first * 2 ** tries, longest) * random.uniform(0.5, 1)
-```
+class Builder:
+    def take(self, events: Sequence[Event]) -> None:
+        """First the lines, then the cache, and last the note that these events are here. So whoever finds the note finds the lines too."""
+        self.views.replace(self.rows({event.item_id for event in events}))      # ten events of one item cost one question
+        self.recent.searches_changed()
+        self.history.add(events)
 
-#### `shared.py`: the simplest user
-
-```python
-        if not self.breaker.lets_through():
-            return None
-        try:
-            answer = question(self.redis)
-        except redis.RedisError as error:
-            self.breaker.failed(error)
-            return None
-        self.breaker.worked()
-        return answer
-```
-
-Every user of a breaker has these three calls: may I ask, it failed, it worked. The code around it decides what "failed" means, because only that code knows the part.
-
-#### `database.py`: silent, slow or busy?
-
-All databases now share one way to get a connection, with a breaker in it. Before, only the shards had one, and `replica.py` had another.
-
-```python
-        if not self.breaker.lets_through():
-            raise Unreachable(self.name)
-        ours = None
-        try:
-            with self.pool.connection() as ours:
-                self.breaker.worked()
-                self.threads.db = ours
-                self.busy.add(threading.get_ident())
-                yield ours
-        except QueryCanceled as error:              # it answers, only this question is too much for it
-            raise TooBusy("That takes too long at this moment. Try again, or ask for less.") from error
-        except (OperationalError, InterfaceError, IdleInTransactionSessionTimeout, TransactionTimeout) as error:
-            if ours.silent if ours else len(self.busy) < self.size:
-                self.breaker.failed(error)          # not if a line only broke, and not if we just have too much to do
-            raise Unreachable(self.name) from error
-```
-
-1. **`QueryCanceled` comes first.** Postgres sends it when its own limit has ended a question. In psycopg it is a kind of `OperationalError`, so in the other order each slow search would be taken for a missing database.
-2. **The table "What is a failure?" is one line here.** We had a connection: was it silent? We got none: was one of the ten free to be had? If all ten were in use, those who have them will find out whether the shard is well.
-3. **`worked` comes before the question.** The pool has just sent an empty question over this connection and got an answer, so the database is alive.
-4. **`TooBusy` is a refusal like the others,** with status 503. It is not `Unreachable`, so nobody asks a second database after it.
-
-The limit itself is a few words more in the statement that begins each look:
-
-```python
-            db.execute(f"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout = '{SLOW}s'")
-```
-
-`SET LOCAL` ends with the transaction. So the next user of this connection, perhaps a booking that waits for a lock, has no such limit.
-
-#### `api.py`: the share
-
-```python
-    places = threading.BoundedSemaphore(SEARCHES_AT_ONCE)
-
-    def in_the_share() -> Iterator[None]:
-        """Searches, Activity and Past can be slow, and no booking needs them. So they never have more than their share."""
-        if not places.acquire(blocking=False):
-            raise TooBusy("Many people are searching at this moment. Try again in a few seconds.")
-        try:
-            yield
-        finally:
-            places.release()
-
-    share = [Depends(in_the_share)]
+def lines_of(desk: LendingDesk) -> Rows:
+    """The desk as its last event left it. So the same events give the same lines, whether we look now or make the views again in a year."""
+    item, at = desk.item, desk.activity[-1].at
     ...
-    @app.get("/api/items", dependencies=share)
+    return {
+        "items": [{"item_id": item_id, "version": len(desk.activity), "good_until": text(good_until(desk, at)),
+                   ...
+                   "listed": item.state is not ItemState.RETIRED, "ready": desk.is_ready, "open_to_requests": desk.is_open_to_requests,
+                   "line": IDS.item(desk, STRANGER), ...}],
+        "free": [... for start, end in free_periods(desk, at)],
+        "borrowings": [...]}
 ```
 
-1. **A semaphore is a number of places.** `acquire` takes one and `release` gives it back. **`blocking=False` is the point here.** If the sixth search *waited* for a place, it would wait in a thread. Then 35 waiting searches would take the 35 threads that we wanted to keep.
-2. **FastAPI runs a dependency with `yield` around the route.** What stands behind the `yield` runs after the answer, also after an error, so no place gets lost.
+1. **The order in `take` is the whole protection.** Lines, cache, note. Turn it round, and Ana can read "12 of 12 have arrived" and get a list without her change. If the builder dies between two steps, Kafka gives it the same events again, and doing them twice does no harm.
+2. **`"line": IDS.item(desk, STRANGER)`** is the method of Challenge 4 that has always made a line of the list, asked on behalf of a stranger. We did not write it again. So the views show what the shards would show, and nothing that a stranger may not see. A reservation has one thing that only the owner may know: how often a wrong pickup code was typed. The borrower reads the same line, so `lines_of` leaves it out, and the owner reads it on the page of the item.
+3. **The lines do not depend on when we look.** `at` is the time of the last event, not the time now. Without this, a comparison would find a difference in every item that waits for a deadline.
 
-#### `app.js`: "not now" is not "no"
+#### `read_views.py` and `views.sql`: a number against old lines
 
-A page that was refused in this way now shows the sentence. Until now, every 503 became "No answer. Try again." The page knows three kinds of bad news, and only the first one is red:
+```python
+            newer = [row["item_id"] for row in db.execute(
+                "INSERT INTO items SELECT * FROM jsonb_populate_recordset(NULL::items, %s) ORDER BY item_id ON CONFLICT (item_id) DO UPDATE SET "
+                + ", ".join(f"{name} = excluded.{name}" for name in columns) + " WHERE items.version <= excluded.version RETURNING item_id",
+                [json.dumps(rows["items"])])]
+```
 
-| Kind | Example | On the page |
-|---|---|---|
-| No | "EQ-1001 has no window that holds the whole period." | red. Trying again does not help |
-| Not now | too fast (429 with the seconds to wait), or a 503 | yellow, with the sentence, and trying again helps |
-| No answer | the line is cut | yellow: "No answer" |
+`free` and `borrowings` are then replaced for exactly the items in `newer`, in the same transaction. If a builder sleeps with its lines in hand and another one has done the work since, its old lines find a higher number and change nothing. This needs no lock across two databases.
+
+The search is short, because the work has been done. Put together, a search by time looks like this, with the index that it uses:
+
+```sql
+CREATE INDEX free_by_time ON free USING gist (during);
+
+SELECT item_id, owner_id, area_folded, line, calendar FROM items
+WHERE listed AND item_id > %(last)s AND area_folded = %(near)s
+  AND open_to_requests AND item_id IN (SELECT item_id FROM free WHERE time_zone = %(zone0)s AND during @> tstzrange(%(start0)s, %(end0)s) OR ...)
+ORDER BY item_id LIMIT 21
+```
+
+1. **`TSTZRANGE` is a period as one value,** and `@>` means "contains". A usual index sorts values in a line, which does not help with periods that overlap. **GiST** is an index of Postgres for things with an extent, and it comes with every Postgres.
+2. **The places for paging are those of the shards:** `near` or `far`, and the item's number. So a walk can take its first page from the views and its second from the shards, with no line twice and none missing (FR-11).
+3. **A trap.** After five uses, psycopg prepares a statement, and Postgres may then keep one plan for all values. For a time when nothing is free, that plan read the whole table: 40 ms where 4 are enough. A search differs from call to call, so this one question is sent with `prepare=False`. You see this only if you repeat your measurement more than five times.
+
+#### `read_views.py`: seven days, without the numbers
+
+`items` has the calendar of each item, for My equipment. A search now selects this column too, and cuts seven days out of it:
+
+```python
+def week(row: dict, start: datetime | None, now: datetime) -> list[dict]:
+    """Seven days of the calendar, from the day that was asked for or from today. When, and never which reservation: anybody may read this."""
+    first = (start or now.astimezone(ZoneInfo(row["line"]["time_zone"]))).date()
+    begin, end = first.isoformat(), (first + timedelta(days=7)).isoformat()
+    return [{name: period[name] for name in ("what", "start", "end")} for period in row["calendar"]
+            if period["start"] < end and period["end"] > begin and datetime.fromisoformat(period["end"]) > now]
+```
+
+1. **The calendar is kept as the owner sees it.** A taken time has the number of its reservation there, such as `R-1`. A stranger must not get it. So `week` does not take numbers away. It names the three things that may go out, and whatever somebody adds to the calendar later stays inside.
+2. **Nobody gets more, not even the owner.** Then the answer is the same for everybody, and the cache may keep one for all.
+3. **No new question, table or index.** The day is that of the item: "today" can be another day in Chicago than in Detroit.
+
+A test takes 200 random steps, and compares the seven days of each item with the calendar on its own page.
+
+#### `gather.py`: who may answer?
+
+```python
+    def _ready_made[T](self, who: str, ask: Callable[[], T | None]) -> tuple[T | None, bool]:
+        """What the views say, or None if they may not answer for this member now. And is a shard away, so that we cannot know that?"""
+        answer = caused = None
+        try:
+            there = self.history.count(who)             # first what has arrived, then what happened: so equal means that nothing is missing
+            caused = self._caused_by(who)
+            if caused in (there, None):
+                answer = ask()
+        except Unreachable:                             # away, or just being made
+            pass
+        note("views", ready=answer is not None)
+        return answer, caused is None
+```
+
+Search, free, equipment, borrowing, requests and activity all go through this method, and each has its old way below it. The cache keeps only what the views say, because that is the same for everybody. An answer of the old way is made for one member and is not kept.
+
+My equipment and My borrowing used to answer with everything that an item page shows. Now they answer with what their screens show.
+
+#### `app.js`: what is missing is said
+
+**A code that cannot be reached.** Take the shard with the drill away. In Challenge 16 the drill was then missing in My borrowing. Now the views still have the reservation, and only the code and the address are missing, because no view holds them. A row leaves out what is empty. So Ben would read "Confirmed", find no code, and not know why. The page now says it:
 
 ```js
-const later = problem => problem.early || problem.status === 503;
+// The code and the address are in no view. The database of the item gives them, and that one can be away while the rest of the row is here.
+const notReached = what => msg("warn", "", `${what} cannot be reached right now.`,
+  el("div", { class: "actions" }, el("button", { type: "button", class: "btn sec", onclick: () => draw(true) }, "Try again")));
 ```
 
-1. **What was there stays.** A refused search begins with "Not searched. Below is the list from before." If there is no list yet, Explore still has its form, for somebody who asks for less may get an answer.
-2. **Only what was refused is missing.** Activity asks two questions, so one half can be there while the other half has "Try again". That press asks for this half only. Pickup and return also looks for what ended last. If that is refused, the page is shown without it, because nobody should wait at a door for a history.
-3. **No page tries again by itself.** A hundred open pages that all come back after three seconds would fill the share again. So the person decides, and `pause` is only for changes.
-4. **A change never shows a 503.** The page repeats it with the same key, as before, and then says "No answer. Your request may have arrived. Press again: it will not be done twice."
-5. **The third sentence with a 503,** "ResourceHub cannot reach its data", may be about one item or about everything, and the page cannot know which. So a screen that did not load has "Try again" and also a link to Explore.
+The row of a loan uses it too, for the address to bring the item to.
 
-#### `worker.py`: letters wait, looks do not
+**The seven days.** The bars are those of My equipment, drawn by `calendar.js`, which did not change. Below the name, the row says the first day in words, and the next one with free time. For a screen reader the strip is one sentence, and not seven times three small things. An item that takes no requests shows seven times "Not offered", whatever its calendar says, and the reason.
+
+**When the shards answer, there is no strip.** A line has no `calendar` then, and the row stands without it. Above the list, the page says: "Free days are not shown at this moment. Each item has its calendar." Two other ways were possible, and we chose neither. The page could ask for each item: 20 more questions for one search, and the limit is 100 in 10 seconds. Or the shards could make the strip: they would open 20 desks for each search, and that is the work which this challenge takes away.
+
+The strip is as old as the list. It helps you to choose. The page of the item and the desk decide.
+
+#### `database.py`: thrown away while somebody reads
+
+`rebuild_views.py` drops all tables and creates them again, in one transaction. A search asks two or three questions. If the tables went away between them, it could find new, empty ones, and say "nothing is free" with great confidence. So whoever uses the views first takes part:
 
 ```python
-                kinds = ("look",) if self.breaker.resting else ("look", "email")
-                job = jobs.take(shard, self.catalog.clock.now(), self.lease, kinds)
+TAKE_PART = "LOCK TABLE counters IN ACCESS SHARE MODE"      # of views: many at once, but nobody while it starts again
+
+    def start_again(self) -> None:
+        """New and empty tables, in one step. Whoever is in the middle of something finishes first, and whoever comes finds the new ones."""
+        with super().writing() as db:
+            db.execute("LOCK TABLE counters")
+            db.execute("DROP SCHEMA public CASCADE")
+            db.execute("CREATE SCHEMA public")
+            db.execute((HERE / self.schema).read_text())
 ```
 
-While `mail` rests, a worker takes no letters. This is better than to take one and fail at once, because each try counts, and after 40 a letter is given up. And only `SMTPRecipientsRefused` and `SMTPDataError` are the letter's own fault. After them the breaker is told `worked`, and the next letter goes out.
+The new tables come with a row that says `views are not complete`. Only a comparison without any difference removes it. A new and empty container has that row too, so a volume that somebody deletes does no harm: the shards answer until the views are made. The builder makes them by itself when it starts and finds that row.
+
+`views` gets the short waits of a replica, half a second for a connection and two for an answer. Whoever has another way should not wait long for the first.
 
 ### Build order
 
-1. Copy `challenge-15-lending-desk` to `challenge-16-lending-desk`. Give `twice.py` the option `--searching`, and look at the failure before you repair it: make searches slow as shown below, and race.
-2. Write `breaker.py`, and test the three states with a clock that the test moves. Forty threads ask at the end of a rest, and one may.
-3. Use it in `shared.py`. Every test of Challenge 11 still passes.
-4. Move the breaker into `Database.connection`, and take the old lines out of the shards and of `replica.py`. Test each row of "What is a failure?".
-5. Add the limit for a question that looks. Test that the replica's "too slow" is not asked again at the shard.
-6. Add the share to the four routes of search, Activity and Past. Take it away once in a test, and see that the limit of time alone does not save the bookings.
-7. Use the breaker in the worker, and `pause` wherever something is repeated.
-8. Freeze the containers, one by one and all together, and measure.
+1. Copy `challenge-16-lending-desk` to `challenge-17-lending-desk`. Let `check.py` also open My borrowing, and measure before you change anything.
+2. Write `free_periods`, and compare it with the desk for thousands of random calendars. No database yet.
+3. Write `views.sql` and `lines_of`. Test that old lines never replace new ones, and that no code, address or name gets into any line.
+4. Write `ReadViews`: search, free, equipment, borrowing, requests. In a random test, let sometimes the views and sometimes the shards answer. Both must say what the desks say.
+5. Give the reader `history` its new name and its new work. Kill it at every step.
+6. Send every list through `_ready_made`. Stop the builder, and see that you still find your own change at once.
+7. Write `rebuild_views.py`. Kill it at every statement, break a line by hand, and rebuild while people book.
+8. Add the containers, measure again, and run `fresh.py`.
 
 ## Run It
 
 ```
-$ REQUEST_LIMIT=1000000 docker compose up --build -d --wait          (the 60 searchers share one account)
-$ python twice.py --searching 60
-EQ-1003 to EQ-1102 are free. Go.
-100 rounds, 3 people each. Confirmed: nobody 0, one 100, more 0
-Asked again after no answer: 0 times
-Time to be told yes or no (QR-04: 95% under 500 ms): median 42 ms, 95% 85 ms, longest 180 ms
-60 people searched: 1,350 answered
-In the shards: promised twice 0, told but not saved 0
+$ REQUEST_LIMIT=1000000 docker compose up --build -d --wait --remove-orphans
 ```
 
-**Freeze four parts.** Mail, cache and both replicas go silent, all at once:
+`fresh.py` and `twice.py` ask faster than a person, so the limit for one person is high here. `--remove-orphans` takes the old container `history` away. If you have data from Challenge 16, the builder makes the views from Kafka before it does anything else. The table `history` in `people` is no longer used, and you may drop it.
+
+**See the lines.** In the browser, Ana opens EQ-1001 on Saturday from 9 AM to 6 PM, Ben asks for 2 to 5 PM, and Ana approves. Then look into the views:
 
 ```
-$ docker compose pause mail cache replica1 replica2
-$ python twice.py --searching 60
-EQ-1103 to EQ-1202 are free. Go.
-100 rounds, 3 people each. Confirmed: nobody 0, one 100, more 0
-Asked again after no answer: 0 times
-Time to be told yes or no (QR-04: 95% under 500 ms): median 36 ms, 95% 76 ms, longest 138 ms
-60 people searched: 1,191 answered, 92 told to try again (503)
-In the shards: promised twice 0, told but not saved 0
+$ docker compose exec views psql -U resourcehub -c "SELECT item_id,
+      lower(during) AT TIME ZONE 'America/Detroit' AS start,
+      upper(during) AT TIME ZONE 'America/Detroit' AS until FROM free"
+ item_id |        start        |        until
+---------+---------------------+---------------------
+    1001 | 2027-01-09 09:00:00 | 2027-01-09 13:30:00
+    1001 | 2027-01-09 17:30:00 | 2027-01-09 18:00:00
 ```
 
-Nobody who books can tell the difference. 92 searches were refused: each time a copy tries a replica again, that one search needs half a second longer, and holds its place for so long.
-
-**Now make searches slow,** too. Only a search by words calls the function `strpos`. We put one of our own in front of it, which takes 3 seconds for each item:
+Nobody computes anything when Cal searches now. For 10 AM to noon he finds the drill, and for 2 to 5 PM he finds nothing. The log shows where his answer came from. (Take the ID of a search from your own log.)
 
 ```
-$ for s in shard1 shard2; do docker compose exec -T $s psql -q -U resourcehub \
-    -c "CREATE SCHEMA slow" \
-    -c "CREATE FUNCTION slow.strpos(text, text) RETURNS integer VOLATILE LANGUAGE sql
-        AS 'SELECT pg_catalog.strpos(\$1, \$2) FROM pg_sleep(3)'" \
-    -c "ALTER ROLE resourcehub SET search_path = slow, public, pg_catalog"; done
-$ docker compose restart a b c && docker compose up -d --wait a b c
+$ docker compose exec a python /app/explain.py a.log b.log c.log 964f20f110b9bf36
+Request 964f20f110b9bf36 at b, Dec 25, 2026, 04:23:27
+      0.1 ms  GET /api/items, with category, end, start
+      5.8 ms  a thread took it: M-103 is signed in
+     15.7 ms  no kept answer, so ask the database
+     24.8 ms  the database found 0 lines
+     25.4 ms  the views had it ready
+     26.7 ms  answered 200
 ```
 
-In Challenge 15, the race ended like this: `Cal got no answer for 30 seconds.` Now, with the four parts still frozen:
+**Break a line by hand.** We delete what the views know about the free times of the drill:
 
 ```
-$ python twice.py --searching 60
-EQ-1203 to EQ-1302 are free. Go.
-100 rounds, 3 people each. Confirmed: nobody 0, one 100, more 0
-Asked again after no answer: 0 times
-Time to be told yes or no (QR-04: 95% under 500 ms): median 31 ms, 95% 60 ms, longest 131 ms
-60 people searched: 984 told to try again (503)
-In the shards: promised twice 0, told but not saved 0
+$ docker compose exec views psql -U resourcehub -c "DELETE FROM free WHERE item_id = 1001"
+DELETE 2
 ```
 
-**What does the log say?** This search came first after the replicas went silent, so it paid for all the others. (Take the ID of a search from your own log.)
+After four seconds the cache has forgotten too, and Cal no longer finds the drill for 10 AM to noon. **Nothing notices this by itself.** A wrong line stays wrong until the item changes again or somebody compares. No booking is in danger, but Ana loses a borrower. So compare:
 
 ```
-$ docker compose exec a python /app/explain.py a.log 442c60174eaaac91
-Request 442c60174eaaac91 at a, Dec 25, 2026, 00:23:01
-      0.0 ms  GET /api/items, with name
-      2.8 ms  a thread took it: M-104 is signed in
-      3.9 ms  no kept answer, so ask the database
-    505.9 ms  replica 1 did not answer (PoolTimeout), so leave it alone for 5 s
-    506.0 ms  read from shard 1 itself, because its replica did not answer
-    514.0 ms  the database found 0 lines
-  1,016.6 ms  replica 2 did not answer (PoolTimeout), so leave it alone for 5 s
-  ...
-  1,024.2 ms  answered 200
+$ docker compose exec builder python /app/rebuild_views.py --compare
+WRONG for 1 items: EQ-1001. The shards answer now, until the views are made again
+$ docker compose exec builder python /app/rebuild_views.py
+Made from 5 events of 2 items in 1.1 s
+2 items and 5 lines of history compared with the shards: all the same. 0 events are not announced yet
 ```
 
-Here `PoolTimeout` means that no connection answered within half a second. A slow search looks different: `read from shard 1 itself` at 5 ms, and then `refused (TooBusy)` at 1,010 ms. No breaker opened.
+Cal finds the drill right after the first command, because the shards answer him. After the second, the views do.
 
-To end it, `docker compose unpause mail cache replica1 replica2`. Then give both shards `ALTER ROLE resourcehub RESET search_path` and `DROP SCHEMA slow CASCADE` in the same way as above, and restart a, b and c.
+**Take the views away.** `docker compose stop views`, and search again. The first searches at each copy take half a second longer, and then a breaker opens. The answers are the same, and the log says why:
+
+```
+      5.0 ms  the views are away, or miss something that this member did or that time changed, so ask the shards
+     12.7 ms  the database found 0 lines
+     13.2 ms  read from the replica of shard 1, which had everything
+     22.3 ms  the database found 0 lines
+     22.9 ms  read from the replica of shard 2, which had everything
+     24.6 ms  answered 200
+```
+
+**How late are the others?** Start `views` again. `fresh.py` makes one change, asks as another member through the door until six answers in a row have it, and does so 20 times for each list. Here 60 others search meanwhile:
+
+```
+$ python fresh.py --searching 60
+milliseconds until others see it    median     95%  longest   of 20
+  My equipment                         282     330      331
+  My borrowing                         170     258      268
+  Incoming requests                    170     276      299
+  next free slot                       134     321      334
+  search                               151     335      343
+QR-05, 5 seconds: met
+```
+
+Most of this is waiting. The announcer looks for new events every 0.2 seconds, and the builder needs about 10 ms once it has one. If you forget `REQUEST_LIMIT`, `fresh.py` stops and tells you so, because it would only measure its own waiting.
 
 ### What did it cost, and what did it buy?
 
-Four people borrow drills one after the other for 25 seconds, 60 others search, on one computer with 4 cores. The same script ran against both challenges. Your numbers will differ. "Confirmed" counts the bookings that got an answer within 30 seconds, with the same key again after each failure.
+We filled the shards with 100,000 items and a million past reservations, and ran `check.py` for a minute, on one computer with 4 cores. The same script ran against both challenges. Your numbers will differ.
 
-| What hangs | Challenge 15: confirmed, median, 95% | Now | Searches refused now |
-|---|---|---|---|
-| Nothing | 700, 27 and 76 ms | 690, 35 and 110 ms | 53 of 3,289 |
-| `mail` | 700, 22 and 45 ms | 700, 28 and 61 ms | 3 of 3,137 |
-| `cache` | 680, 31 and 145 ms | 666, 36 and 138 ms | 47 of 3,248 |
-| Both replicas | 700, 23 and 51 ms | 694, 34 and 102 ms | 130 of 3,256 |
-| All four | 700, 26 and 131 ms | 700, 26 and 62 ms | 6 of 3,082 |
-| Nothing, but searches slow | **8 of 11**, 1.4 s and 30 s | 700, 27 and 54 ms | all 2,479 |
-| Both replicas, and searches slow | **0 of 4** | 700, 25 and 60 ms | all 2,472 |
-| All four, and searches slow | **0 of 4** | 700, 19 and 39 ms | all 2,356 |
+| | 100 people: 16 | now | 200 people: 16 | now | 400 people: 16 | now |
+|---|---|---|---|---|---|---|
+| 95% of searches (target 300 ms) | 118 ms | 53 ms | 301 ms, missed | 51 ms | 479 ms, missed | 119 ms |
+| Searches told to try again | none | none | 0.8% | none | 49.7% | 1.8% |
+| A time when nothing is free, median | 311 ms | 13 ms | 449 ms | 12 ms | 359 ms | 22 ms |
+| A rare word, median | 44 ms | 53 ms | 67 ms | 52 ms | 166 ms | 81 ms |
+| My borrowing, 95% | 48 ms | 22 ms | 144 ms | 21 ms | 874 ms | 107 ms |
+| 95% of confirmations (target 500 ms) | 21 ms | 17 ms | 43 ms | 17 ms | 322 ms | 89 ms |
 
-**The first five rows were good before.** Challenges 11 to 14 had already seen to it. The differences there are chance: the same row changes by 10 ms or more from run to run. What we gain in them is less code, and no crowd that waits together. A few searches are refused even on a good day, when six come in the same instant.
+**The search that finds nothing is quick on this data.** It was the slowest, and now it is as quick as any other. QR-03 is met at 100 people and at 200. At 400 it is met too, but one search in 55 is told to try again. The page of Challenge 16 names 741 ms for 200 people, measured on a slower day. Compare only numbers from the same day.
 
-**The last three rows are the reason for this page.** All searches by words were refused in them, some after a second and most at once. We cannot make them quick. We can keep them from taking the bookings along.
+**The rare word is not.** The database still reads 100,000 names for it. With few people it takes as long as before.
 
-**Deadlines beside a silent mail server.** With letters waiting, we let 12 deadlines pass, one after the other. A worker had saved them 4.3 seconds later (median) in Challenge 15, and up to 9.3 seconds later. Now it is 0.3 seconds, for all of them. The 48 letters had used up 40 tries before, and now 2.
+**Where did the work go?** At 200 people, all containers together needed 178 seconds of processor time in Challenge 16, and now 89. The replicas went from 88 to 2, the shards from 16 to 10. The views took 20, and the builder 1. We added a database and a program, and the whole product works half as much, because most of the work was the same answer again and again.
 
-**A large catalog, with nothing broken.** We filled the shards with 100,000 items and a million past reservations, and ran `check.py`. This time it is only the number of people that makes it slow:
+**What do the seven days cost?** On December 27, 2026 we measured the searches before and after the strip, twice in turn, for a minute each, with nothing else on the machine. These are not the data of the table above. In the new catalog every third item is offered each week for half a year, so an item has ten periods in its calendar, and the items lie in five time zones.
 
-| | 100 people: 15 | 100 people: now | 200 people: 15 | 200 people: now |
-|---|---|---|---|---|
-| 95% of confirmations (target 500 ms) | 49 ms | 28 ms | 666 ms, missed | 83 ms |
-| 95% of searches (target 300 ms) | 495 ms, missed | 176 ms | 2,008 ms, missed | 741 ms, missed |
-| Answers with 5xx | 0 of 2,033 | 0 of 2,062 | **2,141 of 5,217** | 805 of 5,916, searches that were told to try again |
+| 95% of searches (target 300 ms) | without the strip | with it |
+|---|---|---|
+| 100 people, first and second time | 88 and 92 ms | 98 and 104 ms |
+| 200 people, first and second time | 205 and 212 ms | 289 and 166 ms |
 
-At 100 people nobody meets the new limits. At 200, this computer has more to search than it can do. Challenge 15 tried to do it all, and four in ten requests failed, bookings among them. Now one search in four is refused, and every booking is quick. Under too much load something must give way, and it is better to choose what.
+At 100 people the strip costs about 11 ms. At 200, two runs of the same program differ by more than that, so we cannot say. The target was met each time, once with little room. An answer with 20 lines grows from 7 to 10 KB. We keep the strip, because it saves opening the items one by one.
+
+**The same measurement shows a limit.** In this catalog, a time when nothing is free took about 400 ms (median), with and without the strip, and not 13. `EXPLAIN` says why: for two of the zones, Postgres expected 3,510 free periods at such a time, and there was none. So it chose a plan that reads all 980,000. It guesses from what it knows about the whole table, and with many periods and many zones it guesses badly.
+
+**Without `views`,** at 200 people and on the same data, 95% of searches took 572 ms, and 13.5% were told to try again. That is no better than Challenge 16, and QR-03 is missed. But bookings stay quick: 95% of confirmations took 122 ms. This is what the share of 5 is for.
+
+**A change** showed for others after 158 ms (median) on this large catalog with 200 people, and after 340 ms at most. **Making all lines again** took one builder 3 ms for each item, so about five minutes for 100,000 items.
 
 ## Done When
 
-What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The two tables with Challenge 15 and now, and the times of the deadlines, are separate measurements, and they are not part of the saved run.
+What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The tables of times above are separate measurements, and they are not part of the saved run.
 
-The PRD's check is: **With email, the cache or search hanging, confirming still meets QR-04.**
+The PRD's check is: **A view can be deleted and rebuilt correctly, and changes appear within 5 seconds.**
 
 | Area | Test |
 |---|---|
-| The check itself, in containers | three people race for 60 drills while 60 others search: `mail` frozen, `cache` frozen, both replicas frozen, all four, searches slow, and all of it together. 95% of confirmations under 500 ms each time, one winner in each round, nothing promised twice |
-| The three states | closed, open, half-open with forty threads at once: exactly one tries. If it dies, another one tries a rest later |
-| Redis is silent | with 20 threads, one request a second waits for it, and no other |
-| What opens the breaker of a database, and what does not | silence, no connection. Not: a wrong question, a question given up, a broken line, a lock, a full pool |
-| `people` is silent | everybody is told after 4 seconds, and the next ones at once |
-| A slow search | is given up after a second, and nothing of it goes on in the database. The person reads why. The replica's "too slow" is not asked again at the shard |
-| The share | 60 people search without a pause at one copy, and confirming stays quick. My borrowing works. Each place is given back, also after an error |
-| Without the share | the same with the limit of one second only: confirming takes longer than a second. So the share is needed |
-| The mail server is silent, or says no to everything | one letter tries, the others keep their tries, and deadlines are on time. Afterwards each letter comes once |
-| What a person reads | in Chrome, on a phone and on a desktop: a refused search is yellow, the old list and the typed words stay. Explore without a first list has its form. One half of Activity can be there without the other. "Show more", the history of an item and a reload say it, too. No question is sent without a press |
-| A whole loan with a full share | asked for, approved, handed over, brought back and inspected from the page, while every search, Activity and Past is refused |
-| One address that the mail server refuses | the breaker stays closed, and all other letters go out |
-| Repeats | whoever waits for a moving bucket asks every shard 15 times in 2 seconds, where it was 94 times |
-| One shard is silent | the items of the other shard are confirmed, 95% under 500 ms |
+| Changes appear in time | in containers, through all three copies, with the cache in between: search, next free slot, My borrowing, My equipment and Incoming requests, each alone and while people race and search. The longest in all our runs took 1.7 seconds, for My borrowing while people raced |
+| Deleted and made again | while people book, three times in a row. Afterwards each item and each line of the history is the same as in the shards |
+| People see right answers all the time | Ben books and withdraws while the views are made again and again, and after each step he finds exactly what he did |
+| Killed in the middle | the rebuild dies at each of its 149 statements. The views are whole or nobody reads them, and the next run finishes |
+| Broken by hand | one view emptied, one dropped, a wrong line, a line too many, one missing. The comparison names the item, the shards answer, a rebuild mends it |
+| `views` stopped, silent, or thrown away with its volume | all five lists are right at every moment, also while it comes back |
+| Free periods | the same as `is_available` and `next_free` for 3,000 random calendars |
+| Views and shards say the same | after each of thousands of random steps, for each member and list, and for a walk that changes between the two from page to page |
+| Old lines | a builder that slept, events that come twice, and a builder killed at every point |
+| Your own changes | in every list at once, while the builder stands still. A stranger still sees the old line |
+| Time | a loan is overdue one second after it was due, with no worker and no builder |
+| Nothing private | no code, address, name or email in any of the four tables, after each of 200 random steps |
+| Bookings | QR-04 with `views` silent, and with it all other helpers |
+| A code that cannot be reached | in Chrome, on a phone: the database with the drill is away. My borrowing shows the reservation and says what is missing. "Try again" shows the code and the address when it is back |
+| The seven days | after each of 200 random steps, in three time zones and while the clocks change, the strip is the calendar on the item's page, cut to seven days. It holds no number of a reservation, whoever asks |
+| The seven days on the screen | in Chrome, on a phone and on a desktop: free, taken, kept by the owner, paused, and an item in Chicago. The picture and the words say the same |
+| No strip without the views | the shards give the same lines without the seven days, and the page says so in one line |
 
-**Every earlier test still passes.** Changed openly: tests that looked for the old log lines, such as `cache-away`, look for `opened`. A test in which twenty browsers send requests without any pause now accepts "Many people are searching". A mail server that is away makes one letter fail and not all of them. When a line to a database is back, a copy needs up to 5 seconds to notice. And a page that cannot be loaded shows the server's sentence, where it said "No answer. Try again."
-
-**What is not covered,** and cannot be: a shard that hangs cannot confirm its own items, for they are only there. Its members read "ResourceHub cannot reach its data", after 3 or 4 seconds for the first ones and at once for the next. If `people` hangs, that is true for everybody. And the share protects our threads and connections, not the processor of the shard. A search that keeps its processor busy for a second still slows down the bookings beside it.
+**Every earlier test still passes.** Changed openly: a test in which a *stranger* sees a change at once now lets the builder work first, because this is where he sees it from. My equipment and My borrowing are compared with what their screens show. The lines of a search are compared without the seven days, which have a test of their own. And one test of Challenge 12 lost its reason: what a replica says is no longer kept in the cache, so an old answer cannot be kept either.
 
 ## What's Missing
 
-- **Searches are refused when there are too many.** That is honest, but it is no search. The question itself is too expensive: each one looks at the items one by one. Challenge 17 keeps ready-made views in a database of their own, so that a search is cheap and does not come near the shards.
-- **Nothing follows a reservation from request to return.** Challenge 18 adds a long process for each one, and the limit of three borrowings. That limit asks a second database before each confirmation, so everything on this page will matter again.
-- **One announcer, and nothing makes sure of it.** Challenge 19.
-- **Nobody is told when a breaker opens.** The log has a line, and a person must read it. A real product would raise an alarm. No challenge of this roadmap adds that.
+- **A time when nothing is free can still be slow.** It depends on the catalog, as measured above. In our mix one search in twenty asks for such a time, and QR-03 was met. If more did, the search could first ask `free` alone whether there is any period at all.
+- **Nothing follows a reservation from request to return.** A deadline is a job, a reminder is another one, and nobody holds the whole story. Challenge 18 adds a long process for each reservation, and the limit of three open borrowings. That limit must not be checked in a view: a view is a moment old, and three phones can be faster than that.
+- **One announcer, and nothing makes sure of it.** If it stops, all views stand still, and nobody notices but you. Challenge 19.
+- **One builder has an end.** It needed 3 ms for an item here, nearly all of it for loading the desk. The topic has four partitions, so four builders could share the work, each with its own items. We start one: at 3 ms for each, it gets through about 300 items in a second.
+- **A search for a rare word still looks at all names,** about 40 ms in the views with 100,000 items. Postgres can index parts of words (`pg_trgm`), which would be one more thing to keep up to date on every change. We met the target without it.
+- **A rebuild of a large product takes minutes,** and meanwhile the shards do all the work again. Large products make the new views beside the old ones and then switch. That is the same idea with twice the room.
 
 ## Notes
 
-- **A limit without a measurement is a guess.** Measure what is normal, go well above it, and stay below the limit outside.
-- **A timeout protects one request. A breaker protects the next hundred. A bulkhead protects everybody else.** They answer three different questions, and each alone left a hole here.
-- **Two protections can harm together.** The door's rule for dead copies and the copy's rule for dead shards were both right alone. Look at them in a test where something is slow, not only where something is off.
-- **Busy is not dead.** Most of the care on this page went into that difference.
-- **Refuse early.** A refusal costs little and tells the truth. In a queue without an end, those at its end have left already.
+- **Work out an answer when it changes, or when somebody asks?** Views pay on every change, and searches cost little. That is worth it here, because people look many times before they book once. In a product where everybody writes and nobody reads, it would be the wrong way round.
+- **A view can only be thrown away if something else is the truth.** Here, that is the shards. Ask of every table: could I lose it? If you can, say so in its first line, and test it.
+- **"Eventually" needs a number.** The usual word is *eventual consistency*: the copies agree at some point. A member cannot do anything with "at some point". We promise 5 seconds to others, and "at once" to yourself, and measure both.
+- **Keep the slow and right way.** It is the net below every fast one, and the reference for every test.
+- **An event should say what happened, not what to do about it.** The announcer did not change today, although a new reader came.
 
 ### What we chose not to do
 
 | Idea | What it buys | Why not here |
 |---|---|---|
-| A ready-made package for breakers and repeats | settings for every case | ours has 40 lines, and the hard part, what counts as a failure, is ours in any case |
-| One time budget for each request, passed on to every question | the waits can never add up | with one silent part, our sums stay under the door's 5 seconds. If `people` and a shard go silent in the same second, they do not, and the door gives up first |
-| Let searches wait a moment for a place | fewer refusals when six come at once | they would wait in threads. FastAPI can also make them wait without one, but then the line has no end |
-| A breaker that opens after several failures | no rest after a single hiccup | each further failure costs somebody 3 seconds |
+| Event sourcing: save only events, and work out everything else | the full past, and views of any past day | the shards would need a new way to save everything. CQRS does not need it, and our history is already kept |
+| Events with the whole state of an item | the builder never asks the shard | private fields in Kafka for good, and old events would still not have them |
+| One table for each of the five views | each screen has exactly its own | the same facts five times. Two screens can share a table if they ask by different columns |
+| Views inside Postgres (`MATERIALIZED VIEW`) | no builder | it is made again as a whole each time, and cannot reach over two shards |
+| A search engine | typing errors, and words that mean the same | the PRD does not ask for it. It would be fed in the same way, as one more reader |
 
 ### Toward the final architecture
 
 | Today | Becomes | In challenge |
 |---|---|---|
-| `Breaker` around email, and 5 seconds for each answer | Job workers: "Time limits, careful retries and a circuit breaker around email" | this is its final form |
-| Breakers around cache, replicas, shards and `people` | the note "What can fail safely" of diagram 01 | this is its final form |
-| The share for searches | stays, around Read queries | 17 makes its places free much sooner |
-| Searches read the replicas, or the shards | Read views | 17 |
+| `views` with `items`, `free`, `borrowings` and `history` | Read views: "Search, next free slot, My borrowing, My equipment and Incoming requests, plus the activity history" | this is its final form |
+| `builder` and `notifier` | Event consumers | 18 adds `workflow` |
+| `AllLists`, which asks the views first | Read queries, with "Own recent changes, pickup code, address" from the item shards | this is its final form |
+| Replicas for past lending and the old way | Read replicas | this is their final form |
 | The job `look` | Reservation workflow | 18 |
+| One announcer that you start by hand | Leader election for the event relay | 19 |

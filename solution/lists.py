@@ -69,6 +69,21 @@ def part(text: str) -> str:
     return text
 
 
+def periods(filters: Filters, now: datetime, zones: list[str]) -> dict[str, tuple[datetime, datetime]]:
+    """2 PM is another moment in Detroit than in Chicago, so work out the period once for every zone."""
+    found = {}
+    for zone in zones:
+        try:
+            start, end = (to_utc(t.replace(tzinfo=ZoneInfo(zone))) if t else None for t in (filters.start, filters.end))
+        except Refused:
+            continue                    # the clocks there skip that time, so nothing can be free then
+        if filters.available_now:
+            start, end = now, end or now + HOUR
+        if now <= start < end and (filters.available_now or now < start):
+            found[zone] = start, end
+    return found
+
+
 # --- the questions --------------------------------------------------------------------------------
 
 # How an item stands at %(now)s, also if a deadline has passed that nobody has saved yet. The desk says the same
@@ -166,7 +181,7 @@ class Lists:
         rows = []
         values = {"name": filters.name, "category": filters.category, "area": filters.area, "near": near,
                   "now": now, "claimed_by": now - self.rules.return_answer,
-                  "asked": Jsonb(self._periods(filters, now) if FREE in more else {})}
+                  "asked": Jsonb(self._asked(filters, now) if FREE in more else {})}
         for name, same_area in ("near", "="), ("far", "<>"):
             if where == name and len(rows) <= PAGE:
                 rows += self.database.ask(SEARCH.format(same_area=same_area, more=more),
@@ -175,20 +190,10 @@ class Lists:
         note("searched", lines=len(rows))
         return rows
 
-    def _periods(self, filters: Filters, now: datetime) -> dict[str, list[str]]:
-        """2 PM is another moment in Detroit than in Chicago, so work out the period once for every zone."""
-        found = {}
-        for row in self.database.ask("SELECT DISTINCT time_zone FROM items"):
-            zone = row["time_zone"]
-            try:
-                start, end = (to_utc(t.replace(tzinfo=ZoneInfo(zone))) if t else None for t in (filters.start, filters.end))
-            except Refused:
-                continue                # the clocks there skip that time, so nothing can be free then
-            if filters.available_now:
-                start, end = now, end or now + HOUR
-            if now <= start < end and (filters.available_now or now < start):
-                found[zone] = [t.isoformat() for t in (start, end, end + self.rules.inspection_buffer)]
-        return found
+    def _asked(self, filters: Filters, now: datetime) -> dict[str, list[str]]:
+        zones = [row["time_zone"] for row in self.database.ask("SELECT DISTINCT time_zone FROM items")]
+        return {zone: [t.isoformat() for t in (start, end, end + self.rules.inspection_buffer)]
+                for zone, (start, end) in periods(filters, now, zones).items()}
 
     def equipment(self, who: str, after: str | None = None) -> list:
         """A member's items, the newest first, so that what you just listed is on the first page."""
@@ -226,6 +231,15 @@ class Lists:
     def requests(self, who: str) -> list:
         return self._items("owner_id = %(who)s AND EXISTS"
                            " (SELECT * FROM reservations WHERE item_id = items.id AND state = 'Pending')", who)
+
+    def private(self, who: str, items: list[int]) -> list:
+        """The address of these items for their owner and for whoever has a Confirmed reservation or an open loan of one. And the pickup
+        code, only for the reservation."""
+        return self._all("""SELECT items.id AS item_id, mine.record, mine.pickup_code, items.pickup_address
+            FROM items LEFT JOIN (SELECT r.item_id, coalesce(l.id, r.id) AS record, CASE WHEN l.id IS NULL THEN r.pickup_code END AS pickup_code
+                                  FROM reservations r LEFT JOIN loans l ON l.item_id = r.item_id AND l.reservation_id = r.id AND l.closed_at IS NULL
+                                  WHERE r.borrower_id = %(who)s AND (r.state = 'Confirmed' OR l.id IS NOT NULL)) mine ON mine.item_id = items.id
+            WHERE items.id = ANY(%(items)s) AND (items.owner_id = %(who)s OR mine.record IS NOT NULL)""", who=who, items=items)
 
     def disputes(self) -> list:
         """Also returns that nobody answered: their 48 hours may have passed and no worker has been there yet."""

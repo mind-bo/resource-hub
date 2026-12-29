@@ -1,4 +1,4 @@
-"""python stopping_reader.py POINT ROLE KAFKA TOPIC: the announcer, or the reader history or notifier. It does all there is to do, and kills itself at
+"""python stopping_reader.py POINT ROLE KAFKA TOPIC: the announcer, or the reader builder or notifier. It does all there is to do, and kills itself at
 this point. Points are before every statement, around every commit, and before and after each word with Kafka. Without a kill, it prints its points."""
 import os
 import signal
@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import database
 import topic
 from announcer import Announcer
-from history import History
+from builder import open_builder
 from main import clock_of, open_shards
 from members import Members
 from notifier import Notifier
@@ -67,7 +67,7 @@ if role == "announcer":
     while one.work(stopped):
         pass
 else:
-    take = {"history": History(shards.people).add, "notifier": Notifier(Members(shards.people, clock), shards, clock).tell}[role]
+    take = open_builder(shards).take if role == "builder" else Notifier(Members(shards.people, clock), shards, clock).tell
     one, consumer = Reader(where, f"{name}-{role}", take), where.reader(f"{name}-{role}")
     database.Counting.execute, database.note = statement, commit
     while any(done < there for done, there in where.places(f"{name}-{role}")):

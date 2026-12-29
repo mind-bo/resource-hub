@@ -143,9 +143,9 @@ def test_a_shard_that_gave_everything_away_can_be_switched_off(new_url):
     for code in a.codes():
         with a.desk(code) as desk:
             desk.borrow_now(BORROWER, at(8, 12))
-    lists = lists_of(a)
-    page, found = lists.search(BORROWER, Filters(), "")
-    assert len(page.lines) == 6 and not found.missing
+    lists = lists_of(a, ready=False)
+    found = lists.search(BORROWER, Filters(), "")
+    assert len(found.lines) == 6 and not found.missing
 
 
 def test_a_third_shard_is_empty_until_something_moves_there(new_url, server):

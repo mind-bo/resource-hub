@@ -81,11 +81,13 @@ def step(line: dict) -> str:
             return "a worker took the job: " + (f"look at {item}" if kind == "look" else f"email N-{number} of {item}") + f", try {tries}"
         case {"event": "sent"}:
             return "the mail server has the letter"
-        case {"event": "history", "ready": ready}:
-            return "the history had every event of this member" if ready else "an event of this member is still on its way to the history, so ask the shards"
+        case {"event": "views", "ready": ready}:
+            return "the views had it ready" if ready else "the views are away, or miss something that this member did or that time changed, so ask the shards"
         case {"event": "announced", "database": database, "events": count}:
             return f"sent {count} event{'s' * (count != 1)} of {database} to Kafka, and noted that they are out"
-        case {"event": "built", "events": count, "new": new}:
+        case {"event": "built", "items": count, "new": new}:
+            return f"asked the shards about {count} item{'s' * (count != 1)}, and wrote the lines of {new}"
+        case {"event": "noted", "events": count, "new": new}:
             return f"the history has {count} more event{'s' * (count != 1)}, {new} of them new"
         case {"event": "told", "item": item, "number": number, "new": new}:
             return f"event {number} of {item}: " + ("its people are told" if new else "they knew that already")
@@ -109,7 +111,7 @@ def in_short(lines: list[dict], log: list[dict]) -> list[str]:
         return [f"The job failed: {by['failed']['error']}. It is tried again later, see python jobs.py." if "failed" in by else
                 "The job is done." if "saved" in by else
                 "It has no end here. The worker stopped, is still busy, or found that another one has the job."]
-    if by.keys() & {"announced", "built", "told", "not-understood", "skipped"}:
+    if by.keys() & {"announced", "noted", "told", "not-understood", "skipped"}:
         return ["Some events were left out, see above." if by.keys() & {"not-understood", "skipped"} else
                 "It failed on the way and went on after a pause." if "failed" in by else "These events are done."]
     end, wrote = by.get("answered"), by.get("saved", {}).get("rows", 0)
@@ -199,6 +201,8 @@ def summary(log: list[dict]) -> str:
         where = Counter(line.get("why", "replica") for line in read)
         text += ["", f"Lists read from the replica: {where.pop('replica', 0):,} of {len(read):,}. From the main one: "
                  + (", ".join(f"{count:,} ({why})" for why, count in where.most_common()) or "none")]
+    if ready := [line["ready"] for line in log if line["event"] == "views"]:
+        text += ["", f"Lists that the views had ready: {sum(ready):,} of {len(ready):,}"]
     for title, some in [("The slowest", sorted(ended, key=lambda end: -end[1]["ms"])[:5]),
                         ("The last that broke", [end for end in ended if end[1]["status"] >= 500][-5:])]:
         text += ["", f"{title}:"] + [f"  {line['id']}  {line['status']} {line['ms']:>9,.1f} ms  {what}" for what, line in some]

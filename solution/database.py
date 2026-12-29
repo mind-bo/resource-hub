@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
-from psycopg.errors import IdleInTransactionSessionTimeout, InterfaceError, OperationalError, QueryCanceled, TransactionTimeout
+from psycopg.errors import IdleInTransactionSessionTimeout, InterfaceError, OperationalError, QueryCanceled, TransactionTimeout, UndefinedTable
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -17,6 +17,9 @@ HERE = Path(__file__).parent
 SETTING_UP = 10             # the number of the lock for the setup. Any number, the same in every copy
 REST = 5                    # seconds without a question to a database, after one that got no answer
 SLOW = 1                    # seconds. Then the database itself gives up a question that only looks
+
+
+TAKE_PART = "LOCK TABLE counters IN ACCESS SHARE MODE"      # of views: many at once, but nobody while it starts again
 
 
 class Unreachable(Exception):
@@ -188,3 +191,40 @@ class ShardDatabase(Database):
             super()._set_up()
         except Unreachable:
             pass                                    # a copy starts without it. See Shards.give_out for the very first start
+
+
+class ViewsDatabase(ShardDatabase):
+    """The ready-made lists. It may be away like a shard, and somebody may throw it away and start an empty one while we run."""
+    schema = "views.sql"
+
+    def __init__(self, url: str, patience: float = 0.5, answer_within: float = 2, **options):
+        super().__init__(url, patience, answer_within, **options)      # short, like a replica: whoever reads has another way
+
+    @contextmanager
+    def connection(self) -> Iterator[Counting]:
+        try:
+            with super().connection() as db:
+                yield db
+        except UndefinedTable as error:
+            self._set_up()
+            raise Unreachable(self.name) from error
+
+    @contextmanager
+    def reading(self) -> Iterator[Counting]:
+        with super().reading() as db:
+            db.execute(TAKE_PART)
+            yield db
+
+    @contextmanager
+    def writing(self) -> Iterator[Counting]:
+        with super().writing() as db:
+            db.execute(TAKE_PART)
+            yield db
+
+    def start_again(self) -> None:
+        """New and empty tables, in one step. Whoever is in the middle of something finishes first, and whoever comes finds the new ones."""
+        with super().writing() as db:
+            db.execute("LOCK TABLE counters")
+            db.execute("DROP SCHEMA public CASCADE")
+            db.execute("CREATE SCHEMA public")
+            db.execute((HERE / self.schema).read_text())

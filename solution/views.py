@@ -79,18 +79,32 @@ class Views:
     def details(self, desk: LendingDesk, who: str) -> dict:
         """One item in full: its calendar for everyone, the rest as far as this person is part of it."""
         now, zone = desk.apply_deadlines(), desk.item.time_zone
-        risk = desk.at_risk()
         return self.item(desk, who) | self.records(desk, who) | {
             "now": in_zone(now, zone),
             "owner": public(self.members.get(desk.item.owner_id)),
             "pickup_address": desk.item.pickup_address if desk.item.owner_id == who else None,
-            "calendar": self._calendar(desk, who, now),
+            "calendar": self.calendar(desk, who, now),
             "next_free": self.period(desk.next_free(now, now + HOUR), zone) if desk.is_open_to_requests else None,
             "checks": [{"id": c.id, "loan": c.loan_id, "moment": c.moment, "accessories": list(c.accessories),
                         "notes": c.notes, "passed": c.passed} for c in desk.checks if desk.sees(who, c.id)],
             "settled_issues": [self._issue(i) for i in desk.issues if not i.is_open() and desk.sees(who, i.id)],
-            "warning": f"{risk[0].id} is at risk: the item {risk[1]}." if risk and desk.sees(who, risk[0].id) else None,
+            "warning": self.warning(desk, who),
         }
+
+    # What two lists show of an item, and no more. The view of My equipment and of My borrowing holds the same, see builder.py.
+
+    def equipment(self, desk: LendingDesk, who: str) -> dict:
+        return self.item(desk, who) | {"pickup_address": desk.item.pickup_address, "warning": self.warning(desk, who),
+                                       "calendar": self.calendar(desk, who, desk.clock.now())}
+
+    def borrowing(self, desk: LendingDesk, who: str) -> dict:
+        records = self.records(desk, who)
+        return {"code": desk.item.display_code, "state": desk.item.state, "warning": self.warning(desk, who),
+                "reservations": records["reservations"], "loan": records["loan"]}
+
+    def warning(self, desk: LendingDesk, who: str) -> str | None:
+        risk = desk.at_risk()
+        return f"{risk[0].id} is at risk: the item {risk[1]}." if risk and desk.sees(who, risk[0].id) else None
 
     def records(self, desk: LendingDesk, who: str) -> dict:
         """Everything open on this item that this person is part of."""
@@ -142,7 +156,7 @@ class Views:
                 "borrower_account": issue.borrower_account, "outcome": issue.outcome,
                 "settled_by": issue.settled_by and self.members.name(issue.settled_by)}
 
-    def _calendar(self, desk: LendingDesk, who: str, now: datetime) -> list[dict]:
+    def calendar(self, desk: LendingDesk, who: str, now: datetime) -> list[dict]:
         """Windows, blocks and taken times that are not over. A stranger reads when, never who."""
         zone = desk.item.time_zone
         rows = [(p.start, {"id": p.id, "what": "open" if p.kind is PeriodKind.WINDOW else "owner block",

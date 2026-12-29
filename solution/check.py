@@ -22,7 +22,7 @@ from sessions import SESSION_LENGTH, hash_token
 SEARCHES = {"all items": 20, "a later page": 15, "a popular word": 20, "available now": 10, "a time": 20,
             "a rare word": 10, "a time when nothing is free": 5}
 CONFIRMATIONS = ["borrow now", "approve"]
-AROUND = ["the count", "is it free?", "my borrowing", "incoming requests"]     # only with --screens
+AROUND = ["the count", "is it free?", "incoming requests"]     # only with --screens
 
 
 class Browser:
@@ -53,7 +53,7 @@ def path_of(search: str, items: int) -> str:
 
 def use(address: str, people: int, seconds: float, pause: float, owners: dict[str, str],
         screens: bool = False) -> tuple[dict, Counter]:
-    """Everyone does one thing, reads for a while, and does the next: 3 of 5 times a search, 1 an item page, 1 a booking.
+    """Everyone does one thing, reads for a while, and does the next: of 11 times, 6 a search, 2 an item page, 1 My borrowing and 2 a booking.
 
     With screens they also ask for what our pages ask for around a booking, and every 10 seconds for the count. Each
     booking is then made by somebody else, because My borrowing would grow with everything that one person collects."""
@@ -82,7 +82,7 @@ def use(address: str, people: int, seconds: float, pause: float, owners: dict[st
             look(who, "is it free?", f"/api/items/{code}/free?start={start}&end={body['end']}")
             booked = ask(who, what, "POST", at, body)
             if booked:
-                look(who, "my borrowing", "/api/borrowing")
+                look(who, "My borrowing", "/api/borrowing")
             return booked
 
         me, count_at = Browser(address, member), time.monotonic() + random.random() * 10
@@ -93,12 +93,14 @@ def use(address: str, people: int, seconds: float, pause: float, owners: dict[st
                 count_at += 10
             code = f"EQ-{1001 + int(len(owners) * random.random() ** 2)}"
             at = f"/api/items/{code}/reservations"
-            match random.choices(["search", "item page", *CONFIRMATIONS], [60, 20, 10, 10])[0]:
+            match random.choices(["search", "item page", "My borrowing", *CONFIRMATIONS], [60, 20, 10, 10, 10])[0]:
                 case "search":
                     [search] = random.choices(list(SEARCHES), SEARCHES.values())
                     ask(me, search, "GET", path_of(search, len(owners)))
                 case "item page":
                     ask(me, "item page", "GET", f"/api/items/{code}")
+                case "My borrowing":
+                    ask(me, "My borrowing", "GET", "/api/borrowing")
                 case "borrow now":
                     now, minute = datetime.now(), "%Y-%m-%dT%H:%M"
                     book("borrow now", f"{now + timedelta(minutes=1):{minute}}", {"kind": "Borrow now", "end": f"{now + timedelta(hours=3):{minute}}"})
@@ -191,14 +193,15 @@ def main() -> None:
         for what in took:
             show(f"  {what}", took[what])
         return
-    for what in [*SEARCHES, "item page", "(request for later)", *CONFIRMATIONS, *AROUND[:len(AROUND) * given.screens]]:
+    for what in [*SEARCHES, "item page", "My borrowing", "(request for later)", *CONFIRMATIONS, *AROUND[:len(AROUND) * given.screens]]:
         show(f"  {what}", took[what])
     for name, kinds, target in [("QR-03, every search", SEARCHES, 300), ("QR-04, every confirmation", CONFIRMATIONS, 500)]:
         times = [ms for what in kinds for ms in took[what]]
         show(name, times)
         print(f"  target {target} ms: {'met' if faster_than(times, 0.95) < target else 'MISSED'}"
               f", {sum(ms < target for ms in times) / len(times):.1%} were faster"
-              + (f", {sum(answers[what, 200] for what in kinds)} confirmed" if target == 500 else ""))
+              + (f", {sum(answers[what, 200] for what in kinds)} confirmed" if target == 500 else
+                 f", {sum(n for (what, status), n in answers.items() if what in kinds and status == 503) / len(times):.1%} were told to try again"))
 
 
 if __name__ == "__main__":

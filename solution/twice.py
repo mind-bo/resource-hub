@@ -35,7 +35,7 @@ class Person:
     """One browser without the pictures. It asks one copy, and if no answer comes, the next one, with the same key."""
 
     def __init__(self, name: str, addresses: list[str]):
-        self.name, self.addresses, self.cookie, self.again = name, addresses, "", 0
+        self.name, self.addresses, self.cookie, self.again, self.hasty = name, addresses, "", 0, 0
         account = {"email": f"{name.lower()}@example.com", "password": DEMO_PASSWORD}
         self.ask("POST", "/api/members", account | {"name": name, "general_area": "Ann Arbor, MI"})     # or has one already
         if self.ask("POST", "/api/session", account)[0] != 200:
@@ -57,6 +57,7 @@ class Person:
             except (OSError, HTTPException):
                 answer = None
             if answer and "Retry-After" in answer.headers:             # we ask more than a person would. Wait as we are told
+                self.hasty += 1
                 time.sleep(int(answer.headers["Retry-After"]))
                 continue
             if answer and answer.status < 500:

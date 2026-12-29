@@ -1,6 +1,6 @@
 import { el, p, h, link, wall, show, span, ago, zoneName, icon, chip, itemChips, facts, box, strong, list, empty, head, msg,
   steps, field } from "./parts.js";
-import { month, longDay, plus, dayParts, dayWord, bar, legend } from "./calendar.js";
+import { month, longDay, plus, dayParts, dayWord, dayLine, bar, legend } from "./calendar.js";
 
 // --- talking to the server -------------------------------------------------------------
 
@@ -286,10 +286,37 @@ function standing(item) {
 
 // One line of Explore.
 // "Borrow now" stands only in the list of "Available now". In any other list nobody asked if the item is free.
-const itemRow = (item, free) => el("li", {}, el("div", { class: "title" }, h(2, link(`item/${item.code}`, item.name)), ...itemChips(item)),
-  el("p", { class: "muted small" }, `${item.category} · ${item.general_area} · `, el("span", { class: "code" }, item.code)),
-  free && item.borrow_now && item.ready && item.open_to_requests && !item.mine
-    && el("div", { class: "actions" }, forItem(`reserve/${item.code}/now`, "Borrow now", item, "sec")));
+// Its seven days begin with the pickup day of the search, else with today. When the shards answer, a line has no calendar, and so no days.
+function itemRow(item, { start, available_now }) {
+  const now = clock(nowAt(item), item), first = (start || now).slice(0, 10);
+  const days = item.calendar && sevenDays(item.open_to_requests ? item.calendar : [], first, now);
+  return el("li", { class: days && "result" },
+    el("div", { class: "stack" }, el("div", { class: "title" }, h(2, link(`item/${item.code}`, item.name)), ...itemChips(item)),
+      el("p", { class: "muted small" }, `${item.category} · ${item.general_area} · `, el("span", { class: "code" }, item.code)),
+      days && el("p", { class: "small" }, el("b", {}, daysInWords(item, days))),
+      available_now && item.borrow_now && item.ready && item.open_to_requests && !item.mine
+        && el("div", { class: "actions" }, forItem(`reserve/${item.code}/now`, "Borrow now", item, "sec"))),
+    days && el("div", {}, el("div", { "aria-hidden": "true" }, strip(days, (start || available_now) && first)),
+      el("p", { class: "sr" }, `Seven days: ${days.map(([day, parts]) => `${longDay(day).split(",")[0]} ${dayWord(parts).toLowerCase()}`).join(", ")}.`)));
+}
+
+// Seven days from this one on, each with what it holds of these rows of a calendar.
+const sevenDays = (rows, first, now) => [0, 1, 2, 3, 4, 5, 6].map(n => plus(first, n)).map(day => [day, dayParts(rows, day, now)]);
+
+// One bar for each of these days. The chosen one is marked.
+const strip = (days, chosen) => el("ul", { class: "strip" }, days.map(([day, parts]) => el("li", { class: day === chosen && "sel" },
+  el("span", { class: "wd" }, longDay(day).slice(0, 3)), el("span", { class: "wd" }, String(+day.slice(8))),
+  bar(parts), el("span", { class: "sr" }, dayWord(parts)))));
+
+const shortDay = day => new Date(day).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
+
+// The first of the days in words, and if it is not all free, the next one with free time.
+function daysInWords(item, [[first, parts], ...others]) {
+  if (!item.open_to_requests) return item.paused ? "Paused by the owner. It takes no new requests." : closed(item);
+  const free = parts => parts.some(part => part.what === "open");
+  const next = dayWord(parts) !== "Free" && others.find(([, parts]) => free(parts));
+  return dayLine(first, parts) + (next ? ` Next free day: ${shortDay(next[0])}.` : free(parts) ? "" : " No free day in these seven.");
+}
 
 // The same words stand in every row, so a screen reader also hears which item is meant.
 const forItem = (to, text, item, cls) => link(to, [text, el("span", { class: "sr" }, ` ${item.name}`)], `btn ${cls}`);
@@ -302,16 +329,20 @@ async function explore() {
 
   async function find(values) {
     const { name, category, area } = values, times = time(values);
+    const key = el("div", { class: "stack" });      // what the bars mean, or why there are none
     const { first, list } = await pages("/api/items", Object.fromEntries(Object.entries(values).filter(([, v]) => v)),
-      item => itemRow(item, values.available_now),
+      item => itemRow(item, values),
       empty("Nothing fits", ["No item", name && `named "${name}"`, category && `in ${category}`,
         area && `in ${area}`, times ? `is ${times}.` : "is listed."].filter(Boolean).join(" "),
         el("div", { class: "actions" }, area && again("Search all areas", "", "area"),
           times && again("Search at any time", area ? "sec" : "", "available_now", "start", "end"),
-          !area && !times && again("Show all items", "", "name", "category"))));
+          !area && !times && again("Show all items", "", "name", "category"))),
+      { loaded: all => key.replaceChildren(...[all.some(([item]) => item.calendar) && legend(),
+        all.some(([item]) => !item.calendar) && p("Free days are not shown at this moment. Each item has its calendar.")].filter(Boolean)) });
+    if (first.lines.length) list.prepend(key);
     asked = values;
     results.replaceChildren(
-      head("Explore", times ? `Items that are ${times}. Times are on the clock of each item.` : "The items near you come first.",
+      head("Explore", times ? `Items that are ${times}. ${CLOCKS}` : `The items near you come first. ${CLOCKS}`,
         ...(values.available_now ? [again("Show all items", "sec", "available_now", "end")] : [])),
       first.lacks && !first.lines.length ? gap(() => attempt(() => search(values), "Not searched.")) : list);    // the same search again
     note();
@@ -539,6 +570,10 @@ const withdraw = r => step("Withdraw request", `/api/items/${r.item}/reservation
 const atRisk = (item, r) => item.warning?.startsWith(`${r.id} `)
   && `${item.warning} If it is not ready by ${show(r.pickup_deadline)}, the reservation is cancelled.`;
 
+// The code and the address are in no view. The database of the item gives them, and that one can be away while the rest of the row is here.
+const notReached = what => msg("warn", "", `${what} cannot be reached right now.`,
+  el("div", { class: "actions" }, el("button", { type: "button", class: "btn sec", onclick: () => draw(true) }, "Try again")));
+
 // One reservation of my own.
 function reservationRow(r, item) {
   if (r.state === "Pending") return el("li", {}, rowTitle(r, chip(r.state)),
@@ -550,6 +585,7 @@ function reservationRow(r, item) {
     risk && msg("warn", "This pickup is at risk.", risk),
     facts([["Pickup", `${show(r.start)}. Collect it by ${clockOf(r.pickup_deadline)}`], ["Return", show(r.end)],
       ["Pickup code", r.pickup_code && el("span", { class: "bigcode" }, r.pickup_code)], ["Address", r.pickup_address]]),
+    !r.pickup_code && notReached("The pickup code and the address"),
     el("div", { class: "actions" }, risk && link("explore", "Find another item", "btn"),
       link(`pickup/${r.item}`, "Pickup and return", risk ? "btn sec" : "btn"), cancel(r)));
 }
@@ -563,6 +599,7 @@ function loanRow(loan, item) {
       ["Owner answers by", loan.state === "Return claimed" && until(loan.answer_by, item)],
       ["Bring it to", loan.state === "Active" && loan.pickup_address],
       ["Next", loan.state === "Disputed" && "An operator settles the return"]]),
+    loan.state === "Active" && !loan.pickup_address && notReached("The address to bring it to"),
     el("div", { class: "actions" }, link(`pickup/${loan.item}`, "Pickup and return", "btn")));
 }
 
@@ -617,17 +654,8 @@ const warning = item => item.warning && msg("warn", item.warning);
 
 const OUT = ["Maintenance", "Missing", "Retired"];              // in these states nobody can have it, whatever its windows say
 
-// Seven days from today, one bar for each.
-function strip(item) {
-  const now = clock(nowAt(item), item), today = now.slice(0, 10), rows = OUT.includes(item.state) ? [] : item.calendar;
-  return el("ul", { class: "strip" }, [0, 1, 2, 3, 4, 5, 6].map(n => {
-    const day = plus(today, n), parts = dayParts(rows, day, now);
-    return el("li", {}, el("span", { class: "wd" }, longDay(day).slice(0, 3)), el("span", { class: "wd" }, String(+day.slice(8))),
-      bar(parts), el("span", { class: "sr" }, dayWord(parts)));
-  }));
-}
-
 function equipmentRow(item) {
+  const now = clock(nowAt(item), item);
   const [to, text, cls] = item.state === "Retired" ? ["activity", "History", "sec"] : item.state === "Awaiting inspection" ? ["pickup", "Inspect", ""]
     : item.on_loan || item.state === "Missing" ? ["pickup", "Pickup and return", ""] : ["manage", "Manage", "sec"];
   const note = [item.paused && "Takes no new requests. Confirmed ones are kept.", item.borrow_now && item.open_to_requests && "Borrow now is on.",
@@ -637,7 +665,7 @@ function equipmentRow(item) {
         item.on_loan && item.state === "Missing" && chip("Missing"), el("span", { class: "code" }, item.code)),
       note.some(Boolean) && el("p", { class: "small" }, note.filter(Boolean).join(" ")), warning(item),
       el("div", { class: "actions" }, forItem(`${to}/${item.code}`, text, item, cls))),
-    strip(item));
+    strip(sevenDays(OUT.includes(item.state) ? [] : item.calendar, now.slice(0, 10), now)));
 }
 
 async function equipment() {
@@ -766,7 +794,7 @@ const ending = ({ state, reason }) => !reason ? state
 const wasLoan = x => x.id.startsWith("L-");
 
 // What ended last on this item for this person, as the past list has it. The history of the item knows the order.
-// Only the newest page of both is read. If the past list does not have it there, nothing is shown, and never an older one.
+// Only the newest page of both is read. If the past list does not have it there, only its number is certain, and never an older one is shown.
 async function lastEnded(code) {
   const { lines: log } = await get(`/api/items/${code}/activity`);
   const last = log.find(e => /^[RL]-/.test(e.record) && e.what !== "freed the rest of its slot");      // said after its loan has ended
@@ -774,10 +802,11 @@ async function lastEnded(code) {
   // The past list has no times of its own for these. A loan is due when its reservation ends, and the history knows the others:
   // when the loan started, and for a pickup that did not happen the deadline itself.
   const at = what => log.find(e => e.record === line.id && e.what.endsWith(what))?.at;
-  if (!line || wasLoan(line)) return line && { ...line, due_at: line.end, picked_up_at: at("started") };
+  if (!line) return last && { id: last.record, unclear: true };
+  if (wasLoan(line)) return { ...line, due_at: line.end, picked_up_at: at("started") };
   if (!["pickup missed", "item not ready"].includes(line.reason)) return line;
-  const pickup_deadline = at(line.reason);        // the history may come from the replica, and not know this ending yet
-  return pickup_deadline && { ...line, pickup_deadline };
+  const pickup_deadline = at(line.reason);        // the history is a moment behind, and may not know this ending yet
+  return pickup_deadline ? { ...line, pickup_deadline } : { id: line.id, unclear: true };
 }
 
 // What is looked at when the item changes hands. A cleared box is sent as missing.
@@ -947,10 +976,12 @@ async function pickup(code) {
   const item = await get(`/api/items/${code}`), at = `/api/items/${code}`, { loan, mine, state } = item, now = nowAt(item);
   PART_OF.pickup = mine ? "equipment" : "borrowing";
   const booked = item.reservations.filter(r => !mine || r.state === "Confirmed").sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
-  const next = loan ? null : booked[0], last = loan || item.reservations.length ? null
+  const next = loan ? null : booked[0], found = loan || item.reservations.length ? null
     : await lastEnded(code).catch(() => null);          // an extra, and both of its lists are among those that may be refused
+  const last = found?.unclear ? null : found;
   if (!mine && !loan && !next && !last) return [head(item.name, el("span", { class: "code" }, code)),
-    msg("info", "You have no reservation or loan of this item."), link(`item/${code}`, "Look at the item", "btn sec")];
+    msg("info", "You have no reservation or loan of this item.", found && `The last one, ${found.id}, has ended. The history says how, sometimes a few seconds later.`),
+    el("div", { class: "actions" }, link(`item/${code}`, "Look at the item", "btn sec"), found && link(`activity/${code}`, "History", "btn sec"))];
 
   const side = loan?.state === "Disputed" ? { at: [3, true], notes: [disputed(item)], main: [strong("An operator will settle this",
       p("The loan stays open until the operator can say whether it came back. Only the operator can settle it."))] }

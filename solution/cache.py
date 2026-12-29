@@ -2,7 +2,7 @@
 import json
 import secrets
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any
@@ -24,29 +24,35 @@ class Recent:
         self.turns = [threading.Lock() for _ in range(64)]      # who makes an answer? The others of this copy wait
 
     def page(self, code: str, make: Callable[[], Any]) -> Any:
-        return self._get(code, f"page:{code}", lambda: (make(), True))
+        return self._get(code, f"page:{code}", make)
 
-    def search(self, asked: list, make: Callable[[], tuple[Any, bool]]) -> Any:
-        """make also says whether its answer holds everything that was committed. Only then may others have it."""
+    def search(self, asked: list, make: Callable[[], Any]) -> Any:
         return self._get("searches", f"search:{json.dumps(asked, default=str)}", make)
 
     def item_changed(self, *codes: str) -> None:
-        """After the commit: new versions, so nobody finds what was kept before. Any search may have changed too."""
+        """After the commit in the shard: new versions, so nobody finds a page that was kept before."""
+        self._renew(codes)
+
+    def searches_changed(self) -> None:
+        """After the commit in the views, for searches are made from them. Any search may have changed."""
+        self._renew(["searches"])
+
+    def _renew(self, names: Iterable[str]) -> None:
         new = secrets.token_hex(8)
 
         def renew(redis):
             with redis.pipeline() as all_at_once:
-                for name in (*codes, "searches"):
+                for name in names:
                     all_at_once.set(f"version:{name}", new, ex=KEEP_VERSION_FOR)
                 all_at_once.execute()
         self.shared.ask(renew)
 
-    def _get(self, about: str, key: str, make: Callable[[], tuple[Any, bool]]) -> Any:
+    def _get(self, about: str, key: str, make: Callable[[], Any]) -> Any:
         """The answer kept for this version. If there is none, make it and keep it."""
         version = self._version(about)              # before anything is read from the database
         if version is None:                         # no Redis: work as if there had never been one
             note("cache", kept=False)
-            return make()[0]
+            return make()
         key = f"{key}:{version}"
         if found := self._find(key):
             note("cache", kept=True)
@@ -57,9 +63,9 @@ class Recent:
             if found:
                 return found[0]
             made_at, since = self.clock.now(), monotonic()
-            answer, complete = make()               # reads the database, and takes its time
+            answer = make()                         # reads the database, and takes its time
             left = KEEP_FOR.total_seconds() - (monotonic() - since)
-            if complete and left > 0:
+            if left > 0:
                 kept = json.dumps({"made_at": made_at.isoformat(), "answer": answer})
                 self.shared.ask(lambda redis: redis.set(key, kept, px=int(left * 1000) or 1))
             return answer

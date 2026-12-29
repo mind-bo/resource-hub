@@ -25,21 +25,20 @@ class Replica:
         self.replica = database and Lists(database, lists.clock, lists.rules)     # the same questions, another database
         self.may_lag = may_lag              # seconds
 
-    def read[T](self, who: str, make: Callable[[Lists], T]) -> tuple[T, bool]:
-        """The list, and whether it holds everything that was committed when we began."""
+    def read[T](self, who: str, make: Callable[[Lists], T]) -> T:
         if not self.replica:
-            return make(self.main), True
+            return make(self.main)
         there = self._how_far(who)
         why = self._why_not(there)
         if not why:
             try:
                 answer = make(self.replica)
                 note("read", database=self.main.database.name, where="replica", age=0 if there["complete"] else round(there["age"], 1))
-                return answer, there["complete"]
+                return answer
             except (Unreachable, psycopg.Error):
                 why = "gave up"
         note("read", database=self.main.database.name, where="main", why=why)
-        return make(self.main), True
+        return make(self.main)
 
     def _how_far(self, who: str) -> dict | None:
         """What the replica has, compared with the main one at this moment. None if it does not answer."""

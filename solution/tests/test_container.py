@@ -1,4 +1,4 @@
-"""The whole product in seventeen containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000, 8025 and 5432 to 5434 free."""
+"""The whole product in eighteen containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000, 8025 and 5432 to 5434 free."""
 import hashlib
 import json
 import random
@@ -16,6 +16,7 @@ import psycopg
 import pytest
 from playwright.sync_api import expect
 
+import fresh
 import twice
 from explain import faster_than
 from test_browser import PHONE, chrome, now_form, press, says, show
@@ -146,7 +147,9 @@ FAULTS = {
     "a shard starts again": [("restart", "shard2")],
     "the workers are killed": [("kill", "worker1"), ("start", "worker1"), ("kill", "worker2", "worker1")],
     "kafka is stopped": [("stop", "kafka")],
-    "the announcer and its readers are killed": [("kill", "announcer", "history", "notifier"), ("start", "announcer")],
+    "the announcer and its readers are killed": [("kill", "announcer", "builder", "notifier"), ("start", "announcer")],
+    "the views are killed": [("kill", "views")],
+    "the views hang": [("pause", "views"), 4, ("unpause", "views")],
     "the mail server hangs": [("pause", "mail"), 4, ("unpause", "mail")],
     "a bucket moves": [("exec", "-T", "a", "python", "/app/move_items.py", "{bucket}", "{other}")] * 3,
     "the cache is stopped": [("stop", "cache")],
@@ -259,31 +262,44 @@ def test_the_copies_can_be_replaced_one_by_one_while_people_race(product, record
     assert winners(rounds) == {1: 1000}
 
 
+def views_address() -> str:
+    """No port of this machine leads there. But on Linux, this machine reaches its containers."""
+    where = subprocess.run(["docker", "inspect", "resourcehub-test-views-1", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    return f"postgresql://resourcehub:demo@{where}/resourcehub"
+
+
 def rename(product) -> str:
     name = f"Kayak {time.monotonic()}"
     assert Person("Ben", [DOOR]).ask("PATCH", "/api/items/EQ-1002", {"name": name})[0] == 200
     return name
 
 
-def names(person, times=6) -> list[str]:
-    """The door goes round, so six answers come from all three copies, twice each."""
-    return [person.ask("GET", path)[1]["name"] if path[-1] == "2" else person.ask("GET", path)[1]["lines"][0]["name"]
-            for path in ["/api/items/EQ-1002"] * times + ["/api/items?name=kayak"] * times]
+def names(person, times=12) -> list[str]:
+    """The door goes round, so twelve answers come from all three copies, four times each."""
+    return [person.ask("GET", "/api/items/EQ-1002")[1]["name"] for _ in range(times)]
+
+
+def found(person, times=6) -> list[str]:
+    """The same in a search, which comes from the views."""
+    pages = [person.ask("GET", "/api/items?name=kayak")[1]["lines"] for _ in range(times)]
+    return [page[0]["name"] if page else None for page in pages]
 
 
 @pytest.mark.parametrize("fault", ["nothing", "stop", "pause"])
 def test_all_copies_show_a_change_at_once(product, fault, record_property):
-    """With the cache, and without it: then every answer comes from the database."""
-    cal = Person("Cal", [DOOR])
-    rename(product), names(cal)
+    """With the cache, and without it: then every answer comes from the database. A search of somebody else has it a moment later, his own at once."""
+    ben, cal = Person("Ben", [DOOR]), Person("Cal", [DOOR])
+    rename(product), names(cal), found(cal)
     if fault != "nothing":
         product.compose(fault, "cache")
     try:
         name, began = rename(product), time.monotonic()
-        got, took = names(cal), time.monotonic() - began
-        record_property("new names", f"{got.count(name)} of {len(got)}")
+        got, own, took = names(cal), found(ben), time.monotonic() - began
+        record_property("new names", f"{(got + own).count(name)} of {len(got + own)}")
         record_property("milliseconds", f"{took * 1000:.0f}")
-        assert got == [name] * 12
+        assert got == [name] * 12 and own == [name] * 6
+        until(lambda: found(cal) == [name] * 6, 5)
     finally:
         if fault == "pause":
             product.compose("unpause", "cache")
@@ -293,11 +309,11 @@ def test_a_change_that_the_cache_missed_shows_within_5_seconds(product, record_p
     """The cache stands still during the commit. The new version waits in its connection, and it may read that first."""
     cal, longest = Person("Cal", [DOOR]), 0
     for _ in range(3):
-        rename(product), names(cal)
+        rename(product), names(cal), found(cal)
         product.compose("pause", "cache")
         name, began = rename(product), time.monotonic()
         product.compose("unpause", "cache")
-        while names(cal, 3) != [name] * 6:
+        while names(cal, 3) + found(cal, 3) != [name] * 6:
             longest = time.monotonic() - began
             assert longest < 5
     record_property("seconds until it was new", f"{longest:.1f} at most")
@@ -534,14 +550,14 @@ def test_a_copy_can_start_while_a_shard_is_away(product):
 
 # --- the "done when" of Challenge 16 ------------------------------------------------------------------------
 
-EVERY_HELPER = "mail", "cache", "replica1", "replica2"
+EVERY_HELPER = "mail", "cache", "replica1", "replica2", "views"
 
 
 @pytest.fixture
 def slow_searches(product):
     """From now on each search by words takes 3 seconds for every item it looks at. No booking uses that function."""
     def tell(*commands):
-        for shard in SHARDS:
+        for shard in [*SHARDS, views_address()]:
             with psycopg.connect(shard, autocommit=True) as db:
                 [db.execute(command) for command in commands]
         product.compose("restart", *"abc")                          # new connections, which know of the change
@@ -553,9 +569,9 @@ def slow_searches(product):
     tell("ALTER ROLE resourcehub RESET search_path", "DROP SCHEMA IF EXISTS slow CASCADE")
 
 
-@pytest.mark.parametrize("silent, slow", [(["mail"], False), (["cache"], False), (["replica1", "replica2"], False), (EVERY_HELPER, False),
+@pytest.mark.parametrize("silent, slow", [(["mail"], False), (["cache"], False), (["replica1", "replica2"], False), (["views"], False), (EVERY_HELPER, False),
                                           ([], True), (EVERY_HELPER, True)],
-                         ids=["mail frozen", "cache frozen", "both replicas frozen", "all four frozen", "searches slow", "all four frozen and searches slow"])
+                         ids=["mail frozen", "cache frozen", "both replicas frozen", "views frozen", "all five frozen", "searches slow", "all five frozen and searches slow"])
 def test_confirming_meets_qr_04_whatever_hangs(product, slow_searches, silent, slow, record_property):
     """Three people race for 60 drills, while 60 others search and the parts say nothing."""
     drills, took = prepare([DOOR], 60), []
@@ -620,7 +636,7 @@ def test_buckets_move_while_people_race_and_the_mover_is_killed(product, record_
 # --- the workers ------------------------------------------------------------------------------------------
 
 WORKERS = "worker1", "worker2"
-PROGRAMS = "announcer", "history", "notifier"
+PROGRAMS = "announcer", "builder", "notifier"
 
 
 @pytest.fixture
@@ -663,7 +679,7 @@ def settled(product, seconds=60) -> None:
     def nothing_left() -> bool:
         if due_now() or any(n for n, in saved(SHARDS, "SELECT count(*) FROM activity WHERE event IS NOT NULL")):
             return False
-        places = re.findall(r"([\d,]+) of ([\d,]+) events", product.compose("exec", "-T", "history", "python", "/app/topic.py", ok=False))
+        places = re.findall(r"([\d,]+) of ([\d,]+) events", product.compose("exec", "-T", "builder", "python", "/app/topic.py", ok=False))
         return len(places) == 2 and all(done == there for done, there in places) and due_now() == 0
     until(nothing_left, seconds)
 
@@ -771,13 +787,13 @@ def test_workers_are_killed_again_and_again_and_no_job_is_lost(friday, record_pr
 # --- the events --------------------------------------------------------------------------------------------
 
 def rebuilt(product) -> str:
-    """The history made again from the topic, and compared with the shards, line by line."""
-    return product.compose("exec", "-T", "history", "python", "/app/rebuild_history.py")
+    """The views made again from the topic, and compared with the shards, item by item."""
+    return product.compose("exec", "-T", "builder", "python", "/app/rebuild_views.py")
 
 
 def each_once() -> None:
     entries, lines = (sorted(saved(where, f"SELECT item_id, {number}, at, who, what, record FROM {table}"))
-                      for where, number, table in ((SHARDS, "id", "activity"), ([PEOPLE], "number", "history")))
+                      for where, number, table in ((SHARDS, "id", "activity"), ([views_address()], "number", "history")))
     assert entries == lines and len(entries) > 0
     notices = saved(SHARDS, "SELECT item, record, type, member_id FROM notifications")
     assert len(set(notices)) == len(notices)
@@ -825,7 +841,7 @@ def test_without_kafka_everything_can_be_booked_and_the_news_come_later(friday, 
 
 
 def test_the_announcer_its_readers_and_kafka_are_killed_again_and_again(friday, record_property):
-    """While people race and buckets move. In the end each event has one line and each person one notice of it, and the topic can make the history again."""
+    """While people race and buckets move. In the end each event has one line and each person one notice of it, and the topic can make the views again."""
     product, ana, ben = friday
     drills, dice, kills, results = prepare([DOOR], 300), random.Random(15), 0, []
     racing = threading.Thread(target=lambda: results.append(race([DOOR], drills)))
@@ -845,7 +861,7 @@ def test_the_announcer_its_readers_and_kafka_are_killed_again_and_again(friday, 
     confirmed = saved(SHARDS, "SELECT item, member_id FROM notifications WHERE type = 'Reservation confirmed'")
     assert len(confirmed) >= 2 * 300                                # the owner and the winner of every round
     lines, original = ({tuple(row) for row in saved(where, f"SELECT item_id, {number}, at, who, what, record FROM {table}")}
-                       for where, number, table in (([PEOPLE], "number", "history"), (SHARDS, "id", "activity")))
+                       for where, number, table in (([views_address()], "number", "history"), (SHARDS, "id", "activity")))
     record_property("kills", kills)
     record_property("lines", len(lines))
     record_property("different", len(lines ^ original))
@@ -853,7 +869,91 @@ def test_the_announcer_its_readers_and_kafka_are_killed_again_and_again(friday, 
     record_property("the tool says", said.strip().splitlines()[-1])
     assert "all the same. 0 events are not announced yet" in said
     each_once()
-    print(f"\n{kills} kills\n{said}{product.compose('exec', '-T', 'history', 'python', '/app/topic.py')}")
+    print(f"\n{kills} kills\n{said}{product.compose('exec', '-T', 'builder', 'python', '/app/topic.py')}")
+
+
+# --- the views ("done when" of Challenge 17) ------------------------------------------------------------------
+
+@pytest.mark.parametrize("load", ["quiet", "people race and search"])
+def test_every_view_shows_a_change_within_5_seconds(friday, load, record_property):
+    """From the change that one person sends to the answer that another one gets: shard, announcer, Kafka, builder, views, cache, copy, door."""
+    product, ana, ben = friday
+    drills, others = prepare([DOOR], 10), prepare([DOOR], 2000 if load != "quiet" else 0)
+    settled(product)
+    over = threading.Event()
+
+    def race_until_over() -> None:
+        while others and not over.is_set():
+            race([DOOR], [others.pop() for _ in range(20)])
+    racing = threading.Thread(target=race_until_over)
+    racing.start()
+    with twice.searching([DOOR], 30 if others else 0):
+        took = fresh.look(DOOR, drills)
+    over.set()
+    racing.join()
+    left = len(others)                              # some are left, so people raced to the end
+    print(f"\n{load}")
+    for view, times in took.items():
+        record_property(f"{view}, {load}", f"longest {max(times):.0f} ms, 95% {faster_than(times, 0.95):.0f} ms")
+        print(f"  {view:<20} median {faster_than(times, 0.5):.0f} ms, 95% {faster_than(times, 0.95):.0f} ms, longest {max(times):.0f} ms")
+    assert len(took) == 5 and max(max(times) for times in took.values()) < 5000 and (left > 0) == (load != "quiet")
+
+
+def five_lists(drill) -> list[tuple]:
+    """What each view must say about this drill, whoever answers."""
+    ana, ben, cal = (Person(name, [DOOR]) for name in ("Ana", "Ben", "Cal"))
+    ask = lambda who, path: who.ask("GET", path)[1]
+    return [([line["code"] for line in ask(cal, f"/api/items?name={drill.lower()}")["lines"]],
+             ask(cal, f"/api/items/{drill}/free?start=2027-01-09T15:00&end=2027-01-09T16:00")["free"],
+             [row["what"] for row in ask(ana, f"/api/equipment?after={int(drill[3:]) + 1}")["lines"][0]["calendar"]],
+             [(r["id"], r["state"], len(r["pickup_code"])) for one in ask(ben, "/api/borrowing") if one["code"] == drill for r in one["reservations"]],
+             [one["id"] for one in ask(ana, "/api/requests") if one["item"] == drill]) for _ in range(6)]
+
+
+@pytest.mark.parametrize("fault, back", [(["stop", "views"], ["start", "views"]), (["pause", "views"], ["unpause", "views"]),
+                                         (["rm", "-s", "-f", "-v", "views"], ["up", "-d", "--wait", "views"])])
+def test_without_the_views_every_list_is_right_and_afterwards_they_catch_up(friday, fault, back, record_property):
+    """Stopped, silent, or thrown away with its volume. Then a new one is empty, and nobody reads it before it is made."""
+    product, ana, ben = friday
+    drills = prepare([DOOR], 2)
+    right = []
+    for drill in drills:
+        ana.ask("PATCH", f"/api/items/{drill}", {"name": drill})
+        ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)
+        ana.ask("POST", f"/api/items/{drill}/windows", {"start": "2027-01-10T09:00", "end": "2027-01-10T18:00"})
+        cal = Person("Cal", [DOOR])
+        cal.ask("POST", f"/api/items/{drill}/reservations", {"kind": "Book for later", "start": "2027-01-10T10:00", "end": "2027-01-10T11:00"})
+        right.append([([drill], False, ["open", "taken", "open"], [("R-1", "Confirmed", 4)], ["R-2"])] * 6)
+        if drill == drills[0]:
+            settled(product)
+            assert five_lists(drill) == right[0]
+            product.compose(*fault)
+            if fault[0] == "rm":
+                product.docker("volume", "rm", "resourcehub-test_views-data")
+    compared, answers = 0, []
+
+    def same() -> bool:
+        nonlocal compared
+        said = [five_lists(drill) for drill in drills]
+        compared += sum(len(one) for some in said for one in some)
+        answers.extend(one != wanted for some, right_ones in zip(said, right) for one, wanted in zip(some, right_ones))
+        return said == right
+    assert same()                                                       # one from before, and one that the views never heard of
+    product.compose(*back)
+    began = time.monotonic()
+    for _ in range(8):
+        assert same()                                                   # and at every moment while they come back
+    if fault[0] == "rm":
+        assert "all the same" in rebuilt(product)
+    settled(product)
+    views = views_address()
+    assert saved([views], "SELECT * FROM counters") == [] and len(saved([views], "SELECT * FROM items")) >= 4
+    record_property("seconds until they caught up", f"{time.monotonic() - began:.0f}")
+    assert same()
+    record_property("lists compared", compared)
+    record_property("wrong", sum(answers))
+    assert "all the same" in product.compose("exec", "-T", "builder", "python", "/app/rebuild_views.py", "--compare")
+    each_once()
 
 
 def test_the_events_outlive_their_containers(friday):

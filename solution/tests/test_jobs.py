@@ -649,7 +649,7 @@ def test_again_leaves_alone_what_a_worker_has_in_hand(catalog, capsys):
     assert [job["tries"] for job in in_queue(catalog) if job["number"] == held["number"]] == [1]
 
 
-@pytest.mark.parametrize("program", ["worker.py", "main.py", "reader.py history", "reader.py notifier"])
+@pytest.mark.parametrize("program", ["worker.py", "main.py", "reader.py builder", "reader.py notifier"])
 def test_a_program_with_the_wrong_clock_does_not_start(new_url, tmp_path, program, record_property):
     """Without --demo it would take the time of the wall for the time of the demo. With it, it would turn real data into a demo."""
     def start(shards, *options):

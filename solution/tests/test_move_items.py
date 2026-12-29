@@ -163,7 +163,7 @@ def test_moves_under_load_lose_nothing_and_do_nothing_twice(new_url, record_prop
     copies = [three_of_a_bucket(open_database(url)), catalog_later(url, FRIDAY_10AM)]
     codes, done, booked, longest = ["EQ-1001", "EQ-1002", "EQ-2001", "EQ-2002", "EQ-3001", "EQ-3002"], threading.Event(), [], [0.0]
     said, problems, count = Counter(), [], len(copies[0].codes())
-    readers = [lists_of(c) for c in copies]
+    readers = [lists_of(c, ready=False) for c in copies]
 
     def book(who):
         dice, n = random.Random(who), 0
@@ -190,10 +190,10 @@ def test_moves_under_load_lose_nothing_and_do_nothing_twice(new_url, record_prop
             try:
                 after, seen = None, []
                 while True:
-                    page, found = readers[n].search(OTHER, Filters(), "", after)
-                    said["pages that lacked something"] += found.missing
-                    assert not found.missing
-                    seen += [row["display_code"] for row in page.lines]
+                    page = readers[n].search(OTHER, Filters(), "", after)
+                    said["pages that lacked something"] += page.missing
+                    assert not page.missing
+                    seen += [line["code"] for _, line in page.lines]
                     if (after := page.next) is None:
                         break
                 said["walks with a gap"] += not len(seen) == len(set(seen)) == count
@@ -236,15 +236,15 @@ class Careless(AllLists):
     def _gather(self, ask, who=None, buckets=()):
         rows = []
         for shard in self.shards:
-            rows += shard.read(who, lambda lists: ask(lists))[0]
+            rows += shard.read(who, lambda lists: ask(lists))
         from gather import Gathered
-        return Gathered(rows, True)
+        return Gathered(rows)
 
 
 def walk_during_moves(new_url, kind):
     """How many answers of 300 lacked an item or had one twice, while the bucket went to and fro?"""
     catalog = catalog_on(open_database(url := new_url()), 6)
-    everyone, wrong, done = lists_of(catalog, kind=kind), 0, threading.Event()
+    everyone, wrong, done = lists_of(catalog, kind=kind, ready=False), 0, threading.Event()
     mover = open_database(url)
 
     def go():
@@ -255,8 +255,8 @@ def walk_during_moves(new_url, kind):
     thread.start()
     try:
         for _ in range(300):
-            rows = everyone.equipment(OWNER)[0].lines
-            wrong += [row["id"] for row in rows] != [1006, 1005, 1004, 1003, 1002, 1001]
+            codes = everyone.equipment(OWNER, None, list).lines
+            wrong += [int(code[3:]) for code in codes] != [1006, 1005, 1004, 1003, 1002, 1001]
     finally:
         done.set()
         thread.join()
@@ -276,8 +276,8 @@ def test_no_list_lacks_an_item_or_has_it_twice_during_a_move(new_url, record_pro
 def test_a_replica_that_has_not_heard_of_the_move(new_url, replica):
     """The replica of shard 2 still shows the drill, the one of shard 1 does not have it yet, or both have it. Nobody sees it twice."""
     catalog = catalog_on(open_database(url := new_url()), 4)
-    everyone = lists_of(catalog, [ReplicaDatabase(replica.of(one), name="r") for one in urls_of(url)[1:]], may_lag=1000)
-    ids = lambda who: [row["id"] for row in everyone.search(who, Filters(), "")[0].lines]
+    everyone = lists_of(catalog, [ReplicaDatabase(replica.of(one), name="r") for one in urls_of(url)[1:]], may_lag=1000, ready=False)
+    ids = lambda who: [int(line["code"][3:]) for _, line in everyone.search(who, Filters(), "").lines]
     replica.catch_up()
     replica.pause()
     with catalog.desk("EQ-1001", BORROWER) as desk:

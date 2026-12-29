@@ -12,7 +12,7 @@ import breaker
 from breaker import Breaker, pause
 from database import Database, ReplicaDatabase, Unreachable
 from explain import explain, read
-from helpers import catalog_on, open_database, urls_of
+from helpers import catalog_on, open_database, urls_of, views_url
 from log import Log, tracing
 from models import TooBusy
 from test_api import RESERVE
@@ -177,7 +177,7 @@ def test_people_is_not_waited_for_without_an_end(new_url, record_property):
 
 def make_searches_slow(url, seconds=20) -> None:
     """Only a search by words calls strpos. From now on it takes this long, for each item. No booking calls it."""
-    for shard in urls_of(url)[1:]:
+    for shard in [*urls_of(url)[1:], views_url(url)]:
         with psycopg.connect(shard, autocommit=True) as db:
             db.execute("CREATE SCHEMA slow")
             db.execute("CREATE FUNCTION slow.strpos(text, text) RETURNS integer VOLATILE LANGUAGE sql"
@@ -197,11 +197,12 @@ def slow(new_url, tmp_path):
 
 def crowd(person, count, seconds) -> tuple[list, Counter]:
     """So many search without a pause. Gives threads that have started, and how often each status came."""
+    person.get("/api/items")                                # the views have the items now
     over, seen = time.monotonic() + seconds, Counter()
 
     def search(n):
         while time.monotonic() < over:
-            seen[person.get("/api/items", name=f"drill {n} {time.monotonic()}").status_code] += 1
+            seen[person.web.get("/api/items", params={"name": f"drill {n} {time.monotonic()}"}).status_code] += 1
             time.sleep(0.1)
     threads = [threading.Thread(target=search, args=[n]) for n in range(count)]
     [t.start() for t in threads]
@@ -228,7 +229,7 @@ def test_the_database_gives_up_a_slow_search_and_the_person_is_told(slow, record
     record_property("the person reads", f"{answer.status_code}: {answer.json()['refused']}")
     assert (answer.status_code, answer.json()["refused"]) == (503, "That takes too long at this moment. Try again, or ask for less.")
     assert 0.9 < took < 2.5
-    for shard in app.state.catalog.shards.shards:           # nothing goes on there, and it counts as well
+    for shard in [*app.state.catalog.shards.shards, app.state.lists.views.database]:           # nothing goes on there, and it counts as well
         assert not shard.breaker.open
         running += len(shard.ask("SELECT * FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND pid <> pg_backend_pid()"))
     record_property("still running in the database", running)
@@ -241,11 +242,8 @@ def test_confirming_stays_quick_while_many_search(slow, record_property):
     threads, seen = crowd(cal, 60, 6)
     time.sleep(0.5)
     longest = longest_confirmation(ana, ben)
-    for _ in range(5):                                      # a place may be free just as Ben comes. Then he waits a second, like the others
-        began = time.monotonic()
-        answer = ben.get("/api/items", name="tent")
-        if answer.json()["refused"].startswith("Many people"):
-            break
+    began = time.monotonic()
+    answer = ben.web.get("/api/items?name=tent")
     assert (answer.status_code, answer.json()["refused"]) == (503, "Many people are searching at this moment. Try again in a few seconds.")
     assert time.monotonic() - began < 0.5
     assert ben.get("/api/borrowing").status_code == 200     # what belongs to a loan is not in that share
@@ -264,12 +262,12 @@ def test_without_a_share_the_searches_take_every_thread(new_url, monkeypatch, re
     with running(demo_app(url)) as address:
         ana, ben, cal = (Person(address, f"{name}@example.com") for name in ("ana", "ben", "cal"))
         ana.post("/api/items/EQ-1001/windows", WINDOW)
-        threads, _ = crowd(cal, 60, 6)
+        threads, seen = crowd(cal, 60, 6)
         time.sleep(0.5)
         longest = longest_confirmation(ana, ben, rounds=2)
         record_property("longest confirmation in ms", f"{longest * 1000:.0f}")
-        assert longest > 1
         [t.join() for t in threads]
+        assert longest > 1, seen
 
 
 def test_a_place_is_given_back_after_an_error_too(app, people, monkeypatch):

@@ -38,11 +38,11 @@ class Truth:
         return start is None or now < start < end and desk.is_open_to_requests and desk.is_available(start, end)
 
     def borrowing(self, who) -> list[dict]:
-        seen = [self.show.details(d, who) for d in self.desks() if d.item.owner_id != who]
+        seen = [self.show.borrowing(d, who) for d in self.desks() if d.item.owner_id != who]
         return [one for one in seen if one["reservations"] or one["loan"]]
 
     def equipment(self, who) -> list[dict]:
-        return [self.show.details(d, who) for d in self.desks() if d.item.owner_id == who][::-1]
+        return [self.show.equipment(d, who) for d in self.desks() if d.item.owner_id == who][::-1]
 
     def requests(self, who) -> list[dict]:
         waiting = [r for d in self.desks() if d.item.owner_id == who for r in self.show.records(d, who)["reservations"]

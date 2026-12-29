@@ -1,6 +1,6 @@
 """Reads the topic and does one thing with each event. Two readers do two things, each at its own pace.
 
-python reader.py history [--demo]         writes the activity history
+python reader.py builder [--demo]         writes the views: ready lines for the lists, and the activity history
 python reader.py notifier [--demo]        tells people"""
 import argparse
 import signal
@@ -8,27 +8,19 @@ import threading
 from collections.abc import Callable
 from contextlib import closing, suppress
 
-from confluent_kafka import Consumer, KafkaException, Message
+from confluent_kafka import Consumer, KafkaException
 
+import rebuild_views
+from builder import Builder, open_builder
 from database import Unreachable
 from events import Event
-from history import History
 from log import Log, note, note_failure, tracing
 from main import check_kind, clock_of, open_shards
 from members import Members
 from notifier import Notifier
-from topic import READERS, Topic, open_topic
+from topic import READERS, Topic, open_topic, understood
 
 AT_ONCE = 500               # events
-
-
-def understood(message: Message) -> Event | None:
-    """One that nobody can read must not hold up the others. It stays in the topic, and the log says where."""
-    try:
-        return Event.from_json(message.value())
-    except Exception as error:
-        note_failure(error)
-        note("not-understood", partition=message.partition(), offset=message.offset())
 
 
 class Reader:
@@ -71,6 +63,17 @@ class Reader:
         return True
 
 
+def fill(builder: Builder, topic: Topic, stopped: threading.Event) -> None:
+    """New views are empty, and somebody may have stopped a rebuild halfway. Make them whole before anything else: until then, nobody reads them."""
+    while not stopped.is_set():
+        try:
+            if builder.views.is_complete() or rebuild_views.run(builder, topic):
+                return
+        except (Unreachable, KafkaException) as error:
+            note_failure(error)
+        stopped.wait(1)
+
+
 def main() -> None:
     options = argparse.ArgumentParser()
     options.add_argument("reader", choices=READERS)
@@ -84,11 +87,20 @@ def main() -> None:
         raise SystemExit(f"The database {error} does not answer.") from None
     with closing(shards):
         check_kind(shards.people, given.demo)       # with the wrong clock, notices would have the wrong time
-        clock = clock_of(shards.people, given.demo)
-        take = {"history": History(shards.people).add, "notifier": Notifier(Members(shards.people, clock), shards, clock).tell}[given.reader]
+        clock, topic, log = clock_of(shards.people, given.demo), open_topic(), Log(f"{given.reader}.log")
         print(f"ResourceHub, the reader {given.reader}, is at work.", flush=True)
         with suppress(KeyboardInterrupt):
-            Reader(open_topic(), given.reader, take, Log(f"{given.reader}.log")).run(stopped)
+            if given.reader == "builder":
+                builder = open_builder(shards, patience=3, answer_within=10)
+                topic.wait_for(stopped)
+                with tracing(log):
+                    fill(builder, topic, stopped)
+                take = builder.take
+            else:
+                take = Notifier(Members(shards.people, clock), shards, clock).tell
+            Reader(topic, given.reader, take, log).run(stopped)
+        if given.reader == "builder":
+            builder.views.database.pool.close()
 
 
 if __name__ == "__main__":

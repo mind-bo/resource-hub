@@ -170,6 +170,7 @@ input.codein{font-size:32px!important;font-weight:800;letter-spacing:.3em;text-a
 .strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;list-style:none}
 .strip li{font-size:13px;font-weight:700;text-align:center;padding:5px 4px 7px;border-radius:4px}
 .strip li .bar{margin-top:3px}
+.strip li.sel{background:var(--pick);outline:2px solid var(--slate)}
 .strip .wd{display:block;line-height:1.15}
 .skel{background:var(--tint);border-radius:4px;height:16px;animation:pulse 1.4s ease-in-out infinite alternate}
 @keyframes pulse{to{opacity:.45}}

@@ -1,4 +1,4 @@
-title = "Challenge 16, timeouts and circuit breakers"
+title = "Challenge 17, ready-made views"
 
 [groups.lists]
 files = ["test_lists.py"]
@@ -10,6 +10,10 @@ needs = ["docker"]
 
 [groups.cache]
 files = ["test_cache.py", "test_failures.py", "test_move_items.py"]
+needs = ["docker"]
+
+[groups.views]
+files = ["test_views.py"]
 needs = ["docker"]
 
 [groups.browser]
@@ -30,9 +34,95 @@ needs = ["docker", "chrome"]
 alone = true
 
 [[checks]]
+name = "Within 5 seconds"
+test = "test_container.py::test_every_view_shows_a_change_within_5_seconds"
+done = "In containers. One person changed something, and another one asked through the door until the list had it. Once in quiet, and once while people raced for drills and 30 searched all the time."
+expected = "Less than 5 seconds for each of the five lists."
+
+[[checks]]
+name = "Deleted and made again"
+test = "test_views.py::test_ben_is_told_the_truth_all_the_time_while_the_views_are_made_again_and_again"
+done = "For 12 seconds Ben booked and withdrew, and looked five times after each step. Meanwhile the views were emptied and made again without a pause."
+expected = "He always finds what he did. Wrong answers are 0."
+
+[[checks]]
+name = "Killed in the middle of making them"
+test = "test_views.py::test_a_rebuild_that_is_killed_at_any_statement_leaves_no_half_view_to_read"
+done = "The program that makes the views was killed before each of its statements. After each kill it was run again."
+expected = "The views are whole, or nobody reads them. The next run finishes the work."
+
+[[checks]]
+name = "Broken by hand"
+test = "test_views.py::test_what_somebody_broke_by_hand_is_found_and_made_again"
+done = "A view was emptied or dropped. A line was changed, taken away or added, and a period was changed. Then the tool compared, and made the views again."
+expected = "The tool finds what is wrong, and nobody reads the views until they are mended."
+
+[[checks]]
+name = "The views are away"
+test = "test_container.py::test_without_the_views_every_list_is_right_and_afterwards_they_catch_up"
+done = "In containers. The views were stopped (case 0), frozen (case 1), or thrown away with their volume (case 2). Ana, Ben and Cal asked for five lists all the time, also while the views came back."
+expected = "Every list is right at every moment. Wrong is 0."
+
+[[checks]]
+name = "Is it free?"
+test = "test_views.py::test_the_free_periods_say_what_the_desk_says_for_3000_random_calendars"
+done = "3,000 random calendars with windows, blocks and bookings. For each, eight times were asked of the ready periods and of the desk: is it free, and when is the next free time?"
+expected = "The same answers. Different is 0."
+
+[[checks]]
+name = "Old lines"
+test = "test_views.py::test_an_old_line_never_takes_the_place_of_a_newer_one"
+done = "A builder had read an item and slept. The item was booked, and another builder wrote its new lines. Then the first one woke up and wrote the old ones, and the new ones came a second time."
+expected = "The new lines stay."
+
+[[checks]]
+name = "Your own change in every list"
+test = "test_views.py::test_your_own_change_shows_at_once_in_every_list_and_others_see_it_when_the_builder_has_it"
+done = "The builder stood still. Ana approved a request and gave her drill the name Hammer drill. She and Cal read all lists. Then the builder went on."
+expected = "Ana has the new name at once. Cal has the old one until the builder goes on."
+
+[[checks]]
+name = "Time that passes"
+test = "test_views.py::test_time_that_passes_needs_no_event"
+done = "Ben had the drill until Saturday, 5 PM. He read My borrowing one second before, and at 5 PM. No program worked in between."
+expected = "Overdue one second later."
+
+[[checks]]
+name = "Nothing private is in the views"
+test = "test_views.py::test_nothing_private_is_in_the_views"
+done = "200 random steps. After each, every row of the views was searched for pickup codes, addresses, names and emails of members."
+expected = "None is found."
+
+[[checks]]
+name = "What a person reads: no code"
+test = "test_browser.py::test_a_reservation_without_its_code_says_so"
+done = "In Chrome at 390 px. Ben had a confirmed reservation of the drill and the loan of a tent, and the database with both was away. He opened My borrowing. Later it was back, and he pressed Try again."
+expected = "The reservation is there, with the sentence that its code and address cannot be reached. Then the code and the address are there."
+pictures = ["code-not-reached-phone"]
+
+[[checks]]
+name = "Seven days"
+test = "test_views.py::test_the_strip_is_what_a_stranger_sees_on_the_page"
+done = "200 random steps in three time zones, while the clocks changed. After each, somebody searched for a day or for none, and opened each item."
+expected = "The strip is the calendar of the page, cut to seven days by the clock of the item. No number of a reservation is in it, also for the owner."
+
+[[checks]]
+name = "What a person reads: seven days"
+test = "test_browser.py::test_explore_shows_seven_days"
+done = "In Chrome at 390 and 1280 px. Explore was opened with items that were free, taken, paused and in another time zone. Then the views were away."
+expected = "The strip and the sentence for a screen reader say the same, and nothing is wider than the screen. Without the views the rows stand without a strip, and a line says so."
+pictures = ["explore-without-strip-phone"]
+
+[[checks]]
+name = "No views, no strip"
+test = "test_views.py::test_the_shards_answer_without_a_strip"
+done = "Ana cancelled a reservation, and the event was held back. She searched. Then the views were not complete, and all three searched."
+expected = "The same lines, without the seven days. With the views they are back."
+
+[[checks]]
 name = "Confirming, whatever hangs"
 test = "test_container.py::test_confirming_meets_qr_04_whatever_hangs"
-done = "In containers. Three people raced for 60 drills, while 60 others searched. The mail server, the cache or both replicas were frozen, then all four. Then each search by words took 3 seconds for every item, and at last all of it together."
+done = "In containers. Three people raced for 60 drills, while 60 others searched. The mail server, the cache, both replicas or the views were frozen, then all five. Then each search by words took 3 seconds for every item, and at last all of it together."
 expected = "95% of the answers to a booking in less than 500 ms each time (QR-04), and one winner in each round. Slow searches are refused."
 
 [[checks]]
@@ -40,14 +130,12 @@ name = "What a person reads: a search"
 test = "test_browser.py::test_a_search_that_is_refused_says_why"
 done = "In Chrome at 390 and 1280 px. Ben had a list of four drills. Then every search was refused, as when all places are taken, and he searched for a tent. He waited 5 seconds, pressed Try again, and later Search."
 expected = "In yellow: the server's sentence, and that the list is from before. All lines and the typed word stay, and on a phone the form stays open. The page asks nothing by itself. Later the tent is there, and no message."
-pictures = ["search-refused-phone"]
 
 [[checks]]
 name = "What a person reads: no first list"
 test = "test_browser.py::test_the_first_list_is_refused_and_the_form_is_there"
 done = "In Chrome at 390 px. Every search was refused, and Ben opened Explore. He waited 5 seconds, searched for a tent, went to an item and back, and later pressed Try again."
 expected = "The form and the sentence stand there, and nothing says that there are no items. The page asks nothing by itself. A list that never came is not kept for the way back. Try again shows the list."
-pictures = ["explore-refused-phone"]
 
 [[checks]]
 name = "What a person reads: half of Activity"
@@ -159,15 +247,15 @@ expected = "The same lines in the same order. Different is 0."
 
 [[checks]]
 name = "Rebuilt while people book"
-test = "test_events.py::test_the_history_is_made_again_while_people_book"
-done = "Three people booked all the time, with a real Kafka. The table was emptied three times and filled again from the topic, and once more at the end. Each time the tool compared it with the shards, line by line."
+test = "test_events.py::test_the_views_are_made_again_while_people_book"
+done = "Three people booked all the time, with a real Kafka. The views were emptied three times and made again, and once more at the end. Each time the tool compared them with the shards, line by line."
 expected = "All the same, every time."
 
 [[checks]]
 name = "Killed in the middle of a rebuild"
 test = "test_events.py::test_a_rebuild_that_was_killed_leaves_the_originals_to_read"
-done = "The table was emptied, and there the tool died. Ana read her activity. Then the tool was run again."
-expected = "She reads the same lines, from the shards. After the next run they come from the history."
+done = "The views were emptied, and there the tool died. Ana read her activity. Then the tool was run again."
+expected = "She reads the same lines, from the shards. After the next run they come from the views."
 
 [[checks]]
 name = "A wrong line"
@@ -443,7 +531,7 @@ expected = "All are answered. Whoever comes to the dead copy first waits 0.3 sec
 [[checks]]
 name = "5 seconds behind, and the new booking is there"
 test = "test_container.py::test_with_the_replica_5_seconds_behind_a_new_booking_shows_at_once"
-done = "Seventeen containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
+done = "Eighteen containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
 expected = "All six answers have the booking. The replica gets it about 5 seconds later."
 
 [[checks]]
@@ -468,7 +556,7 @@ expected = "Ben reads his change at once. Ana's Activity and her notifications d
 name = "What ended last, from two sources"
 test = "test_browser.py::test_what_ended_last_is_never_an_older_one"
 done = "Ben missed the pickup of R-1 long ago. While the event was held back and the replica stood still, Ana declined R-2, and Ben opened Pickup and return. Then only the event came, and later only the replica was up to date, after a pickup that was missed."
-expected = "It never shows R-1 as the last one, and never a wrong time. As long as the two do not agree, it shows nothing about the past. When both are up to date, it shows how it ended."
+expected = "It never shows R-1 as the last one, and never a wrong time. As long as the two do not agree, it says only which one has ended, and not how. When both are up to date, it shows how it ended."
 
 [[checks]]
 name = "Every kind of own change"
@@ -997,7 +1085,7 @@ expected = "The same 40 lines at the same place, without a request."
 name = "What ended last"
 test = "test_browser.py::test_what_ended_last_is_found_or_left_out"
 done = "Ben opened Pickup and return after a missed pickup, and again when 21 other things of his in the past list began later. Cal opened it after a loan that was inspected."
-expected = "The missed pickup is found. Behind 21 later ones the page shows nothing about the past, and no older ending. Cal reads that his return was acknowledged."
+expected = "The missed pickup is found. Behind 21 later ones the page says only that R-2 has ended, and shows no older ending. Cal reads that his return was acknowledged."
 
 [[checks]]
 name = "144 walks while the list changes"
@@ -1020,7 +1108,7 @@ expected = "By number EQ-1002 comes again, and then EQ-1003 is never shown. By p
 [[checks]]
 name = "The same answers as the desks"
 test = "test_lists.py::test_every_list_says_what_the_desks_say_at_any_moment"
-done = "8 runs of 200 random steps, often to the very moment of a deadline, and no worker was there. After each step the lists were compared with what the desks of all items say."
+done = "8 runs of 200 random steps, often to the very moment of a deadline, and no worker was there. After each step the lists were compared with what the desks of all items say. Sometimes the views answered, and sometimes the shards."
 expected = "No difference."
 
 [[checks]]
@@ -1090,9 +1178,9 @@ done = "The same steps, with a program that keeps the owner's page for everybody
 expected = "Private words are found. This shows that the test above can fail."
 
 [[checks]]
-name = "Changes show at once"
-test = "test_cache.py::test_changes_show_at_once"
-done = "With a clock that stands still, a reservation was confirmed and cancelled, Ana changed her name, and she listed a new item. Cal looked after each."
+name = "Changes show in the lists and on the page"
+test = "test_cache.py::test_changes_show_as_soon_as_the_builder_has_them"
+done = "With a clock that stands still, a reservation was confirmed and cancelled, Ana changed her name, and she listed a new item. After each, the builder had the event, and Cal looked."
 expected = "He sees each of them at once."
 
 [[checks]]

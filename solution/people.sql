@@ -35,23 +35,6 @@ CREATE TABLE listing_keys (                     -- which number belongs to this 
     PRIMARY KEY (actor, key)
 );
 
-CREATE TABLE history (                          -- the activity history, made from the events. The originals are in the shards
-    item_id      INTEGER NOT NULL,
-    number       INTEGER NOT NULL,              -- of the event, and so of the line
-    at           TIMESTAMPTZ NOT NULL,
-    who          TEXT NOT NULL,
-    what         TEXT NOT NULL,
-    record       TEXT NOT NULL,
-    owner_id     TEXT NOT NULL,                 -- these two may read it
-    borrower_id  TEXT,
-    time_zone    TEXT NOT NULL,
-    asked_by     TEXT,                          -- whose request caused it
-    PRIMARY KEY (item_id, number)
-);
-CREATE INDEX history_by_owner    ON history (owner_id, at, item_id, number);
-CREATE INDEX history_by_borrower ON history (borrower_id, at, item_id, number) WHERE borrower_id IS NOT NULL;
-CREATE INDEX history_by_asker    ON history (asked_by);
-
 -- Only with --demo.
 CREATE TABLE demo_clock (id INTEGER PRIMARY KEY CHECK (id = 1), now TIMESTAMPTZ NOT NULL);      -- one row at most
 CREATE SEQUENCE demo_codes START 4821;          -- pickup codes must differ, and nobody goes by their order

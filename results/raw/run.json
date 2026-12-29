@@ -1,43 +1,51 @@
 {
  "groups": {
-  "cache": {
-   "began": "2026-12-28 22:48 UTC",
+  "views": {
+   "began": "2026-12-28 22:44 UTC",
    "files": [
-    "test_cache.py",
-    "test_failures.py",
-    "test_move_items.py"
+    "test_views.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "78bc8008c1ba"
-  },
-  "browser": {
-   "began": "2026-12-28 22:48 UTC",
-   "files": [
-    "test_browser.py"
-   ],
-   "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "78bc8008c1ba"
+   "code": "e56526c95d63"
   },
   "races": {
-   "began": "2026-12-28 22:48 UTC",
+   "began": "2026-12-28 22:44 UTC",
    "files": [
     "test_races.py",
     "test_replica.py",
     "test_shards.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "78bc8008c1ba"
+   "code": "e56526c95d63"
+  },
+  "browser": {
+   "began": "2026-12-28 22:46 UTC",
+   "files": [
+    "test_browser.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "e56526c95d63"
+  },
+  "cache": {
+   "began": "2026-12-28 22:44 UTC",
+   "files": [
+    "test_cache.py",
+    "test_failures.py",
+    "test_move_items.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "e56526c95d63"
   },
   "lists": {
-   "began": "2026-12-28 22:48 UTC",
+   "began": "2026-12-28 22:44 UTC",
    "files": [
     "test_lists.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "78bc8008c1ba"
+   "code": "e56526c95d63"
   },
   "rest": {
-   "began": "2026-12-28 23:01 UTC",
+   "began": "2026-12-28 22:59 UTC",
    "files": [
     "test_accounts.py",
     "test_api.py",
@@ -62,35 +70,31 @@
     "test_twice.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "78bc8008c1ba"
+   "code": "e56526c95d63"
   },
   "breaker": {
-   "began": "2026-12-28 23:15 UTC",
+   "began": "2026-12-28 23:18 UTC",
    "files": [
     "test_breaker.py",
     "test_shared.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "78bc8008c1ba"
+   "code": "e56526c95d63"
   },
   "container": {
-   "began": "2026-12-28 23:16 UTC",
+   "began": "2026-12-28 23:19 UTC",
    "files": [
     "test_container.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "78bc8008c1ba"
+   "code": "e56526c95d63"
   }
  },
  "runs": [
   [
-   "5009edde907f",
-   "2026-12-28 12:02 UTC, lists, races, cache, browser, breaker, rest, container: 2,225 passed, 1 passed at the second try"
-  ],
-  [
-   "78bc8008c1ba",
-   "2026-12-28 22:48 UTC, lists, races, cache, browser, breaker, rest, container: 2,244 passed"
+   "e56526c95d63",
+   "2026-12-28 22:44 UTC, lists, races, cache, views, browser, breaker, rest, container: 2,279 passed"
   ]
  ],
- "code": "78bc8008c1ba"
+ "code": "e56526c95d63"
 }

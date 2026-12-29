@@ -43,6 +43,10 @@ services:
     volumes: ["replica2-data:/var/lib/postgresql", "./replica.sh:/replica.sh:ro"]
     depends_on: { shard2: { condition: service_healthy } }
 
+  views:                                        # ready lines for the lists that people read. It can be thrown away
+    <<: *postgres
+    volumes: ["views-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
+
   cache:                                        # nobody waits for it, and nobody needs it to start
     image: redis:8-alpine
     command: ["redis-server", "--save", "", "--maxmemory", "100mb", "--maxmemory-policy", "allkeys-lru"]
@@ -60,6 +64,7 @@ services:
         postgresql://resourcehub:${DB_PASSWORD:-demo}@replica1/resourcehub
         postgresql://resourcehub:${DB_PASSWORD:-demo}@replica2/resourcehub
       REPLICA_MAY_LAG: ${REPLICA_MAY_LAG:-4}    # seconds. Older than that, and the shard itself reads
+      VIEWS_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@views/resourcehub
       CACHE_URL: redis://cache:6379
       OPERATOR_KEY:                             # passed on, if it is set
       REQUEST_LIMIT: ${REQUEST_LIMIT:-100}      # of one person in 10 seconds
@@ -120,9 +125,9 @@ services:
     environment: &with-kafka { <<: *addresses, KAFKA_URL: "kafka:9092" }
     healthcheck: { disable: true }
 
-  history:                                      # reads them, and writes the activity history
+  builder:                                      # reads them, and keeps the views up to date
     <<: *copy
-    entrypoint: ["python", "/app/reader.py", "history", "--demo"]
+    entrypoint: ["python", "/app/reader.py", "builder", "--demo"]
     command: []
     environment: *with-kafka
     healthcheck: { disable: true }
@@ -149,5 +154,6 @@ volumes:
   shard2-data:
   replica1-data:
   replica2-data:
+  views-data:
   kafka-data:
   logs:

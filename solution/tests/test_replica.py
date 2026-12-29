@@ -15,8 +15,7 @@ import lists
 from clock import TestClock
 from database import REST
 from explain import explain, read, summary
-from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes, in_shards, open_database, urls_of
-from history import History
+from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes, in_shards, open_database, urls_of, views_on
 from log import Log, tracing
 from main import build
 from models import Member, TooBusy
@@ -37,12 +36,6 @@ class Forgetful(Replica):
     """The fault: it never asks whether the replica has this member's own changes."""
     def _why_not(self, there):
         return super()._why_not(there and there | {"has_own": True})
-
-
-class Trusting(Replica):
-    """The fault: it says that every answer is complete, so the cache keeps old ones under a new version."""
-    def read(self, who, make):
-        return super().read(who, make)[0], True
 
 
 def replicas_of(replica, url) -> list[str]:
@@ -74,8 +67,8 @@ def two(new_url, replica):
 
 
 def from_the_shards(app):
-    """As if the history were being made again: until it is there, activity comes from the shards and their replicas. See test_events.py for the rest."""
-    History(app.state.catalog.shards.people).clear()
+    """As if the views were being made again: until they are there, every list comes from the shards and their replicas."""
+    app.state.lists.views.now_complete(False)
 
 
 def names(person, path="/api/items") -> list[str]:
@@ -166,24 +159,20 @@ def test_every_kind_of_own_change_shows_at_once_while_the_replica_stands_still(t
 
 
 def test_what_a_stranger_makes_from_an_old_replica_is_not_kept_for_the_owner(two, replica, record_property):
-    """Cal searches after Ana's change, under the new version. The replica is behind, then it catches up, and Ana looks."""
-    def last_name(kind):
-        [app] = two(kind, count=1)
-        with running(app) as address:
-            ana, cal = Person(address, "ana@example.com"), Person(address, "cal@example.com")
-            replica.catch_up()
-            replica.pause()
-            ana.send("PATCH", "/api/items/EQ-1001", {"name": "Hammer drill"})
-            assert "Hammer drill" not in names(cal)
-            replica.resume()
-            replica.catch_up()
-            return names(ana)[0]
-    found = last_name(Replica)
-    record_property("Ana finds", found)
-    assert found == "Hammer drill"
-    found = last_name(Trusting)
-    record_property("Ana finds, if everything is kept", found)
-    assert found == "Cordless power drill"
+    """Cal searches after Ana's change. The replica is behind, then it catches up, and Ana looks. What the shards answer is not kept at all."""
+    [app] = two(count=1)
+    with running(app) as address:
+        ana, cal = Person(address, "ana@example.com"), Person(address, "cal@example.com")
+        replica.catch_up()
+        replica.pause()
+        ana.send("PATCH", "/api/items/EQ-1001", {"name": "Hammer drill"})
+        assert "Hammer drill" not in names(cal)
+        replica.resume()
+        replica.catch_up()
+        found, others = names(ana)[0], names(cal)[0]
+        record_property("Ana finds", found)
+        record_property("Cal finds", others)
+        assert found == others == "Hammer drill"
 
 
 # --- how old may it be? -----------------------------------------------------------------------------------
@@ -225,17 +214,17 @@ def test_too_far_behind_and_the_main_one_reads_again(two, replica, record_proper
     with app.state.catalog.desk("EQ-1001", OWNER) as desk:
         desk.edit(OWNER, name="New")
     first = lambda lists: lists.search(lists_filters(), "")[0]["name"]
-    assert read(OTHER, first) == ("Old", False) and read(OWNER, first) == ("New", True)
+    assert read(OTHER, first) == "Old" and read(OWNER, first) == "New"
     time.sleep(0.6)
     with tracing(Log(tmp_path / "x.log")):
-        assert read(OTHER, first) == ("New", True)
+        assert read(OTHER, first) == "New"
     [line] = [line for line in map(json.loads, (tmp_path / "x.log").read_text().splitlines()) if line["event"] == "read"]
     record_property("read from", line["where"])
     record_property("why", line["why"])
     assert (line["where"], line["why"]) == ("main", "too old")
     replica.resume()
     replica.catch_up()
-    assert read(OTHER, first) == ("New", True)
+    assert read(OTHER, first) == "New"
 
 
 def lists_filters():
@@ -272,7 +261,8 @@ def world(new_database, replica):
         with shards.people.writing() as db:
             for n, id in enumerate(PEOPLE):
                 insert(db, "members", to_row(Member(id, f"P{n}", f"{id}@example.com", ["Ann Arbor, MI", "Chicago, IL"][n % 2], "no:password")))
-        app = build(shards, TestClock(FRIDAY_10AM), counted_codes(4821), "op", cache_url=cache_of(shards.people.url), most_requests=MANY,
+        clock = TestClock(FRIDAY_10AM)
+        app = build(shards, views_on(shards, clock), clock, counted_codes(4821), "op", cache_url=cache_of(shards.people.url), most_requests=MANY,
                     replica_urls=replicas_of(replica, shards.people.url), may_lag=EVER)
         become(app, kind)
         from_the_shards(app)
@@ -335,11 +325,10 @@ def test_random_changes_and_a_replica_that_stops_and_goes(world, replica, seed, 
     assert old > 5
 
 
-@pytest.mark.parametrize("fault", [Forgetful, Trusting])
-def test_that_test_notices(world, replica, fault):
+def test_that_test_notices(world, replica):
     with pytest.raises(AssertionError):
         for seed in range(4):
-            compare(*world(fault), replica, random.Random(seed), 150)
+            compare(*world(Forgetful), replica, random.Random(seed), 150)
 
 
 def test_a_walk_that_changes_between_the_two(world, replica, monkeypatch, record_property):
@@ -500,9 +489,9 @@ def test_a_replica_that_freezes_during_a_question(two, replica, follower):
     """It took the question and never answers. Two seconds later the main one does, and the broken line is not used again."""
     [app] = two(count=1)
     freezes = lambda lists: lists.database.ask("SELECT 7 AS n FROM (SELECT pg_sleep(CASE WHEN pg_is_in_recovery() THEN 5 ELSE 0 END)) x")
-    who_answers = lambda: drills(app).read(OTHER, lambda lists: lists.database.ask("SELECT pg_is_in_recovery() AS r"))[0][0]["r"]
+    who_answers = lambda: drills(app).read(OTHER, lambda lists: lists.database.ask("SELECT pg_is_in_recovery() AS r"))[0]["r"]
     began = time.monotonic()
-    assert drills(app).read(OTHER, freezes) == ([{"n": 7}], True)
+    assert drills(app).read(OTHER, freezes) == [{"n": 7}]
     assert 1.9 < time.monotonic() - began < 2.4 and drills(app).replica.database.breaker.open
     assert not who_answers()                                                # the main one, at once
     drills(app).replica.database.breaker.again_at = 0
@@ -546,8 +535,8 @@ def test_a_question_that_the_replica_gives_up(two, replica, tmp_path):
             return seen
     try:
         with tracing(Log(tmp_path / "x.log")) as id:
-            answer, complete = drills(app).read(OTHER, question)
-        assert answer == [{"n": 1}] and complete and not drills(app).replica.database.breaker.open
+            answer = drills(app).read(OTHER, question)
+        assert answer == [{"n": 1}] and not drills(app).replica.database.breaker.open
         assert "read from shard 2 itself, because its replica gave up on the question" in explain(list(read(tmp_path / "x.log")), id)
     finally:
         with psycopg.connect(f"{replica.address}/postgres", autocommit=True) as db:
@@ -562,4 +551,4 @@ def test_nobody_can_write_to_the_replica(two, replica):
 
 
 def test_without_a_replica_the_main_one_reads_everything(app):
-    assert drills(app).read(OTHER, lambda lists: lists is drills(app).main) == (True, True)
+    assert drills(app).read(OTHER, lambda lists: lists is drills(app).main) is True

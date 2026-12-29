@@ -1,4 +1,4 @@
-"""The "done when" of Challenge 15: history rebuilt from the events matches the original, and repeated events do no harm. With a real Kafka."""
+"""The way of the events, with a real Kafka: nothing is lost, repeats do no harm, and what was made from them can be made again."""
 import json
 import os
 import random
@@ -19,15 +19,15 @@ import pytest
 import add_events
 import announcer
 import move_items
-import rebuild_history
+import rebuild_views
 import topic
 from announcer import Announcer
 from clock import DemoClock
 from database import Unreachable
 from events import Event
 from explain import explain, read
-from helpers import (BORROWER, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, change_all, in_queue, in_shards, lists_of, move_or_finish, notifier_of, open_database,
-                     pass_on, saved, urls_of, work_off, worker_of)
+from helpers import (BORROWER, FRIDAY_10AM, OTHER, OWNER, at, builder_of, catalog_on, change_all, in_queue, in_shards, lists_of, move_or_finish, notifier_of, open_database,
+                     pass_on, saved, urls_of, views_on, views_url, work_off, worker_of)
 from history import History
 from lists import PAGE
 from log import Log
@@ -38,7 +38,7 @@ from test_api import LADDER
 from test_lists import something_happens
 from test_shards import check_places, everything
 from topic import Topic
-from web import SLOT, WINDOW, Person, demo_app, running
+from web import SLOT, WINDOW, Person, cache_of, demo_app, running
 
 HERE = Path(__file__).parent
 NUMBERS = count(1)
@@ -85,7 +85,8 @@ def announce(catalog, there) -> None:
 
 
 def reader(catalog, there, role, group=None) -> Reader:
-    take = {"history": History(catalog.shards.people).add, "notifier": notifier_of(catalog).tell}[role]
+    take = {"builder": builder_of, "notifier": notifier_of}[role](catalog)
+    take = take.take if role == "builder" else take.tell
     return Reader(there, group or f"{there.name}-{role}", take)
 
 
@@ -125,14 +126,17 @@ def waiting(catalog) -> int:
 
 def effects(catalog) -> dict:
     """What the readers made, without the times at which jobs may be tried."""
-    return {"history": catalog.shards.people.ask("SELECT * FROM history ORDER BY item_id, number"),
+    views = views_on(catalog.shards, catalog.clock)
+    return {"history": views.database.ask("SELECT * FROM history ORDER BY item_id, number"),
+            "views": [views.database.ask(f"SELECT * FROM {table} ORDER BY item_id{more}") for table, more in (
+                ("items", ""), ("free", ", during"), ("borrowings", ", record"))],
             "told": sorted((r["id"], r["told"]) for r in in_shards(catalog, "SELECT id, told FROM items")),
             "notices": sorted(tuple(r.values()) for r in in_shards(catalog, "SELECT * FROM notifications")),
             "jobs": [(j["item_id"], j["kind"], j["number"], j["due"]) for j in in_queue(catalog)]}
 
 
 def same_as_original(catalog, there) -> None:
-    assert rebuild_history.check(catalog.shards)[1:] == (0, set())
+    assert rebuild_views.compare(builder_of(catalog))[2:] == (0, set())
 
 
 # --- an event is written with its change --------------------------------------------------------------------------------------
@@ -204,7 +208,7 @@ def test_every_event_delivered_twice_changes_nothing(catalog, there, record_prop
 def program(catalog, there, role, point=0):
     url = catalog.shards.people.url
     return subprocess.run([sys.executable, HERE / "stopping_reader.py", str(point), role, there.settings["bootstrap.servers"], there.name],
-                          capture_output=True, text=True, env=os.environ | {"PEOPLE_URL": url, "SHARD_URLS": " ".join(urls_of(url)[1:])})
+                          capture_output=True, text=True, env=os.environ | {"PEOPLE_URL": url, "SHARD_URLS": " ".join(urls_of(url)[1:]), "VIEWS_URL": views_url(url), "CACHE_URL": cache_of(url)})
 
 
 @pytest.mark.parametrize("role", ["announcer", *topic.READERS])
@@ -229,7 +233,7 @@ def test_killed_at_every_point(new_url, new_topic, role, record_property):
     right = program(catalog, there, role)
     assert right.returncode == 0, right.stderr
     points, (expected, _) = right.stdout.strip().split(","), finish(catalog, there)
-    assert expected["history" if role != "notifier" else "notices"]
+    assert expected["history" if role != "notifier" else "notices"] and (role == "notifier" or expected["views"][0])
     twice, differed = Counter(), []
 
     def kill(point):
@@ -361,7 +365,7 @@ def test_an_announcer_can_be_stopped_while_kafka_is_away(catalog):
 def test_a_reader_waits_for_a_database_and_loses_nothing(catalog, there, monkeypatch):
     booked(catalog), booked(catalog, "EQ-1002")
     announce(catalog, there)
-    for role, database in (("history", catalog.shards.people), ("notifier", catalog.shards.shards[0])):
+    for role, database in (("builder", builder_of(catalog).views.database), ("notifier", catalog.shards.shards[0])):
         writing, away = type(database).writing, [3]
 
         def broken(self):
@@ -391,14 +395,14 @@ def test_an_event_that_nobody_can_read_does_not_block_the_others(catalog, there,
         lines = list(read(path))
         assert [line["offset"] for line in lines if line["event"] == "not-understood"] == [0, 1]
         said = explain(lines, lines[0]["id"])
-        if role == "history":
+        if role == "builder":
             record_property("the log says", next(line.partition("nobody")[1] + line.partition("nobody")[2] for line in said.splitlines() if "nobody can read" in line))
         assert "partition" in said
         assert (role == "notifier") or sum(line["event"] == "skipped" for line in lines) == 1
     assert len(effects(catalog)["notices"]) == 2
     record_property("lines behind it", len([line for line in effects(catalog)["history"] if line["number"] != 77]))
     assert len(effects(catalog)["history"]) == 10 + 1                   # a new kind is a line like any other
-    assert rebuild_history.compare(catalog.shards, [1001])[2] == {1001}
+    assert rebuild_views.look_at(builder_of(catalog), [1001])[2] == {1001}
 
 
 # --- a bucket that moves -------------------------------------------------------------------------------------------------------
@@ -462,7 +466,7 @@ def test_members_see_their_own_changes_at_once_and_others_a_moment_later(new_url
     catalog = app.state.catalog
     with running(app) as address:
         ana, ben, cal = (Person(address, f"{name}@example.com") for name in ("ana", "ben", "cal"))
-        newest = lambda who, path="/api/activity": [(line["what"], line["record"]) for line in who.get(path).json()["lines"]][:1]
+        newest = lambda who, path="/api/activity": [(line["what"], line["record"]) for line in who.web.get(path).json()["lines"]][:1]
         assert newest(cal) == []
         ana.post("/api/items/EQ-1001/windows", {"start": "2027-01-08T09:00", "end": "2027-01-09T18:00"})
         ana.post("/api/items/EQ-1001/steps/borrow-now-on")
@@ -475,9 +479,8 @@ def test_members_see_their_own_changes_at_once_and_others_a_moment_later(new_url
         record_property("Ana's newest line", " ".join(newest(ana)[0]))
         assert newest(ana) == [("added W-1", "EQ-1001")]                                                    # not here yet
         assert ana.item()["reservations"][0]["id"] == "R-1"                                                 # but the item never waits
-        assert ben.get("/api/borrowing").json()[0]["reservations"][0]["pickup_code"] == "4821"
-        with catalog.shards.people.connection() as db:
-            assert db.execute("SELECT count(*) AS n FROM history WHERE record = 'R-1'").fetchone()["n"] == 0
+        assert ben.web.get("/api/borrowing").json()[0]["reservations"][0]["pickup_code"] == "4821"
+        assert not views_on(catalog.shards, catalog.clock).database.ask("SELECT * FROM history WHERE record = 'R-1'")
         pass_on(catalog)
         record_property("Ana's newest line later", " ".join(newest(ana)[0]))
         assert newest(ana) == [("borrowed now", "R-1")]
@@ -502,7 +505,7 @@ def test_a_walk_goes_on_when_the_history_catches_up_between_two_pages(catalog, r
     record_property("twice", len(seen) - len(set(seen)))
     record_property("missing", len({(row["item_id"], row["id"]) for row in in_shards(catalog, "SELECT item_id, id FROM activity")} - set(seen)))
     assert len(seen) == len(set(seen)) == 2 * PAGE + 2 * 4 and third.next is None
-    History(catalog.shards.people).clear()                              # while it is made again, the shards answer, in the same way
+    views_on(catalog.shards, catalog.clock).now_complete(False)       # while it is made again, the shards answer, in the same way
     assert [key(everyone.activity(OWNER)[0])] == [key(first)] and everyone.activity(OWNER, "EQ-1002")[0].lines
 
 
@@ -526,10 +529,11 @@ def test_the_history_says_the_same_as_the_shards(catalog, record_property):
                         break
                 found[who, code] = rows
         return found
-    History(catalog.shards.people).clear()
+    views = views_on(catalog.shards, catalog.clock)
+    views.now_complete(False)
     original = walks()
     pass_on(catalog)
-    History(catalog.shards.people).is_complete()
+    views.now_complete()
     built = walks()
     record_property("lines", sum(map(len, original.values())))
     record_property("different", sum(line != other for walk in original for line, other in zip_longest(original[walk], built[walk])))
@@ -550,8 +554,8 @@ def test_with_a_shard_away_the_history_says_that_it_may_lack_something(catalog, 
 
 # --- made again -----------------------------------------------------------------------------------------------------------------
 
-def test_the_history_is_made_again_while_people_book(catalog, there, capsys, record_property):
-    """The "done when", first half. Everything runs, and the history is thrown away three times."""
+def test_the_views_are_made_again_while_people_book(catalog, there, capsys, record_property):
+    """The "done when", first half. Everything runs, and the views are thrown away three times."""
     done, stopped, problems = threading.Event(), threading.Event(), []
 
     def live(seed):
@@ -567,11 +571,11 @@ def test_the_history_is_made_again_while_people_book(catalog, there, capsys, rec
     [t.start() for t in threads + people]
     for _ in range(3):
         time.sleep(1)
-        assert rebuild_history.run(catalog.shards, there), capsys.readouterr().out
+        assert rebuild_views.run(builder_of(catalog), there), capsys.readouterr().out
     done.set()
     [t.join() for t in people]
     before = len(in_shards(catalog, "SELECT id FROM notifications"))
-    assert rebuild_history.run(catalog.shards, there)
+    assert rebuild_views.run(builder_of(catalog), there)
     record_property("the tool says", capsys.readouterr().out.strip().splitlines()[-1])
     over = time.monotonic() + 60
     while waiting(catalog):
@@ -586,24 +590,24 @@ def test_the_history_is_made_again_while_people_book(catalog, there, capsys, rec
 def test_a_rebuild_that_was_killed_leaves_the_originals_to_read(catalog, there, record_property):
     booked(catalog)
     deliver(catalog, there)
-    everyone, history = lists_of(catalog), History(catalog.shards.people)
+    everyone, views = lists_of(catalog), views_on(catalog.shards, catalog.clock)
     right = everyone.activity(OWNER)[0].lines
-    history.clear()                                                     # and there it died
+    views.clear()                                                       # and there it died
     record_property("lines that people read", f"{len(right)} before, {len(everyone.activity(OWNER)[0].lines)} after it was killed")
-    assert history.count(OWNER) is None and [line["what"] for line in everyone.activity(OWNER)[0].lines] == [line["what"] for line in right]
-    assert rebuild_history.run(catalog.shards, there)
-    assert history.count(OWNER) is not None and everyone.activity(OWNER)[0].lines == right
+    assert not views.is_complete() and [line["what"] for line in everyone.activity(OWNER)[0].lines] == [line["what"] for line in right]
+    assert rebuild_views.run(builder_of(catalog), there)
+    assert views.is_complete() and everyone.activity(OWNER)[0].lines == right
 
 
 def test_a_wrong_line_is_found(catalog, there, capsys, monkeypatch, record_property):
-    monkeypatch.setattr(rebuild_history, "PATIENCE", 1)
+    monkeypatch.setattr(rebuild_views, "PATIENCE", 1)
     booked(catalog)
     announce(catalog, there)
     change_all(catalog.shards, "UPDATE activity SET what = 'lent' WHERE item_id = 1001 AND id = 4", "DELETE FROM activity WHERE item_id = 1002 AND id = 2")
-    assert not rebuild_history.run(catalog.shards, there)
+    assert not rebuild_views.run(builder_of(catalog), there)
     said = capsys.readouterr().out
     record_property("the tool says", said.strip().splitlines()[-1])
-    assert "DIFFERENT for 2 items: EQ-1001 EQ-1002" in said and History(catalog.shards.people).count(OWNER) is None
+    assert "WRONG for 2 items: EQ-1001 EQ-1002" in said and not views_on(catalog.shards, catalog.clock).is_complete()
 
 
 def test_notices_made_again_from_the_events_say_the_same(new_url, there, record_property):
@@ -639,7 +643,7 @@ def test_notices_made_again_from_the_events_say_the_same(new_url, there, record_
 def test_everything_at_once_and_all_programs_die_again_and_again(catalog, there, tmp_path):
     """Real programs, killed at random, while people book, time passes and buckets move. Each event has one line, and each person one notice of it."""
     url, dice, done, problems, kills = catalog.shards.people.url, random.Random(15), threading.Event(), [], 0
-    env = os.environ | {"PEOPLE_URL": url, "SHARD_URLS": " ".join(urls_of(url)[1:]), "KAFKA_URL": there.settings["bootstrap.servers"]}
+    env = os.environ | {"PEOPLE_URL": url, "SHARD_URLS": " ".join(urls_of(url)[1:]), "VIEWS_URL": views_url(url), "CACHE_URL": cache_of(url), "KAFKA_URL": there.settings["bootstrap.servers"]}
     code = f"""import sys; sys.path.insert(0, {str(HERE.parent)!r}); import topic
 topic.Topic.__init__.__defaults__ = ({there.name!r},)
 reader = topic.Topic.reader
@@ -715,35 +719,38 @@ def test_databases_of_challenge_14_get_their_events_and_a_lost_topic_can_be_fill
         something_happens(catalog, dice)
     pass_on(catalog)
     right = shape(url), [shape(one) for one in urls_of(url)[1:]]
-    # what Challenge 14 left: no events, no history, and people who were told everything
-    with catalog.shards.people.connection() as db:
-        db.execute("DROP TABLE history")
+    # what Challenge 14 left: no events, and people who were told everything
     change_all(catalog.shards, "DROP INDEX activity_waiting", "ALTER TABLE activity DROP COLUMN event", "ALTER TABLE arriving.activity DROP COLUMN event")
     with psycopg.connect(urls_of(url)[1]) as db:                                # and that is its schema
         old = db.execute("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'activity' ORDER BY 1").fetchall()
     assert [name for name, in old] == ["at", "id", "item_id", "record", "what", "who"]
     notices = in_shards(catalog, "SELECT * FROM notifications ORDER BY item_id, id")
+    everyone = lists_of(catalog)
     for there in (new_topic(), new_topic()):                                    # the second time, the first topic is lost
-        add_events.run(catalog.shards)
+        add_events.run(catalog.shards, views_on(catalog.shards, catalog.clock))
         assert (shape(url), [shape(one) for one in urls_of(url)[1:]]) == right
-        everyone = lists_of(catalog)
         lines = everyone.activity(OWNER)[0].lines
-        assert len(lines) == PAGE                                               # from the shards, until the history is there
+        assert len(lines) == PAGE                                               # from the shards, until the views are there
         announce(catalog, there)
-        assert rebuild_history.run(catalog.shards, there)
+        assert rebuild_views.run(builder_of(catalog), there)
         assert [(line["item_id"], line["id"]) for line in everyone.activity(OWNER)[0].lines] == [(line["item_id"], line["id"]) for line in lines]
         read_all(reader(catalog, there, "notifier"))
         assert in_shards(catalog, "SELECT * FROM notifications ORDER BY item_id, id") == notices       # nobody hears old news again
+    # as you would call it, with the views and without them
+    env = os.environ | {"PEOPLE_URL": url, "SHARD_URLS": " ".join(urls_of(url)[1:])}
+    for views, said, wrong in (views_url(url), "events wait for the announcer", ""), ("postgresql://x:x@127.0.0.1:1/x", "", "The database views does not answer."):
+        done = subprocess.run([sys.executable, add_events.__file__], capture_output=True, text=True, env=env | {"VIEWS_URL": views})
+        assert said in done.stdout and wrong in done.stderr and "Traceback" not in done.stderr and bool(done.returncode) == bool(wrong)
 
 
 def test_the_tool_that_shows_the_places(catalog, there, kafka, monkeypatch, capsys):
     announce(catalog, there)
     monkeypatch.setattr(topic, "open_topic", lambda: there)
-    monkeypatch.setattr(topic, "READERS", (f"{there.name}-history",))
+    monkeypatch.setattr(topic, "READERS", (f"{there.name}-builder",))
     monkeypatch.setattr(sys, "argv", ["topic.py"])
     topic.main()
     assert ": 0 of 8 events done, by partition: " in capsys.readouterr().out
-    read_all(reader(catalog, there, "history"))
+    read_all(reader(catalog, there, "builder"))
     topic.main()
     assert ": 8 of 8 events done" in capsys.readouterr().out
     monkeypatch.setattr(sys, "argv", ["topic.py", "EQ-1001"])
