@@ -4,11 +4,13 @@ from contextlib import contextmanager
 
 from psycopg.errors import ExclusionViolation
 
+import jobs
 import storage
 from clock import Clock
 from desk import LendingDesk, TimeRules
 from log import mark, note, note_failure
 from models import Item, NotFound, Notification, NotUnderstood, Refused
+from notifier import by_email
 from shards import ALONE, Shards
 from storage import item_number
 
@@ -93,7 +95,7 @@ class Catalog:
             with self.shards.writing(item_number(display_code)) as db:
                 desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules, to_change=True)
                 note("loaded", item=display_code, locked=True)
-                before = storage.rows_of(desk)
+                before, wake_at = storage.rows_of(desk), desk.wake_at
                 opened = desk.apply_deadlines()
                 yield desk
                 notices = self.tell(desk)
@@ -102,7 +104,11 @@ class Catalog:
                 storage.save(db, item_id, before, after)
                 if who and after != before:
                     storage.count_change(db, who)
-                storage.add_notifications(db, item_id, notices)
+                for notice in storage.add_notifications(db, item_id, notices):
+                    if by_email(notice):
+                        jobs.email(db, item_id, notice.id, notice.sent_at)
+                if desk.wake_at != wake_at:
+                    jobs.look_at(db, item_id, desk.wake_at)
         except ExclusionViolation:          # the second guard. Nobody comes here while the lock does its work
             raise Refused("The slot is taken for part of that time.") from None
         if after != before:                 # the commit is done, and nobody has been answered yet
@@ -118,10 +124,11 @@ class Catalog:
         yield desk
 
     def apply_deadlines(self, member_id: str | None = None) -> None:
-        """Save every deadline that has passed and send every reminder that is due. For one member: on their items."""
+        """Save every deadline that has passed and give every reminder that is due. For one member: on their items, before they read
+        their history. The workers do the same for everybody, job by job."""
         due = self.shards.ask_each(
-            "SELECT display_code FROM items WHERE wake_at <= %(now)s AND (%(who)s::text IS NULL OR owner_id = %(who)s OR EXISTS"
-            " (SELECT * FROM reservations WHERE item_id = items.id AND borrower_id = %(who)s)) ORDER BY wake_at",
+            "SELECT display_code FROM items JOIN jobs ON item_id = items.id AND kind = 'look' WHERE due <= %(now)s"
+            " AND (%(who)s::text IS NULL OR owner_id = %(who)s OR EXISTS (SELECT * FROM reservations WHERE item_id = items.id AND borrower_id = %(who)s)) ORDER BY due",
             {"now": self.clock.now(), "who": member_id})
         for row in due:
             try:
@@ -129,5 +136,3 @@ class Catalog:
                     pass                        # opening the desk applies its deadlines
             except Exception as error:
                 note_failure(error)
-        if due:
-            note("swept", items=len(due))

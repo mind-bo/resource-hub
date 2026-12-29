@@ -1,7 +1,9 @@
 """The program ends and starts again on the same database. What is remembered, and what time does to it."""
+import os
 import random
 import re
-import time
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -14,16 +16,16 @@ from psycopg.errors import IntegrityError
 from clock import TestClock
 from database import ShardDatabase
 from explain import read
-from helpers import (ALL_COMMANDS, BORROWER, DETROIT, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, in_shards, open_database, saved,
-                     snapshot)
+from helpers import (ALL_COMMANDS, BORROWER, DETROIT, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, in_queue, in_shards, open_database, saved,
+                     snapshot, urls_of, work_off, worker_of)
 from log import Log
+from main import check_kind
 from models import Refused, ReservationState
 from shards import BUCKETS
-from sweep import start_sweep
 from test_api import RESERVE, book, lend
 from test_races import at_once
 from text import show_time
-from web import SLOT, WINDOW, Person, demo_app, programs, running
+from web import HERE, SLOT, WINDOW, Person, cache_of, demo_app, running
 
 SCREENS = ["/api/me", "/api/items", "/api/items/EQ-1001", "/api/items/EQ-1002", "/api/items/EQ-1001/activity",
            "/api/borrowing", "/api/equipment", "/api/requests", "/api/activity", "/api/past", "/api/notifications", "/api/demo"]
@@ -128,7 +130,7 @@ def test_deadlines_that_passed_while_the_program_was_off(new_url, record_propert
         desk.approve(OWNER, desk.request_later(BORROWER, at(9, 14), at(9, 17)).id)
         desk.request_later(OTHER, at(10, 14), at(10, 17))
     catalog = catalog_later(url, at(11, 10))
-    for when in ("only looked at", "saved by the sweep"):
+    for when in ("only looked at", "saved"):
         desk = saved(catalog)
         record_property(f"times in the history, {when}", "; ".join(
             f"{e.record} {e.what}, {show_time(e.at, DETROIT)}" for e in desk.activity[-2:]))
@@ -150,15 +152,16 @@ def catalog_later(url, now, kind=ShardDatabase):
 
 
 @pytest.mark.parametrize("seed", range(10))
-def test_a_late_sweep_never_changes_an_answer(new_url, seed):
-    """The same commands, once with a sweep after every step and once without any."""
+def test_a_late_worker_never_changes_an_answer(new_url, seed):
+    """The same commands, once with a worker after every step and once without any."""
     results = []
-    for sweeping in (True, False):
+    for working in (True, False):
         dice, catalog, answers = random.Random(seed), catalog_on(open_database(new_url())), []
+        worker = worker_of(catalog)
         for _ in range(150):
             catalog.clock.advance(timedelta(minutes=dice.choice([0, 10, 30, 60, 600, 3000])))
-            if sweeping:
-                catalog.apply_deadlines()
+            if working:
+                work_off(worker)
             answers.append(snapshot(saved(catalog)))
             command = ALL_COMMANDS[dice.choice(list(ALL_COMMANDS))]
             with catalog.desk("EQ-1001") as desk:
@@ -170,29 +173,29 @@ def test_a_late_sweep_never_changes_an_answer(new_url, seed):
     assert results[0] == results[1]
 
 
-def test_the_sweep_goes_on_when_one_item_fails(new_database, tmp_path, record_property):
+def test_a_worker_goes_on_when_one_item_fails(new_database, tmp_path, record_property):
     catalog = catalog_on(new_database(), 3)
     for code in catalog.codes():
         with catalog.desk(code) as desk:
             desk.request_later(BORROWER, at(9, 14), at(9, 17))
-    tell, seen = catalog.tell, threading.Event()
+    tell, seen = catalog.tell, []
 
     def fail_on_the_second(desk):
         if desk.item.display_code == "EQ-1002":
             raise ZeroDivisionError
         if desk.item.display_code == "EQ-1003":
-            seen.set()
+            seen.append(1)
         return tell(desk)
     catalog.tell = fail_on_the_second
     catalog.clock.advance(timedelta(days=2))
-    stop = start_sweep(catalog, every=60, log=(log := Log(tmp_path / "x.log")))
-    assert seen.wait(10)
-    stop.set()
+    work_off(worker_of(catalog, log=(log := Log(tmp_path / "x.log"))))
+    assert seen == [1]
+    assert [(job["item_id"], job["error"]) for job in in_queue(catalog)] == [(1002, "ZeroDivisionError")]
     lines = list(read(log.path))
     broken = next(n for n, line in enumerate(lines) if line["event"] == "failed")
     assert lines[broken]["error"] == "ZeroDivisionError"
     assert [line.get("item") for line in lines[broken - 2:broken]] == ["EQ-1002", None]     # loaded, undone, failed
-    assert len({line["id"] for line in lines}) == 1
+    assert len({line["id"] for line in lines}) >= 3                     # each job has an ID of its own
     done = []
     for shard in catalog.shards.shards:
         with shard.writing() as db:
@@ -203,8 +206,8 @@ def test_the_sweep_goes_on_when_one_item_fails(new_database, tmp_path, record_pr
     assert done == ["EQ-1001", "EQ-1003"]
 
 
-def test_the_program_starts_the_sweep(new_url, tmp_path, record_property):
-    """The real main.py. The request ran out while it was off, and nobody asks it for anything."""
+def test_the_worker_begins_with_what_is_due(new_url, tmp_path, record_property):
+    """The real worker.py. The request ran out while it was off, and nobody asks for anything."""
     url = new_url()
     app = demo_app(url)
     with app.state.catalog.desk("EQ-1001") as desk:
@@ -212,13 +215,31 @@ def test_the_program_starts_the_sweep(new_url, tmp_path, record_property):
         desk.request_later("M-102", at(9, 14), at(9, 17))
     app.state.catalog.clock.advance(timedelta(days=3))
     assert states_in(app.state.catalog) == ["Pending"]
-    with programs(url, 1, tmp_path):
+    worker = subprocess.Popen([sys.executable, HERE / "worker.py", "--demo"], cwd=tmp_path, stdout=subprocess.DEVNULL,
+                              env=os.environ | {"PEOPLE_URL": url, "SHARD_URLS": " ".join(urls_of(url)[1:]), "CACHE_URL": cache_of(url)})
+    try:
         for _ in range(100):
             if (states := states_in(app.state.catalog)) == ["Expired"]:
                 break
             time.sleep(0.1)
+    finally:
+        worker.kill()
+        worker.wait()
     record_property("R-1 in the database", ", ".join(states))
     assert states == ["Expired"]
+
+
+def test_a_demo_never_becomes_the_real_product(new_url):
+    shards = open_database(url := new_url())
+    check_kind(shards.people, demo=False)                       # empty: it may become either
+    demo_app(url)
+    check_kind(shards.people, demo=True)
+    with pytest.raises(SystemExit, match="holds a demo"):
+        check_kind(shards.people, demo=False)
+    with shards.people.writing() as db:
+        db.execute("DELETE FROM demo_clock")
+    with pytest.raises(SystemExit, match="holds real data"):
+        check_kind(shards.people, demo=True)
 
 
 # --- transactions ------------------------------------------------------------------------------

@@ -85,8 +85,10 @@ def step(line: dict) -> str:
             return f"committed, {rows} row{'s' * (rows != 1)}"
         case {"event": "undone"}:
             return "rolled back, nothing is saved"
-        case {"event": "swept", "items": items}:
-            return f"saved what was due on {items} items"
+        case {"event": "taken", "item": item, "kind": kind, "number": number, "tries": tries}:
+            return "a worker took the job: " + (f"look at {item}" if kind == "look" else f"email N-{number} of {item}") + f", try {tries}"
+        case {"event": "sent"}:
+            return "the mail server has the letter"
         case {"event": "answered", "status": status, "gone": gone}:
             return f"answered {status}" + (", but nobody was there any more" if gone else "")
     return line["event"]
@@ -97,6 +99,10 @@ def in_short(lines: list[dict], log: list[dict]) -> list[str]:
     by = {line["event"]: line for line in lines}
     if [line["event"] for line in lines].count("arrived") > 1:
         return ["Several requests came with this ID, so their lines are mixed. Our own pages never do that."]
+    if "taken" in by:
+        return [f"The job failed: {by['failed']['error']}. It is tried again later, see python jobs.py." if "failed" in by else
+                "The job is done." if "saved" in by else
+                "It has no end here. The worker stopped, is still busy, or found that another one has the job."]
     end, wrote = by.get("answered"), by.get("saved", {}).get("rows", 0)
     said = []
     if failed := by.get("failed"):

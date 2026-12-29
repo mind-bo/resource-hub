@@ -19,6 +19,7 @@ from helpers import FRIDAY_10AM, open_database, urls_of
 from log import Log
 from main import DEMO_PASSWORD, build, demo_codes
 
+APPS = {}                           # address -> the app that runs there, in this process
 REDIS = "redis://127.0.0.1:1"        # nobody there, until conftest.py has started one
 MANY = 1_000_000                    # the tests ask more than a person does. test_limit.py is about the limit
 HERE = Path(__file__).parent.parent
@@ -34,9 +35,10 @@ def running(app):
     thread.start()
     while not server.started:
         time.sleep(0.01)
-    port = server.servers[0].sockets[0].getsockname()[1]
+    address = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    APPS[address] = app
     try:
-        yield f"http://127.0.0.1:{port}"
+        yield address
     finally:
         server.should_exit = True
         thread.join(timeout=10)
@@ -81,6 +83,7 @@ class Person:
     """One browser without the pictures: a cookie jar and a new key for every change."""
 
     def __init__(self, address, email=None, password=DEMO_PASSWORD):
+        self.address = address
         self.web = httpx.Client(base_url=address, trust_env=False, timeout=60,      # the server closes a line after 5 idle seconds, so end it before
                                 limits=httpx.Limits(max_connections=200, keepalive_expiry=4))
         if email:
@@ -100,7 +103,10 @@ class Person:
         return self.get(f"/api/items/{code}").json()
 
     def wait(self, minutes):
+        """Time passes, and everything due is done, as the workers would do a moment later. See test_jobs.py for real workers."""
         assert self.post("/api/demo/wait", {"minutes": minutes}).status_code == 200
+        if app := APPS.get(self.address):
+            app.state.catalog.apply_deadlines()
 
 
 def every_page(person, path, **query) -> list:

@@ -78,6 +78,25 @@ def change_all(shards, *statements) -> None:
                 db.execute(statement)
 
 
+def worker_of(catalog, mail="127.0.0.1:1", **options):
+    """A worker at this copy's databases. With the usual address, nobody takes its letters."""
+    from members import Members
+    from worker import Worker
+    return Worker(catalog, Members(catalog.shards.people, catalog.clock), mail, **options)
+
+
+def work_off(worker) -> int:
+    """Until nothing is due now. What failed waits for its next try, so this ends."""
+    rounds = 0
+    while worker.work():
+        rounds += 1
+    return rounds
+
+
+def in_queue(catalog) -> list[dict]:
+    return sorted(in_shards(catalog, "SELECT * FROM jobs"), key=lambda job: (job["item_id"], job["kind"], job["number"]))
+
+
 def move_or_finish(shards, bucket: int, to: int) -> dict:
     """On a slow computer a move can break off, and then its items may be in neither shard. As the tool tells whoever moves: run it again."""
     import move_items

@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from datetime import timedelta
@@ -13,9 +14,11 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 import explain
-from helpers import open_database, urls_of
+from helpers import open_database, urls_of, work_off, worker_of
 from lists import Lists
 from main import DEMO_PASSWORD
+from postbox import postbox
+from test_api import book
 from test_replica import replicas_of
 from twice import prepare, promised_twice
 from web import SLOT, WINDOW, Person, demo_app, programs, running
@@ -118,7 +121,7 @@ def choose(page, day, start, end):
     form.locator("[name=end]").fill(end)
 
 
-def test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers(open_browser, record_property):
+def test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers(open_browser, app, record_property):
     ana = open_browser("ana", viewport=DESKTOP)
     ben = open_browser("ben", viewport=PHONE, timezone_id="Asia/Tokyo")     # a browser far from the item
 
@@ -144,6 +147,7 @@ def test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers(open_browser, r
     for _ in range(28):                                         # to 2 PM on Saturday
         ana.request.post("/api/demo/wait", data={"minutes": 60})
     ana.request.post("/api/demo/wait", data={"minutes": 10})
+    work_off(worker_of(app.state.catalog))                      # nobody opened the drill in all that time
 
     visit(ben, "Notifications")
     expect(ben.get_by_text("Reminder: pickup is near")).to_be_visible()
@@ -1821,7 +1825,6 @@ def test_one_notice_is_read_and_the_page_stays(open_browser, people, record_prop
     record_property("sent after one press", f"{one['item']} {one['id']}")
     record_property("unread at the server then", at_server())
     assert at_server() == 24 and sum(n["read"] for n in ana.get("/api/notifications").json()["lines"]) == 1
-    shot(page, "one-notice-read-phone", full_page=False)
 
     page.get_by_role("button", name="Show more").click()
     expect(rows).to_have_count(25)
@@ -2481,6 +2484,49 @@ def test_an_open_list_says_that_more_has_arrived(open_browser, people):
     with page.expect_response("**/api/notifications"):
         page.clock.run_for(10_000)
     expect(offer).to_have_count(0)
+    assert page.problems == []
+
+
+def test_a_reminder_arrives_while_the_list_is_open(open_browser, app, people, record_property):
+    """The button only moves the clock. Here the worker finds the reminder after the page was drawn, and the page offers it by itself."""
+    ana, ben, cal = people
+    book(ana, ben)
+    ana.wait(26 * 60)                                           # Saturday, noon. Ben collects the drill at 2 PM
+    page, stopped = open_browser("ben", viewport=PHONE), threading.Event()
+    show(page, "notifications")
+    rows, offer = page.locator(ROWS), page.get_by_role("button", name="Show them")
+    expect(rows).to_have_count(1)
+    sentence = page.locator(".head p").inner_text()
+    record_property("Ben reads", sentence)
+    assert sentence == "Times are on the clock of each item. Reminders and important updates also go to ben@example.com."
+    with postbox() as box:
+        working = threading.Thread(target=worker_of(app.state.catalog, box.address).run, args=[stopped])
+        pressed = time.monotonic()
+        press(page, "+1 hour")
+        expect(page.locator("#demo")).to_contain_text("1:00 PM")        # drawn, without the reminder
+        expect(rows).to_have_count(1)
+        working.start()                                         # it asks once a second, so it can be this late
+        try:
+            expect(offer).to_be_visible(timeout=5000)
+            record_property("seconds until the page said so", f"{time.monotonic() - pressed:.1f}")
+            expect(rows).to_have_count(1)                       # nothing moves under the reader
+            expect(page.locator("#menu")).to_have_text("Menu 2 unread")
+            shot(page, "more-has-arrived-phone")
+            offer.click()
+            expect(rows).to_have_count(2)
+            expect(offer).to_have_count(0)
+            while len(letters := [one for one in box.letters if one["To"] == "ben@example.com"]) < 2:
+                time.sleep(0.05)
+                assert time.monotonic() < pressed + 30
+        finally:
+            stopped.set()
+            working.join()
+    [letter] = [one for one in letters if one["Subject"].startswith("Reminder")]
+    lines = rows.first.locator("h2, p").all_inner_texts()
+    record_property("then Ben reads", " / ".join(lines))
+    assert lines == ["Reminder: pickup is near", "Ben collects Cordless power drill (EQ-1001), Sat, Jan 9, 2027, 2:00 PM to 5:00 PM.", "Sat, Jan 9, 2027, 1:00 PM"]
+    assert letter["Subject"] == f"{lines[0]} (EQ-1001)"
+    assert letter.get_content().replace("\r", "").startswith(f"{lines[1]}\n\nWritten {lines[2]}. ")        # the same words, and the same time
     assert page.problems == []
 
 

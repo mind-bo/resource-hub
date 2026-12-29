@@ -228,7 +228,7 @@ class Lists:
                            " (SELECT * FROM reservations WHERE item_id = items.id AND state = 'Pending')", who)
 
     def disputes(self) -> list:
-        """Also returns that nobody answered: their 48 hours may have passed since the last sweep."""
+        """Also returns that nobody answered: their 48 hours may have passed and no worker has been there yet."""
         return self._items("id IN (SELECT item_id FROM loans WHERE closed_at IS NULL"
                            " AND state IN ('Disputed', 'Return claimed'))")
 

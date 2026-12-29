@@ -317,7 +317,7 @@ def test_every_cached_answer_was_true_less_than_4_seconds_ago(programs, seed, re
             catalog.clock.advance(rng.choice([SECOND, 2 * SECOND, 3 * SECOND, 4 * SECOND, timedelta(minutes=20),
                                               timedelta(hours=1), timedelta(hours=5)]))
             if rng.random() < 0.3:
-                catalog.apply_deadlines()                   # the sweep
+                catalog.apply_deadlines()                   # the workers
         else:
             try:
                 with catalog.desk(rng.choice(CODES)) as desk:
@@ -438,7 +438,7 @@ def test_changes_show_at_once(app, people, record_property):
     versions = lambda: {key: redis.get(key) for key in redis.keys("version:*")}
     before = versions()
     app.state.catalog.apply_deadlines()
-    assert before and versions() == before                          # a sweep that changes nothing forgets nothing
+    assert before and versions() == before                          # where nothing changed, nothing is forgotten
 
 
 def old_answers(new_url, record_property, kind=Recent):
@@ -573,7 +573,7 @@ def test_random_bookings_from_out_of_date_results_never_overlap(programs, eager,
 # --- the clock alone -----------------------------------------------------------------------------------------
 
 def test_a_deadline_that_passes_is_seen_after_4_seconds_and_at_once_by_those_it_concerns(programs, record_property):
-    """Ben's pickup window closes at 2:30 PM. Nothing is saved, no sweep runs, and the slot is free again."""
+    """Ben's pickup window closes at 2:30 PM. Nothing is saved, no worker runs, and the slot is free again."""
     cached, _ = programs()
     catalog, ask = cached.state.catalog, browser(cached)
     with catalog.desk("EQ-1001") as desk:

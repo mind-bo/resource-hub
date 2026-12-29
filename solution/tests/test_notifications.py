@@ -1,16 +1,14 @@
 """FR-25: who is told what, once, and the reminders."""
 import random
 import re
-import time
 
 import pytest
 
 from clock import TestClock
-from helpers import ALL_COMMANDS, BORROWER, FRIDAY_10AM, OTHER, OWNER, at, in_shards, new_desk
+from helpers import ALL_COMMANDS, BORROWER, FRIDAY_10AM, OTHER, OWNER, at, in_shards, new_desk, work_off, worker_of
 from members import Members
 from models import Refused
 from notifier import NOTICES, Notifier
-from sweep import start_sweep
 from test_api import LADDER, RESERVE, book, lend
 from web import SLOT, WINDOW
 
@@ -170,10 +168,9 @@ def test_reminders_come_without_a_visitor(app, people, record_property):
     """The gap of Challenge 4: time passes, nobody opens the item, and Ben is reminded all the same."""
     ana, ben, cal = people
     book(ana, ben)
-    stop = start_sweep(app.state.catalog, every=0.02)
     app.state.catalog.clock.advance(at(9, 13) - at(8, 10))
-    time.sleep(0.5)
-    stop.set()
+    assert reminders(ben) == []
+    work_off(worker_of(app.state.catalog))
     record_property("reminders", f"Ana: {', '.join(reminders(ana))}; Ben: {', '.join(reminders(ben))}")
     assert reminders(ben) == reminders(ana) == ["pickup is near"]
 

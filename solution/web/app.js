@@ -1004,7 +1004,7 @@ async function notifications() {
     if (more.firstChild || !answer.lines.some(fresh)) return;
     more.append(msg("info", "More notifications have arrived.", el("button", { type: "button", class: "btn sec", onclick: () => draw(true) }, "Show them")));
   };
-  return [head("Notifications", CLOCKS, these), more, list];
+  return [head("Notifications", `${CLOCKS} Reminders and important updates also go to ${me.email}.`, these), more, list];
 }
 
 // One closed loan, or one reservation that ended without a loan.

@@ -44,6 +44,16 @@ NOTICES = [
 ]
 
 
+# These also go by email: what somebody must answer or plan for, and every reminder. The rest happens while both are there, or can wait.
+BY_EMAIL = {"Reservation requested", "Reservation confirmed", "Reservation declined", "Reservation cancelled", "Reservation expired",
+            "Return claimed", "Return disputed", "Issue reported", "Loan lost",
+            "Pickup address changed"}
+
+
+def by_email(notice: Notification) -> bool:
+    return notice.type in BY_EMAIL or notice.type.startswith("Reminder")
+
+
 class Notifier:
     def __init__(self, members: Members):
         self.members = members

@@ -78,6 +78,23 @@ services:
     <<: *copy
     command: ["--demo", "--name", "c"]
 
+  worker1:                                      # does the jobs that wait in the shards
+    <<: *copy
+    entrypoint: ["python", "/app/worker.py"]
+    command: ["--demo", "--name", "worker1", "--mail", "mail:1025"]
+    healthcheck: { disable: true }              # it has no address to ask
+
+  worker2:                                      # a second one, so that one may die
+    <<: *copy
+    entrypoint: ["python", "/app/worker.py"]
+    command: ["--demo", "--name", "worker2", "--mail", "mail:1025"]
+    healthcheck: { disable: true }
+
+  mail:                                         # stands for the email service. It keeps every letter and sends none on
+    image: axllent/mailpit:v1.35.1
+    environment: { MP_MAX_MESSAGES: 5000 }
+    ports: ["127.0.0.1:8025:8025"]              # read the letters here
+
   door:
     image: nginx:1.29-alpine
     ports: ["127.0.0.1:8000:8000"]              # the one address for people

@@ -16,7 +16,7 @@ from shards import ALONE, BUCKETS, OURS, Shards
 
 MOVING = 12                 # the number of the lock for moving
 # A row comes after the rows that it refers to.
-TABLES = ["items", "availability", "reservations", "loans", "checks", "issues", "activity", "first_results", "reminders_sent", "notifications"]
+TABLES = ["items", "availability", "reservations", "loans", "checks", "issues", "activity", "first_results", "reminders_sent", "notifications", "jobs"]
 
 
 def part_of(table: str) -> str:

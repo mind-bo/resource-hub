@@ -56,7 +56,7 @@ class Log:
 
 @dataclass(frozen=True)
 class Trace:
-    """One request, or one round of the sweep: everything written while it runs carries its ID."""
+    """One request, or one job of a worker: everything written while it runs carries its ID."""
     id: str
     start: float
     log: Log | None
@@ -90,7 +90,7 @@ def mark(who: str, key: str) -> str:
 
 def note_failure(error: BaseException) -> None:
     """An unexpected error: its kind and the way to it. Not its message, which may hold what somebody wrote."""
-    way, step = [], error.__traceback__.tb_next     # the first step is always Tracing or the sweep
+    way, step = [], error.__traceback__.tb_next     # the first step is always Tracing or the worker
     while step:
         code = step.tb_frame.f_code
         if code.co_filename.startswith(HERE):

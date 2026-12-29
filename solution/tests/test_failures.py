@@ -12,10 +12,9 @@ import httpx
 import pytest
 
 from database import Unreachable
-from helpers import DRILL, FRIDAY_10AM, OWNER, catalog_on, in_shards, open_database, shard_url, urls_of
+from helpers import DRILL, FRIDAY_10AM, OWNER, catalog_on, in_shards, open_database, shard_url, urls_of, work_off, worker_of
 from log import Log
 from storage import next_number
-from sweep import start_sweep
 from test_restart import catalog_later
 from twice import BORROW_NOW, DRILL as LISTING, Person, prepare, saved
 from web import demo_app, programs, running
@@ -213,8 +212,8 @@ def test_a_full_pool_says_so_and_recovers(new_url):
     assert database.ask("SELECT 1 AS one") == [{"one": 1}]
 
 
-def test_the_sweeps_of_three_copies_send_each_reminder_once(new_url, record_property):
-    """There is no leader. Whoever opens an item first does the work, and the others find it done."""
+def test_three_workers_at_once_give_each_reminder_once(new_url, record_property):
+    """There is no leader. Whoever takes a job first does the work, and the others find it done. Members who look do it too."""
     url = new_url()
     apps = [demo_app(url) for _ in range(3)]
     with running(apps[0]) as address:
@@ -231,6 +230,7 @@ def test_the_sweeps_of_three_copies_send_each_reminder_once(new_url, record_prop
         def sweep(app):
             for _ in range(20):
                 gate.wait()
+                work_off(worker_of(app.state.catalog))
                 app.state.catalog.apply_deadlines()
         with ThreadPoolExecutor(3) as threads:
             list(threads.map(sweep, apps))
@@ -330,10 +330,12 @@ def test_another_copy_shows_a_change_at_once(new_url, record_property):
         assert old == 0
 
 
-def test_the_sweep_survives_a_database_that_is_away(new_url, tmp_path):
-    app = demo_app(new_url())
-    app.state.catalog.shards.people.pool.close()
-    stopped = start_sweep(app.state.catalog, every=0.05, log=Log(file := tmp_path / "sweep.log"))
-    time.sleep(0.5)
-    stopped.set()
-    assert file.read_text().count("failed") > 2
+def test_a_worker_survives_a_database_that_is_away(new_url):
+    """First people is away, which has the time of the demo, and then a shard."""
+    catalog = demo_app(new_url()).state.catalog
+    worker, shard = worker_of(catalog), catalog.shards.shards[0]
+    for database in (catalog.shards.people, shard):
+        way, database.connection = database.connection, lambda name=database.name: (_ for _ in ()).throw(Unreachable(name))
+        assert worker.work() is False
+        database.connection = way
+    assert worker.work() is False

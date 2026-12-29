@@ -490,7 +490,6 @@ def test_a_replica_that_freezes_during_a_question(two, replica, follower):
     began = time.monotonic()
     assert drills(app).read(OTHER, slow) == ([{"n": 7}], True)
     assert 1.9 < time.monotonic() - began < 2.4 and not drills(app).away     # only slow, for all we know
-    replica.catch_up()
     assert drills(app).read(OTHER, lambda lists: lists.database.ask("SELECT pg_is_in_recovery() AS r")) == ([{"r": True}], True)
 
 

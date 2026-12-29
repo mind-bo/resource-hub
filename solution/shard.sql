@@ -32,13 +32,11 @@ CREATE TABLE items (
     blocks_added     INTEGER NOT NULL,
     told             INTEGER NOT NULL,          -- how many activity entries people were told about
     name_folded      TEXT NOT NULL,             -- without capitals, for searching
-    area_folded      TEXT NOT NULL,
-    wake_at          TIMESTAMPTZ                -- the next moment at which time alone changes something, or NULL
+    area_folded      TEXT NOT NULL
 );
 CREATE INDEX items_by_area  ON items (area_folded, id);                                 -- nearby first
 CREATE INDEX items_by_owner ON items (owner_id, id);                                    -- My equipment, Activity
 CREATE INDEX items_by_zone  ON items (time_zone);                                       -- which zones are there?
-CREATE INDEX items_to_wake  ON items (wake_at) WHERE wake_at IS NOT NULL;               -- the sweep
 
 -- From here on, everything belongs to one item. R-1 is counted per item, so the key is both.
 
@@ -162,6 +160,18 @@ CREATE TABLE notifications (                    -- N-1 is counted per item too. 
 );
 CREATE INDEX notifications_by_member ON notifications (member_id, sent_at, item_id, id);
 
+CREATE TABLE jobs (                             -- work that may happen a little later, see jobs.py
+    item_id    INTEGER NOT NULL REFERENCES items,
+    kind       TEXT NOT NULL CHECK (kind IN ('look', 'email')),
+    number     INTEGER NOT NULL,                -- of the notice to send. 0 for a look: an item has one at most
+    due        TIMESTAMPTZ NOT NULL,            -- when it should be done, by the clock of the product
+    tries      INTEGER NOT NULL DEFAULT 0,
+    try_after  TIMESTAMPTZ NOT NULL DEFAULT now(),      -- no worker takes it before that, by the clock of this database
+    error      TEXT,                            -- why the last try failed
+    PRIMARY KEY (item_id, kind, number)
+);
+CREATE INDEX jobs_by_time ON jobs (kind, due);
+
 -- Rows that come from another shard wait here, where no question looks, until their bucket is ours. See move_items.py.
 CREATE SCHEMA arriving;
 CREATE TABLE arriving.items (LIKE items);
@@ -174,3 +184,4 @@ CREATE TABLE arriving.activity (LIKE activity);
 CREATE TABLE arriving.first_results (LIKE first_results);
 CREATE TABLE arriving.reminders_sent (LIKE reminders_sent);
 CREATE TABLE arriving.notifications (LIKE notifications);
+CREATE TABLE arriving.jobs (LIKE jobs);

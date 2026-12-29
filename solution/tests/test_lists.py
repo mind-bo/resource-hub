@@ -101,9 +101,9 @@ def something_happens(catalog, dice) -> None:
 
 
 def time_passes(catalog, dice) -> None:
-    """Often to the very moment of a deadline, or to just before it. Nobody sweeps."""
+    """Often to the very moment of a deadline, or to just before it. No worker is there."""
     now = catalog.clock.now()
-    deadlines = [row["wake_at"] for row in in_shards(catalog, "SELECT id, wake_at FROM items WHERE wake_at > %s ORDER BY wake_at, id", [now])]
+    deadlines = [row["due"] for row in in_shards(catalog, "SELECT due FROM jobs WHERE kind = 'look' AND due > %s ORDER BY due, item_id", [now])]
     if deadlines and dice.random() < 0.5:
         catalog.clock.advance(dice.choice(deadlines) - now - dice.choice([TICK, 0 * TICK]))
     else:
@@ -363,13 +363,13 @@ def test_a_place_opens_nothing_to_anybody(world, record_property):
 
 @pytest.mark.parametrize("seed", range(6))
 def test_an_item_that_is_not_due_has_nothing_to_save(world, seed, record_property):
-    """The sweep may skip it: opening it would change no row and send no reminder. And after a sweep none is due."""
+    """It has no job, or a later one: opening it would change no row and give no reminder. And after the work none is due."""
     app, catalog, _ = world(4)
     dice, skipped, to_save, swept = random.Random(seed), 0, 0, 0
     for _ in range(300):
         (time_passes if dice.random() < 0.4 else something_happens)(catalog, dice)
         now = catalog.clock.now()
-        rows = in_shards(catalog, "SELECT display_code, coalesce(wake_at > %s, TRUE) FROM items", [now])
+        rows = in_shards(catalog, "SELECT display_code, coalesce(due > %s, TRUE) FROM items LEFT JOIN jobs ON item_id = items.id AND kind = 'look'", [now])
         for code, later in [row.values() for row in rows]:
             if later:
                 with catalog.look(code) as desk:
@@ -383,7 +383,7 @@ def test_an_item_that_is_not_due_has_nothing_to_save(world, seed, record_propert
         if dice.random() < 0.2:
             catalog.apply_deadlines()
             swept += 1
-            assert in_shards(catalog, "SELECT * FROM items WHERE wake_at <= %s", [now]) == []
+            assert in_shards(catalog, "SELECT * FROM jobs WHERE kind = 'look' AND due <= %s", [now]) == []
     record_property("opened", skipped)
     record_property("with something to save", to_save)
     assert skipped > 300 and swept > 20
@@ -394,7 +394,7 @@ def lists_load(db, catalog, code):
     return load(db, code, catalog.clock, catalog.new_code, catalog.rules)
 
 
-def test_the_sweep_opens_only_what_is_due(world):
+def test_only_what_is_due_is_opened(world):
     app, catalog, _ = world(5)
     with catalog.desk("EQ-1003") as desk:
         desk.request_later(BORROWER, at(9, 14), at(9, 17))

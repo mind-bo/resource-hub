@@ -1,7 +1,7 @@
 """Turns the desk of one item into rows, and rows into a desk. Decides nothing."""
 import re
 from collections.abc import Callable
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime
 from functools import cache
 from types import NoneType
@@ -53,8 +53,7 @@ def from_row(kind: type, row: Row) -> Any:
 def rows_of(desk: LendingDesk) -> Rows:
     """Every row this desk should have."""
     rows = {("items",): to_row(desk.item) | {name: getattr(desk, name) for name in COUNTS} | {
-        "name_folded": desk.item.name.casefold(), "area_folded": desk.item.general_area.casefold(),
-        "wake_at": desk.wake_at}}
+        "name_folded": desk.item.name.casefold(), "area_folded": desk.item.general_area.casefold()}}
     for table in RECORDS:
         for number, record in enumerate(getattr(desk, table), start=1):
             row = to_row(record)
@@ -88,11 +87,12 @@ def load(db: Connection, code: str, clock: Clock, new_code: Callable[[], str], r
     desk = LendingDesk(from_row(Item, item), clock, new_code, rules)
     for name in COUNTS:
         setattr(desk, name, item[name])
-    desk.wake_at = item["wake_at"]
     with db.pipeline():                     # send every question at once, and then read the answers
         found = {table: db.execute(f"SELECT * FROM {table} WHERE item_id = %s", (item["id"],))
                  for table in (*RECORDS, "first_results", "reminders_sent")}
+        look = db.execute("SELECT due FROM jobs WHERE item_id = %s AND kind = 'look'", (item["id"],))
         found = {table: answer.fetchall() for table, answer in found.items()}
+    desk.wake_at = next((job["due"] for job in look), None)
     for table, kind in RECORDS.items():
         rows = sorted(found[table], key=lambda row: number_of(row["id"]))
         setattr(desk, table, [from_row(kind, row) for row in rows])
@@ -135,9 +135,12 @@ def count_change(db: Connection, who: str) -> None:
     next_number(db, f"changes of {who}")
 
 
-def add_notifications(db: Connection, item_id: int, notices: list[Notification]) -> None:
-    """Counted for each item, which we have to ourselves. They live with the item, also when it moves to another shard."""
+def add_notifications(db: Connection, item_id: int, notices: list[Notification]) -> list[Notification]:
+    """Returns them with their numbers, counted for each item, which we have to ourselves. They live with the item, also when it moves."""
+    numbered = []
     if notices:
         [last] = db.execute("SELECT coalesce(max(id), 0) AS last FROM notifications WHERE item_id = %s", (item_id,)).fetchone().values()
         for number, notice in enumerate(notices, start=last + 1):
             insert(db, "notifications", to_row(notice) | {"item_id": item_id, "id": number})
+            numbered.append(replace(notice, id=number))
+    return numbered

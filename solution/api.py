@@ -538,8 +538,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
         @app.post("/api/demo/wait")
         def wait(body: Wait) -> dict:
-            catalog.clock.advance(timedelta(minutes=body.minutes))
-            catalog.apply_deadlines()
+            catalog.clock.advance(timedelta(minutes=body.minutes))          # and the workers find what is due now
             return demo()
 
     app.mount("/", Pages(directory=WEB, html=True))       # last, because it takes every other path

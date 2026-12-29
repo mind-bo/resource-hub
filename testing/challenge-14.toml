@@ -1,4 +1,4 @@
-title = "Challenge 13, sharding"
+title = "Challenge 14, task queues"
 
 [groups.lists]
 files = ["test_lists.py"]
@@ -23,6 +23,103 @@ needs = ["docker"]
 files = ["test_container.py"]
 needs = ["docker", "chrome"]
 alone = true
+
+[[checks]]
+name = "A job stopped halfway"
+test = "test_jobs.py::test_a_worker_killed_at_every_point"
+done = "A worker had to end a request, remind two people and send three letters. It was killed before every statement, around every commit, and before and after sending. Each time another worker finished, and the data was compared with a run that nobody disturbed."
+expected = "The data is always the same. No letter is lost, and a few come twice: a worker that dies between sending a letter and noting it leaves a job that looks undone."
+
+[[checks]]
+name = "Everything at once"
+test = "test_jobs.py::test_everybody_at_once_and_workers_die_all_the_time"
+done = "Two real workers were killed at random and started again, while three people booked, the clock went on and buckets moved."
+expected = "Each expiry is written once, and each notice is given once. No letter is lost, and few come twice."
+
+[[checks]]
+name = "Workers killed in containers"
+test = "test_container.py::test_workers_are_killed_again_and_again_and_no_job_is_lost"
+done = "Ben borrowed 60 drills through the door. Meanwhile both worker containers were killed again and again, and nobody collected anything."
+expected = "No job is left, and every notice has its letter."
+
+[[checks]]
+name = "An email outage"
+test = "test_container.py::test_an_email_outage_does_not_stop_borrowing"
+done = "The container of the mail server was stopped, or frozen, for 20 seconds. Ben borrowed 50 drills in that time. Then it was back, and the jobs were tried again."
+expected = "All 50 are confirmed, 95% of them in less than 500 ms. Every letter comes later."
+
+[[checks]]
+name = "An email outage in one process"
+test = "test_jobs.py::test_an_email_outage_does_not_stop_borrowing"
+done = "The mail server was stopped, refused everything, or took the call and said nothing. Ben collected the drill in that time, and time passed."
+expected = "Reminders come to the app, the request that nobody answered expires, and the loan begins. Later every letter arrives, once."
+
+[[checks]]
+name = "A letter, word for word"
+test = "test_jobs.py::test_a_notice_and_its_letter_say_the_same"
+done = "A drill in Detroit and a saw in Chicago each went through one loan that was late and never came back, with all five reminders. Each letter was compared with the notice that its reader gets from the app."
+expected = "The letter has the type, the words and the time of the notice, on the clock of the item, and nothing that the notice does not say."
+
+[[checks]]
+name = "Both ways, and nobody looked"
+test = "test_container.py::test_a_reminder_comes_to_the_app_and_by_email_and_nobody_had_to_look"
+done = "Ben had booked the drill for Saturday, 2 PM. The clock went to Saturday, 1 PM, and nobody opened anything."
+expected = "Four letters, and the reminder is in the app."
+
+[[checks]]
+name = "The open page"
+test = "test_browser.py::test_a_reminder_arrives_while_the_list_is_open"
+done = "In Chrome at 390 px. On Saturday at noon Ben stood on Notifications and pressed +1 hour. The worker began when the page had been drawn. Then he pressed Show them, and his letter was compared with the row."
+expected = "The page says to which address letters go. Within 5 seconds it offers the reminder, and nothing moves before he presses. The letter has the words and the time of the row."
+pictures = ["more-has-arrived-phone"]
+
+[[checks]]
+name = "What goes by email"
+test = "test_jobs.py::test_what_goes_by_email_and_what_a_letter_says"
+done = "Ben borrowed the drill at once, collected it and brought it back. He had a new address by the time the letters were sent."
+expected = "Loan started and Loan returned are only in the app. The letters go to the new address, without pickup code and without the address of the pickup."
+
+[[checks]]
+name = "A frozen worker"
+test = "test_jobs.py::test_a_frozen_worker_wakes_up_and_does_no_harm"
+done = "A worker took a look and a letter, and slept until others had done both. Then it went on."
+expected = "It changes nothing and sends nothing."
+
+[[checks]]
+name = "Eight workers"
+test = "test_jobs.py::test_many_workers_share_the_work_and_no_job_is_done_twice"
+done = "Eight workers at once did the jobs of six items: 36 letters, and what was due."
+expected = "Every letter once."
+
+[[checks]]
+name = "No workers"
+test = "test_jobs.py::test_a_deadline_counts_though_no_worker_is_there"
+done = "No worker ran, and the time to collect the drill passed. Ana tried to hand it over. Then a worker came."
+expected = "She is refused, and the slot is free again. The worker finds it done and tells nobody twice."
+
+[[checks]]
+name = "A job that always fails"
+test = "test_jobs.py::test_one_bad_job_does_not_block_the_others_and_is_given_up_in_the_end"
+done = "The mail server took no letter for Ben. After 40 tries, python jobs.py was asked. Then he could be reached again, and the job was tried with --again."
+expected = "The letters of the others go out at once. His job is given up and shown without his address, and in the end it is sent."
+
+[[checks]]
+name = "Jobs of a bucket that moves"
+test = "test_jobs.py::test_jobs_move_with_their_bucket"
+done = "Two drills with jobs moved to shard 1. One of the jobs was in the hands of a worker."
+expected = "The jobs go with their items, and each is done once."
+
+[[checks]]
+name = "A letter on its way while its bucket moves"
+test = "test_jobs.py::test_a_bucket_moves_while_the_letter_is_on_its_way"
+done = "After each of three letters was sent, and before that was noted, the bucket went to the other shard."
+expected = "The note reaches the job in its new shard. No letter comes twice."
+
+[[checks]]
+name = "The wrong clock"
+test = "test_jobs.py::test_a_program_with_the_wrong_clock_does_not_start"
+done = "A worker and a copy were started without --demo at the databases of a demo, and with --demo at real data."
+expected = "They do not start, and the real data stays real."
 
 [[checks]]
 name = "One part only"
@@ -108,25 +205,12 @@ name = "One notification"
 test = "test_browser.py::test_one_notice_is_read_and_the_page_stays"
 done = "In Chrome, with 25 unread notifications of three items, each with an N-1 of its own. Ana marked the fifth as read. Then she loaded the second page, a new one arrived, and she pressed Mark these as read."
 expected = "One press marks exactly one, and nothing moves. The second press marks exactly those on the page. The new one stays unread."
-pictures = ["one-notice-read-phone"]
 
 [[checks]]
 name = "A listing killed in the middle"
 test = "test_shards.py::test_a_listing_that_died_between_the_databases_is_finished_by_its_key"
 done = "A listing got its number from people and died before or after the shard had saved it. The same key was sent three times, once with other listings in between."
 expected = "One item. If it was not saved and others have been listed since, it gets a new number."
-
-[[checks]]
-name = "From the database of Challenge 12"
-test = "test_split.py::test_every_row_arrives_in_its_place"
-done = "A database that Challenge 12 left was brought into people and two shards, and every row was compared."
-expected = "Every row arrives, in the shard of its item."
-
-[[checks]]
-name = "The wrong clock"
-test = "test_split.py::test_a_copy_with_the_wrong_clock_does_not_start"
-done = "A copy was started without --demo at the database of a demo, and with --demo at real data."
-expected = "It says why, does not start, and has ended within 10 seconds. The real data stays real."
 
 [[checks]]
 name = "A question right after a kill"
@@ -137,7 +221,7 @@ expected = "All are answered. Whoever comes to the dead copy first waits 0.3 sec
 [[checks]]
 name = "5 seconds behind, and the new booking is there"
 test = "test_container.py::test_with_the_replica_5_seconds_behind_a_new_booking_shows_at_once"
-done = "Ten containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
+done = "Thirteen containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
 expected = "All six answers have the booking. The replica gets it about 5 seconds later."
 
 [[checks]]
@@ -450,7 +534,7 @@ pictures = ["page-failed-phone"]
 [[checks]]
 name = "A restart"
 test = "test_container.py::test_the_data_outlives_every_container_but_not_the_volume"
-done = "Ana listed an item. All ten containers were killed, removed and started again. Then everything was started again after down, and after down -v."
+done = "Ana listed an item. All thirteen containers were killed, removed and started again. Then everything was started again after down, and after down -v."
 expected = "There, there, and gone."
 
 [[checks]]
@@ -496,9 +580,9 @@ done = "12 threads at two copies listed 400 items, while a reader read the numbe
 expected = "The reader never sees a gap. With a sequence he does, which shows that the test can fail."
 
 [[checks]]
-name = "Three sweeps"
-test = "test_failures.py::test_the_sweeps_of_three_copies_send_each_reminder_once"
-done = "Ben missed a pickup. Three copies swept at the same moment, 20 times."
+name = "Three workers and three members"
+test = "test_failures.py::test_three_workers_at_once_give_each_reminder_once"
+done = "Ben missed a pickup. Three workers looked for jobs at the same moment, 20 times, and each time three copies did what was due as well."
 expected = "Each notification arrives once."
 
 [[checks]]
@@ -720,7 +804,7 @@ expected = "By number EQ-1002 comes again, and then EQ-1003 is never shown. By p
 [[checks]]
 name = "The same answers as the desks"
 test = "test_lists.py::test_every_list_says_what_the_desks_say_at_any_moment"
-done = "8 runs of 200 random steps, often to the very moment of a deadline, and nobody sweeps. After each step the lists were compared with what the desks of all items say."
+done = "8 runs of 200 random steps, often to the very moment of a deadline, and no worker was there. After each step the lists were compared with what the desks of all items say."
 expected = "No difference."
 
 [[checks]]

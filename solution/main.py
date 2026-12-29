@@ -22,7 +22,6 @@ from notifier import Notifier
 from sessions import Sessions
 from shards import Shards
 from shared import Shared
-from sweep import start_sweep
 from tracing import Tracing
 
 DETROIT = ZoneInfo("America/Detroit")
@@ -77,15 +76,23 @@ def add_demo(catalog: Catalog, members: Members) -> list[str]:
     return emails
 
 
+def clock_of(people: Database, demo: bool) -> Clock:
+    return DemoClock(people, DEMO_START) if demo else SystemClock()
+
+
+def make_catalog(shards: Shards, clock: Clock, new_code: Callable[[], str], shared: Shared) -> tuple[Catalog, Members, Recent]:
+    """What the copies and the workers have in common."""
+    members, recent = Members(shards.people, clock), Recent(shared, clock)
+    return Catalog(shards, clock, new_code, tell=Notifier(members).tell, changed=recent.item_changed), members, recent
+
+
 def build(shards: Shards, clock: Clock, new_code: Callable[[], str], operator_key: str,
           log: Log | None = None, cache_url: str = CACHE_URL, most_requests: int = 100,
           replica_urls: list[str] = [], may_lag: float = 4) -> Tracing:
     """Wire everything together. Everything worth keeping is in the databases, and the cache may be lost."""
     people = shards.people
-    members = Members(people, clock)
     shared = Shared(cache_url)
-    recent = Recent(shared, clock)
-    catalog = Catalog(shards, clock, new_code, tell=Notifier(members).tell, changed=recent.item_changed)
+    catalog, members, recent = make_catalog(shards, clock, new_code, shared)
     accounts = []
     if isinstance(clock, DemoClock):
         with people.alone():                    # three copies start together, and one of them adds the people
@@ -129,15 +136,14 @@ def main() -> None:
               "replica_urls": os.environ.get("REPLICA_URLS", "").split(),      # one for each shard, or none at all
               "may_lag": float(os.environ.get("REPLICA_MAY_LAG", 4))}          # seconds
     if given.demo:
-        app = build(shards, DemoClock(people, DEMO_START), demo_codes(people), "demo-operator", log, **limits)
+        app = build(shards, clock_of(people, given.demo), demo_codes(people), "demo-operator", log, **limits)
         print(f"Demo. Sign in as ana@example.com, ben@example.com or cal@example.com with {DEMO_PASSWORD}")
     else:
         operator_key = os.environ.get("OPERATOR_KEY")
         if not operator_key:                    # one that you chose is never printed: Docker keeps what we print
             operator_key = secrets.token_urlsafe(16)
             print(f"The operator's key for settle.py is {operator_key}")
-        app = build(shards, SystemClock(), random_code, operator_key, log, **limits)
-    start_sweep(app.state.catalog, log=log)
+        app = build(shards, clock_of(people, given.demo), random_code, operator_key, log, **limits)
     print(f"ResourceHub, copy {given.name}, is open on http://{given.host}:{given.port}. Ctrl+C closes it.", flush=True)
     uvicorn.run(app, host=given.host, port=given.port, log_level="warning", proxy_headers=False)   # a visitor cannot say where they come from
     shards.close()

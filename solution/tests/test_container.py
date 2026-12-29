@@ -1,4 +1,4 @@
-"""The whole product in ten containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000 and 5432 to 5434 free."""
+"""The whole product in thirteen containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000, 8025 and 5432 to 5434 free."""
 import hashlib
 import json
 import random
@@ -90,7 +90,7 @@ def test_one_command_starts_everything_on_a_new_machine(product, record_property
     assert saved([PEOPLE], "SELECT name FROM members WHERE name IN ('Ana', 'Ben', 'Cal') ORDER BY id") == [("Ana",), ("Ben",), ("Cal",)]
     published = [one for one in product.compose("ps", "--format", "{{.Ports}}").replace(",", " ").split() if ":" in one]
     record_property("open ports", ", ".join(sorted(published)))
-    assert sorted(published) == [f"127.0.0.1:{port}->5432/tcp" for port in (5432, 5433, 5434)] + ["127.0.0.1:8000->8000/tcp"]        # this machine only
+    assert sorted(published) == [f"127.0.0.1:{port}->5432/tcp" for port in (5432, 5433, 5434)] + ["127.0.0.1:8000->8000/tcp", "127.0.0.1:8025->8025/tcp"]        # this machine only
 
 
 INSIDE = """import hashlib, sys, urllib.error, urllib.request
@@ -142,6 +142,8 @@ FAULTS = {
     "a copy hangs": [("pause", "b"), 4, ("unpause", "b")],
     "people starts again": [("restart", "people")],
     "a shard starts again": [("restart", "shard2")],
+    "the workers are killed": [("kill", "worker1"), ("start", "worker1"), ("kill", "worker2", "worker1")],
+    "the mail server hangs": [("pause", "mail"), 4, ("unpause", "mail")],
     "a bucket moves": [("exec", "-T", "a", "python", "/app/move_items.py", "{bucket}", "{other}")] * 3,
     "the cache is stopped": [("stop", "cache")],
     "the cache hangs": [("pause", "cache"), 4, ("unpause", "cache")],
@@ -455,8 +457,9 @@ def transactions() -> list[int]:
 
 
 def test_a_booking_is_one_transaction_in_one_server(product, record_property):
-    """The servers count for themselves. The sweeps write nothing while nothing is due."""
+    """The servers count for themselves. The workers have transactions of their own, so they are not there."""
     drills, ben = prepare([DOOR], 10), Person("Ben", [DOOR])
+    product.compose("stop", "worker1", "worker2")
     Person("Ana", [DOOR]).ask("GET", "/api/activity"), time.sleep(1)
     # The demo's pickup codes 4821, 4822... are a sequence in people, and one in 33 of them is a transaction. Have that one now.
     with psycopg.connect(PEOPLE) as db:
@@ -557,8 +560,147 @@ def test_buckets_move_while_people_race_and_the_mover_is_killed(product, record_
     assert killed > 5
 
 
+# --- the workers ------------------------------------------------------------------------------------------
+
+WORKERS = "worker1", "worker2"
+
+
+@pytest.fixture
+def friday(product):
+    """A new product, where it is Friday, 10 AM, and Ben has booked the drill for Saturday, 2 to 5 PM. The next test gets a new one too."""
+    product.compose("down", "-v")
+    product.up()
+    ana, ben = Person("Ana", [DOOR]), Person("Ben", [DOOR])
+    ana.ask("POST", "/api/items/EQ-1001/windows", {"start": "2027-01-09T09:00", "end": "2027-01-09T18:00"})
+    ben.ask("POST", "/api/items/EQ-1001/reservations", {"kind": "Book for later", "start": "2027-01-09T14:00", "end": "2027-01-09T17:00"})
+    assert ana.ask("POST", "/api/items/EQ-1001/reservations/R-1/approve")[1]["state"] == "Confirmed"
+    yield product, ana, ben
+    product.compose("down", "-v")
+
+
+def letters() -> list[tuple]:
+    """Who got what, as the mail server has it, with the number that a letter keeps at every try."""
+    with twice.urllib.request.build_opener(twice.urllib.request.ProxyHandler({})).open("http://127.0.0.1:8025/api/v1/messages?limit=5000", timeout=10) as answer:
+        return sorted((one["To"][0]["Address"], one["Subject"], one["MessageID"]) for one in json.load(answer)["messages"])
+
+
+def wait(person, hours):
+    assert person.ask("POST", "/api/demo/wait", {"minutes": int(hours * 60)})[0] == 200
+
+
+def due_now() -> int:
+    [(now,)] = saved([PEOPLE], "SELECT now FROM demo_clock")
+    return sum(n for n, in saved(SHARDS, f"SELECT count(*) FROM jobs WHERE due <= '{now}'"))
+
+
+def until(what, seconds=60):
+    over = time.monotonic() + seconds
+    while not what():
+        assert time.monotonic() < over, "it did not happen"
+        time.sleep(0.2)
+
+
+def told(person) -> list[str]:
+    return [line["type"] for line in person.ask("GET", "/api/notifications")[1]["lines"]][::-1]
+
+
+def test_a_reminder_comes_to_the_app_and_by_email_and_nobody_had_to_look(friday, record_property):
+    product, ana, ben = friday
+    wait(ana, 27)
+    until(lambda: due_now() == 0)
+    record_property("letters", "; ".join(f"{to}: {subject}" for to, subject, _ in letters()))
+    record_property("Ben's notices", ", ".join(told(ben)))
+    assert [(to.split("@")[0], subject) for to, subject, _ in letters()] == [
+        ("ana", "Reminder: pickup is near (EQ-1001)"), ("ana", "Reservation requested (EQ-1001)"),
+        ("ben", "Reminder: pickup is near (EQ-1001)"), ("ben", "Reservation confirmed (EQ-1001)")]
+    assert told(ben) == ["Reservation confirmed", "Reminder: pickup is near"]
+
+
+def test_both_workers_stand_still_for_a_while_and_a_bucket_moves(friday):
+    """The pickup deadline counts at once. The notice and the letters come later, each once, though the jobs are in the other shard now."""
+    product, ana, ben = friday
+    until(lambda: due_now() == 0)
+    before = letters()
+    product.compose("stop", *WORKERS)
+    for worker in WORKERS:                                          # they finished what they had in hand, and went by themselves
+        assert product.docker("inspect", product.compose("ps", "-a", "-q", worker).strip(), "--format", "{{.State.ExitCode}}").strip() == "0"
+    wait(ana, 28.5)                                                 # Saturday, 2:30 PM
+    assert ben.ask("GET", "/api/items/EQ-1001")[1]["reservations"] == []        # it has expired, though nobody has written that down
+    assert due_now() == 1 and "Reservation expired" not in told(ben) and letters() == before
+    product.compose("exec", "-T", "a", "python", "/app/move_items.py", "1", "1")
+    product.up()
+    until(lambda: due_now() == 0)
+    new = [letter for letter in letters() if letter not in before]
+    assert [(to.split("@")[0], subject) for to, subject, _ in new] == [("ana", "Reservation expired (EQ-1001)"), ("ben", "Reservation expired (EQ-1001)")]
+    assert told(ben).count("Reservation expired") == 1
+    print("\n" + product.compose("exec", "-T", "a", "python", "/app/jobs.py"))
+
+
+@pytest.mark.parametrize("fault, back", [("stop", "start"), ("pause", "unpause")])
+def test_an_email_outage_does_not_stop_borrowing(friday, fault, back, record_property):
+    """The mail server is away or hangs for 20 seconds. Confirming is as quick as before, reminders come to the app, and the letters later."""
+    product, ana, ben = friday
+    drills, took, states = prepare([DOOR], 60), [], []
+    until(lambda: due_now() == 0)
+    before = {id for *_, id in letters()}                           # Mailpit forgets them when it is stopped
+    product.compose(fault, "mail")
+    began = time.monotonic()
+    for drill in drills[:50]:
+        start = time.monotonic()
+        states.append(ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[1].get("state"))
+        took.append(time.monotonic() - start)
+    record_property("confirmed", states.count("Confirmed"))
+    record_property("95% in ms", f"{sorted(took)[47] * 1000:.0f}")
+    assert states == ["Confirmed"] * 50
+    wait(ana, 0.5)                                                  # Ben did not collect the first drill
+    until(lambda: "Reservation expired" in told(ben))
+    time.sleep(max(0, 20 - (time.monotonic() - began)))
+    assert "tries, again in" in (said := product.compose("exec", "-T", "a", "python", "/app/jobs.py"))
+    product.compose(back, "mail")
+    product.compose("exec", "-T", "a", "python", "/app/jobs.py", "--again")
+    until(lambda: due_now() == 0, 120)
+    subjects = [subject.split(" (")[0] for _, subject, _ in letters()]
+    missing = {f"{item}.N-{n}@resourcehub.example" for item, n in saved(SHARDS, "SELECT item, id FROM notifications")} - before - {id for *_, id in letters()}
+    record_property("the tool said meanwhile", next(line.strip() for line in said.splitlines() if "tries, again in" in line))
+    record_property("letters missing at the end", len(missing))
+    assert missing == set()
+    assert sorted(took)[47] < 0.5                                   # QR-04
+    assert subjects.count("Reservation confirmed") >= 100 and subjects.count("Reservation expired") >= 2
+
+
+def test_workers_are_killed_again_and_again_and_no_job_is_lost(friday, record_property):
+    product, ana, ben = friday
+    drills, dice, kills = prepare([DOOR], 60), random.Random(14), 0
+    booking = threading.Thread(target=lambda: [ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW) for drill in drills])
+    booking.start()
+    while kills < 12:
+        for worker in WORKERS:
+            product.compose("kill", worker)
+            product.compose("start", worker)
+            kills += 1
+            time.sleep(dice.random())
+    booking.join()
+    wait(ana, 0.5)                                                  # nobody collects anything
+    product.compose("kill", *WORKERS)
+    product.compose("start", *WORKERS)
+    until(lambda: due_now() == 0, 150)                              # a job in hand waits for the end of its lease, one minute
+    items = {n for n, in saved(SHARDS, "SELECT item_id FROM reservations WHERE state = 'Expired'")}
+    assert {f"EQ-{n}" for n in items} >= set(drills)
+    entries = saved(SHARDS, "SELECT item_id, record, what FROM activity WHERE who = 'product'")
+    notices = saved(SHARDS, "SELECT item, record, type, member_id FROM notifications")
+    assert len(set(entries)) == len(entries) and len(set(notices)) == len(notices)
+    must = {f"{item}.N-{n}@resourcehub.example" for item, n in saved(SHARDS, "SELECT item, id FROM notifications")}
+    got = [id for *_, id in letters()]
+    record_property("kills", kills + 2)
+    record_property("jobs left", due_now())
+    record_property("letters", len(must))
+    record_property("lost", len(must - set(got)))
+    record_property("twice", len(got) - len(set(got)))
+    assert set(got) == must
+
+
 def test_the_cache_is_only_for_the_copies_and_keeps_nothing(product, record_property):
-    names(Person("Cal", [DOOR]))
+    rename(product), names(Person("Cal", [DOOR]))
     product.compose("restart", "cache")
     entries = product.compose("exec", "-T", "cache", "redis-cli", "DBSIZE").strip().removeprefix("(integer) ")
     record_property("entries after a restart", entries)
@@ -573,11 +715,6 @@ def test_too_many_requests_and_a_made_up_address_does_not_help(product, record_p
     settings.write_text(usual.replace("REQUEST_LIMIT=1000000", ""))          # so the limit is 100
     try:
         product.up()
-        with httpx.Client(trust_env=False) as web:                              # all copies are new, and the door may still ask for the old ones
-            over = time.monotonic() + 15
-            while any(web.get(f"{DOOR}/app.js").status_code != 200 for _ in range(6)):
-                assert time.monotonic() < over
-                time.sleep(0.2)
         ask = f"""import collections, urllib.request, urllib.error
 answers = collections.Counter()
 for n in range(130):

@@ -144,7 +144,7 @@ def test_nothing_is_written_without_a_request_or_without_a_log(tmp_path):
 
 
 def test_a_new_thread_knows_no_request(tmp_path):
-    """Why the sweep needs an ID of its own: only the thread pool hands the context on."""
+    """Why a new thread would need an ID of its own: only the thread pool hands the context on."""
     log = Log(tmp_path / "x.log")
     with tracing(log):
         thread = threading.Thread(target=note, args=["arrived"])
