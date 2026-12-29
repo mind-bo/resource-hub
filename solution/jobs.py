@@ -2,13 +2,13 @@
 
 python jobs.py                what is waiting, and what keeps failing?
 python jobs.py --again        try everything that failed again, now"""
-import random
 import sys
 from contextlib import closing
 from datetime import datetime
 
 from psycopg import Connection
 
+from breaker import pause
 from database import ShardDatabase, Unreachable
 from shards import BUCKETS, Shards
 
@@ -46,10 +46,10 @@ WHERE (item_id, kind, number) = (
 RETURNING item_id, kind, number, tries"""
 
 
-def take(shard: ShardDatabase, now: datetime, lease: float = LEASE) -> dict | None:
+def take(shard: ShardDatabase, now: datetime, lease: float = LEASE, kinds: tuple[str, ...] = ("look", "email")) -> dict | None:
     """One job that is due, for this worker alone until the lease ends. A look comes before every email, for it is quick."""
     with shard.writing() as db:
-        for kind in ("look", "email"):
+        for kind in kinds:
             if job := db.execute(TAKE, {"kind": kind, "now": now, "lease": lease}).fetchone():
                 return job
 
@@ -63,11 +63,11 @@ def done(shards: Shards, job: dict) -> None:
 
 
 def put_off(shards: Shards, job: dict, error: BaseException) -> None:
-    """Try again later: after 2 seconds, 4, 8 and so on, up to an hour. A little chance keeps a thousand jobs from coming back together."""
-    pause = min(2 ** job["tries"], LONGEST_PAUSE) * random.uniform(0.5, 1)
+    """Try again later: after 2 seconds, 4, 8 and so on, up to an hour."""
+    seconds = pause(job["tries"], 1, LONGEST_PAUSE)
     with shards.writing(job["item_id"]) as db:          # not if somebody else has taken it since
         db.execute(f"UPDATE jobs SET try_after = now() + make_interval(secs => %(pause)s), error = %(error)s {THIS} AND tries = %(tries)s",
-                   job | {"pause": pause, "error": type(error).__name__})      # its message may hold an address
+                   job | {"pause": seconds, "error": type(error).__name__})      # its message may hold an address
 
 
 # --- for whoever runs the product -----------------------------------------------------------------------------------------------

@@ -9,6 +9,7 @@ from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
 import jobs
+from breaker import Breaker
 from catalog import Catalog
 from database import Unreachable
 from log import Log, note, note_failure, tracing
@@ -18,7 +19,9 @@ from shared import Shared
 from text import show_time
 
 IDLE = 1                    # second to wait when nothing is due
-PATIENCE = 5                # seconds for each answer of the mail server
+PATIENCE = 5                # seconds for each answer of the mail server. A letter needs seven or eight, so it ends before the lease
+REST = 30                   # seconds without a letter, after one that the mail server did not take
+THIS_LETTER = smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError       # it answers well, and says no to this one
 SENDER = "ResourceHub <no-reply@resourcehub.example>"
 LETTER = """SELECT n.member_id, n.type, n.item, n.text, n.sent_at, i.time_zone
     FROM jobs j JOIN notifications n ON n.item_id = j.item_id AND n.id = j.number JOIN items i ON i.id = j.item_id
@@ -30,6 +33,7 @@ class Worker:
         self.catalog, self.members, self.log, self.lease = catalog, members, log, lease
         host, _, port = mail.rpartition(":")
         self.mail = host, int(port)
+        self.breaker = Breaker("mail", REST)
 
     def run(self, stopped: threading.Event) -> None:
         while not stopped.is_set():
@@ -37,11 +41,12 @@ class Worker:
                 stopped.wait(IDLE)
 
     def work(self) -> bool:
-        """At most one job from each shard. Was there any?"""
+        """At most one job from each shard. Was there any? While the mail server rests, letters stay where they are, and keep their tries."""
         found = False
         for shard in self.catalog.shards.shards:
             try:
-                job = jobs.take(shard, self.catalog.clock.now(), self.lease)
+                kinds = ("look",) if self.breaker.resting else ("look", "email")
+                job = jobs.take(shard, self.catalog.clock.now(), self.lease, kinds)
             except Unreachable:                     # its jobs wait there, and the other shard goes on
                 continue
             if job:
@@ -72,7 +77,16 @@ class Worker:
             notice = db.execute(LETTER, job).fetchone()
         if notice is None:                          # we were away for so long that another worker has it, or has sent it
             return
-        self.send(self.letter(job, notice))
+        letter = self.letter(job, notice)
+        try:
+            self.send(letter)
+        except THIS_LETTER:
+            self.breaker.worked()
+            raise
+        except OSError as error:                    # no connection, no answer, or a no to everything
+            self.breaker.failed(error)
+            raise
+        self.breaker.worked()
         note("sent")
         jobs.done(self.catalog.shards, job)
 

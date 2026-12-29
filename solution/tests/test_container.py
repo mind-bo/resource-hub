@@ -17,8 +17,9 @@ import pytest
 from playwright.sync_api import expect
 
 import twice
+from explain import faster_than
 from test_browser import PHONE, chrome, now_form, press, says, show
-from twice import Person, not_saved, prepare, promised_twice, race, saved, winners
+from twice import Person, not_saved, prepare, promised_twice, race, saved, searching, winners
 from helpers import open_database
 from shards import BUCKETS
 from test_shards import check_places
@@ -484,7 +485,8 @@ def test_one_shard_is_away_and_the_other_goes_on(product, fault, back, record_pr
     drills, ben, cal = prepare([DOOR], 40), Person("Ben", [DOOR]), Person("Cal", [DOOR])
     here, there = ([drill for drill in drills if where_is(drill) == n] for n in (1, 2))
     product.compose(fault, "shard2")
-    times, booked, noted, opener = [], 0, 0, twice.urllib.request.build_opener(twice.urllib.request.ProxyHandler({}))
+    times, took, booked, noted = [], [], 0, 0
+    opener = twice.urllib.request.build_opener(twice.urllib.request.ProxyHandler({}))
 
     def status(path, person) -> tuple[int, str | None]:
         began = time.monotonic()
@@ -498,7 +500,9 @@ def test_one_shard_is_away_and_the_other_goes_on(product, fault, back, record_pr
         lost = [threading.Thread(target=ben.ask, args=("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)) for drill in there[1:]]
         [thread.start() for thread in lost]         # many want what is away, and that must not hurt the others
         for drill in here:
+            began = time.monotonic()
             booked += ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
+            took.append((time.monotonic() - began) * 1000)
             lists = [status("/api/items", cal), status("/api/activity", ben)]
             noted += lists.count((200, "yes"))
             assert lists == [(200, "yes")] * 2
@@ -511,10 +515,12 @@ def test_one_shard_is_away_and_the_other_goes_on(product, fault, back, record_pr
     assert ben.ask("POST", f"/api/items/{there[0]}/reservations", twice.BORROW_NOW)[0] == 200
     assert [status("/api/items", cal) for _ in range(6)] == [(200, None)] * 6
     record_property("booked", f"{booked} of {len(here)}")
+    record_property("95% in ms", f"{faster_than(took, 0.95):.0f}")
     record_property("lists with the note", f"{noted} of {2 * len(here)}")
     record_property("answers that took over a second", sum(t > 1 for t in times))
     record_property("longest in seconds", f"{max(times):.1f}")
     assert booked == len(here)
+    assert faster_than(took, 0.95) < 500                            # QR-04, for the items of the shard that is there
 
 
 def test_a_copy_can_start_while_a_shard_is_away(product):
@@ -524,6 +530,54 @@ def test_a_copy_can_start_while_a_shard_is_away(product):
     product.compose("up", "-d", "--no-deps", "--wait", "a", "b", "c")
     drill = next(drill for drill in drills if int(drill[3:]) % BUCKETS not in buckets_of_shard_1())
     assert Person("Ben", [DOOR]).ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
+
+
+# --- the "done when" of Challenge 16 ------------------------------------------------------------------------
+
+EVERY_HELPER = "mail", "cache", "replica1", "replica2"
+
+
+@pytest.fixture
+def slow_searches(product):
+    """From now on each search by words takes 3 seconds for every item it looks at. No booking uses that function."""
+    def tell(*commands):
+        for shard in SHARDS:
+            with psycopg.connect(shard, autocommit=True) as db:
+                [db.execute(command) for command in commands]
+        product.compose("restart", *"abc")                          # new connections, which know of the change
+        product.up()
+
+    yield lambda: tell("CREATE SCHEMA slow",
+                       "CREATE FUNCTION slow.strpos(text, text) RETURNS integer VOLATILE LANGUAGE sql AS 'SELECT pg_catalog.strpos($1, $2) FROM pg_sleep(3)'",
+                       "ALTER ROLE resourcehub SET search_path = slow, public, pg_catalog")
+    tell("ALTER ROLE resourcehub RESET search_path", "DROP SCHEMA IF EXISTS slow CASCADE")
+
+
+@pytest.mark.parametrize("silent, slow", [(["mail"], False), (["cache"], False), (["replica1", "replica2"], False), (EVERY_HELPER, False),
+                                          ([], True), (EVERY_HELPER, True)],
+                         ids=["mail frozen", "cache frozen", "both replicas frozen", "all four frozen", "searches slow", "all four frozen and searches slow"])
+def test_confirming_meets_qr_04_whatever_hangs(product, slow_searches, silent, slow, record_property):
+    """Three people race for 60 drills, while 60 others search and the parts say nothing."""
+    drills, took = prepare([DOOR], 60), []
+    if slow:
+        slow_searches()
+    if silent:
+        product.compose("pause", *silent)
+    try:
+        with searching([DOOR], 60) as told:
+            rounds, again = race([DOOR], drills, took)
+    finally:
+        if silent:
+            product.compose("unpause", *silent)
+    for name, share in (("median in ms", 0.5), ("95% in ms", 0.95)):
+        record_property(name, f"{faster_than(took, share):.0f}")
+    record_property("longest in ms", f"{max(took):.0f}")
+    record_property("won", f"{winners(rounds)[1]} of {len(rounds)} rounds have one winner")
+    record_property("what the searches were told", ", ".join(f"{count:,} {what}" for what, count in told.items()))
+    assert winners(rounds) == {1: 60} and again == 0
+    assert faster_than(took, 0.95) < 500
+    assert not slow or "answered" not in told
+    assert promised_twice(DATABASES) == set() and not_saved(DATABASES, rounds) == []
 
 
 def buckets_of_shard_1() -> set[int]:

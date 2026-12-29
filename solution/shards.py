@@ -1,8 +1,10 @@
 """Where does an item live? Every item has a bucket, and every bucket is in one shard. The shards know which they have."""
 from collections.abc import Iterator
 from contextlib import contextmanager
+from itertools import count
 from time import monotonic, sleep
 
+from breaker import pause
 from database import Counting, Database, ShardDatabase, Unreachable
 from log import note
 
@@ -65,7 +67,7 @@ class Shards:
     def _at(self, item_id: int, opened, lock: str) -> Iterator[Counting]:
         """Go where we think it is, and let the shard say whether that is right. If not, look round and go again."""
         bucket, over = item_id % BUCKETS, monotonic() + GIVE_UP
-        while True:
+        for tries in count():
             shard, inside = self.where.get(bucket), False
             try:
                 if shard is None:
@@ -82,9 +84,9 @@ class Shards:
                     raise
                 self.look_round()
                 if self.where.get(bucket) is shard:         # nobody else has it. Either its shard is away, or it is on its way
-                    if monotonic() > over or shard and shard.away:
+                    if monotonic() > over or shard and shard.breaker.open:
                         raise problem if isinstance(problem, Unreachable) else Unreachable(f"bucket {bucket}") from None
-                    sleep(0.02)
+                    sleep(pause(tries, 0.02, 0.25))
 
     def ask_each(self, question: str, values: dict | None = None) -> list[dict]:
         """One SELECT in every shard that answers. For work that can wait, not for a list that a person reads."""

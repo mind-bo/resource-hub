@@ -326,14 +326,16 @@ def test_twenty_browsers_at_random(app, people, eager, seed, record_property):
             person = people[int(path[14:18]) - 1001] if owners_work else people[n % 3]
             answer = person.send(method, path, body)
             codes.append(answer.status_code)
-            assert answer.status_code in (200, 403, 404, 409), answer.text
+            busy = method == "GET" and answer.status_code == 503 and "Many people are searching" in answer.text       # these twenty never pause
+            assert busy or answer.status_code in (200, 403, 404, 409), answer.text
             if method == "POST" and "demo" not in path and dice.random() < .2:         # now and then a repeat
                 key = str(dice.random())
                 assert person.send(method, path, body, key).text == person.send(method, path, body, key).text
 
     at_once(*[lambda n=n: browser(n) for n in range(20)])
     for name, number in (("answered 200", codes.count(200)), ("answered 409", codes.count(409)),
-                         ("answered 403 or 404", codes.count(403) + codes.count(404)), ("errors", sum(code >= 500 for code in codes))):
+                         ("answered 403 or 404", codes.count(403) + codes.count(404)), ("told that many are searching", codes.count(503)),
+                         ("errors", sum(code >= 500 and code != 503 for code in codes))):
         record_property(name, number)
     assert len(codes) == 2000                                   # nobody ended early
     lent = 0

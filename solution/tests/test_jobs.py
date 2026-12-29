@@ -528,12 +528,40 @@ def test_an_email_outage_does_not_stop_borrowing(catalog, box, mood, error, monk
     record_property("meanwhile", f"loan {saved(catalog).loans[0].state}, notices in the app {len(notices(catalog))}, letters sent {len(box.letters)}")
     record_property("letters that wait", len(waiting))
     assert box.letters == [] and saved(catalog).loans[0].state is LoanState.ACTIVE
-    assert len(waiting) == 6 and all(job["error"].startswith(error) and job["tries"] == 1 for job in waiting)
+    [tried] = [job for job in waiting if job["tries"]]                  # one was enough to know. The others keep all their tries
+    record_property("letters that tried", f"1, {tried['tries']} time")
+    assert len(waiting) == 6 and tried["error"].startswith(error) and tried["tries"] == 1
     box.mood = "well"
     leases_end(catalog)
     work_off(worker_of(catalog, box.address))
     record_property("letters in the end", len(box.letters))
     assert sorted(box.ids()) == emails(catalog)                         # later, and each once
+
+
+def test_while_the_mail_server_rests_letters_wait_and_looks_do_not(catalog, box, monkeypatch, tmp_path, record_property):
+    monkeypatch.setattr(worker, "PATIENCE", 0.2)
+    for code in ("EQ-1001", "EQ-1002", "EQ-1003"):
+        booked(catalog, code)
+    box.mood, one = "hangs", worker_of(catalog, box.address, log=Log(tmp_path / "w.log"))
+    work_off(one)
+    record_property("letters that tried", f"{box.calls} of {len(emails(catalog))}")
+    assert box.calls == 1                                               # nine letters, in two shards
+    one.breaker.again_at = 0
+    work_off(one)
+    assert box.calls == 2 and one.breaker.resting                       # after a rest, one letter tries
+    catalog.clock.advance(at(9, 13) - FRIDAY_10AM)
+    began = time.monotonic()
+    work_off(one)
+    assert ends(catalog)[1] == ("R-2", "Expired", "approval timed out") and time.monotonic() - began < 2 and box.calls == 2
+    box.mood, one.breaker.again_at = "well", 0
+    leases_end(catalog)
+    work_off(one)
+    came = Counter(box.ids())
+    record_property("letters that came", len(came))
+    record_property("twice", sum(n > 1 for n in came.values()))
+    assert sorted(box.ids()) == emails(catalog) and not one.breaker.open
+    said = [(line["event"], line["part"]) for line in read(tmp_path / "w.log") if line["event"] in ("opened", "closed")]
+    assert said == [("opened", "mail"), ("closed", "mail")]
 
 
 def test_a_letter_without_an_answer_is_sent_again(catalog, box, monkeypatch):
@@ -573,7 +601,7 @@ def test_one_bad_job_does_not_block_the_others_and_is_given_up_in_the_end(catalo
     for tries in range(1, jobs.MOST_TRIES + 1):
         leases_end(catalog)
         work_off(one)
-        assert {letter["To"] for letter in box.letters} == {"p101@x"} and len(box.letters) == 2
+        assert {letter["To"] for letter in box.letters} == {"p101@x"} and len(box.letters) == 2 and not one.breaker.open
         [bad] = [job for job in in_queue(catalog) if job["kind"] == "email"]
         assert (bad["tries"], bad["error"]) == (tries, "SMTPRecipientsRefused")
         if tries == 3:

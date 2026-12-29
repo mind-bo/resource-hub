@@ -14,6 +14,10 @@ class Refusal extends Error {
   }
 }
 
+// "Not now" and not "no": too fast, or a 503. Only a question gets that one: too many people search, it took too long, or a part is away.
+// The page never asks again by itself. If many pages did, they would keep the server as busy as it is.
+const later = problem => problem.early || problem.status === 503;
+
 async function call(method, path, body, key) {
   const id = crypto.randomUUID().replaceAll("-", "").slice(0, 16);      // made here, so we know it even if no answer comes
   try { return await once(id, method, path, body, key); }
@@ -25,7 +29,7 @@ async function once(id, method, path, body, key) {
   if (key) headers["Idempotency-Key"] = key;
   const response = await fetch(path, {
     method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
-  if (response.status >= 500) throw new Error("The server did not decide.");
+  if (response.status >= 500 && method !== "GET") throw new Error("The server did not decide.");
   const answer = response.status === 204 ? null : await response.json();
   if (response.status === 401 && me) { me = null; go("explore", "You are signed out.", "info", answer.refused, withId({ request: id })); }
   if (!response.ok) throw new Refusal(answer, response);
@@ -53,7 +57,7 @@ async function change(method, path, body) {
     } catch (problem) {
       if (problem instanceof Refusal && !problem.early) unanswered.delete(asked);       // no is an answer too, "later" is not
       if (problem instanceof Refusal || wait > 2000) throw problem;
-      await new Promise(done => setTimeout(done, wait));                // no answer: same key again
+      await new Promise(done => setTimeout(done, wait * (0.5 + Math.random() / 2)));      // no answer: same key again
     }
   }
 }
@@ -181,7 +185,7 @@ async function attempt(work, no = "Not done.") {
   const slow = setTimeout(() => waiting = say("Still waiting for an answer.", "info"), 3000);
   try { await work(); }
   catch (problem) {
-    if (problem instanceof Refusal) say(problem.no ?? no, problem.early ? "warn" : "bad", problem.message, withId(problem));
+    if (problem instanceof Refusal) say(problem.no ?? no, later(problem) ? "warn" : "bad", problem.message, withId(problem));
     else if (problem.no) say(problem.no, "warn", "No answer came. Sign in with your email and your password.", withId(problem));
     else say("No answer.", "warn", "Your request may have arrived. Press again: it will not be done twice.", withId(problem));
   } finally { clearTimeout(slow); }
@@ -218,6 +222,16 @@ const gap = (again = () => draw(true)) => el("div", { class: "empty", "data-lack
   p("Some items cannot be reached. What you look for may be among them."),
   el("button", { type: "button", class: "btn sec", onclick: again }, "Try again"));
 
+// What stands in the place of a list that is refused for now. The rest of the screen is there, and again() asks for this list alone.
+const refused = (problem, again) => el("div", { class: "stack", role: "alert", "data-refused": true },
+  msg("warn", "This list did not load.", problem instanceof Refusal ? problem.message : "No answer.", withId(problem)),
+  el("div", { class: "actions" }, el("button", { type: "button", class: "btn", onclick: async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    await attempt(again);
+    button.disabled = false;
+  } }, "Try again")));
+
 // A long list: one page of lines, and a button for the next one. More lines go below, and none moves.
 // first is the answer with the first page. nothing is what stands there if that one is empty.
 // all has every line with its row, as on the screen, and loaded(all) is called after each page.
@@ -246,7 +260,7 @@ async function pages(path, values, line, nothing, { box = el("ul", { class: "lis
       wrong.replaceChildren(...(lacks ? [msg("warn", "", LACKS)] : []));       // not before: a shorter page would jump
       note();
     } catch (problem) {
-      wrong.replaceChildren(msg(problem.early ? "warn" : "bad", "More lines could not be loaded.",
+      wrong.replaceChildren(msg(later(problem) ? "warn" : "bad", "More lines could not be loaded.",
         problem instanceof Refusal ? problem.message : 'Press "Show more" to try again.', withId(problem)));
     }
     more.disabled = false;
@@ -282,7 +296,7 @@ const forItem = (to, text, item, cls) => link(to, [text, el("span", { class: "sr
 
 async function explore() {
   const results = el("div"), words = el("span", {}), narrow = matchMedia("(max-width: 900px)").matches;
-  let asked = {};                               // what the list on the screen was asked for
+  let asked = null;                             // what the list on the screen was asked for, once there is one
   const time = ({ available_now, start, end }) => available_now ? `ready now and free ${end ? `until ${show(end)}` : "for the next hour"}`
     : start && `free ${span(start, end)}`;
 
@@ -301,26 +315,41 @@ async function explore() {
         ...(values.available_now ? [again("Show all items", "sec", "available_now", "end")] : [])),
       first.lacks && !first.lines.length ? gap(() => attempt(() => search(values), "Not searched.")) : list);    // the same search again
     note();
-    words.replaceChildren(el("b", {}, times ? times[0].toUpperCase() + times.slice(1) : "Any time"),
-      el("span", { class: "small" }, [name, category, area].filter(Boolean).join(", ") || "All items"));
+    summarize(values);
   }
 
-  // A search that somebody asked for. Without an answer the list stays, and the form keeps what was typed.
+  const summarize = values => words.replaceChildren(el("b", {}, time(values) ? time(values)[0].toUpperCase() + time(values).slice(1) : "Any time"),
+    el("span", { class: "small" }, [values.name, values.category, values.area].filter(Boolean).join(", ") || "All items"));
+
+  // There is no list yet, and this one is refused. The form is there all the same: whoever asks for less may get an answer.
+  function without(values, problem) {
+    summarize(values);
+    results.replaceChildren(head("Explore", "The items near you come first."), refused(problem, () => search(values)));
+  }
+
+  // A search that somebody asked for. If it is refused for now, or has no answer, the list stays, and the form keeps what was typed.
   async function search(values) {
     try { await find(values); }
     catch (problem) {
-      if (problem instanceof Refusal) throw problem;
-      return say("The search did not finish.", "warn", "Your search is kept. The list below is from before. ",
-        el("button", { type: "button", class: "btn sec", onclick: () => attempt(() => search(values)) }, "Try again"), withId(problem));
+      if (problem instanceof Refusal && !later(problem)) throw problem;
+      if (!asked) {
+        without(values, problem);
+        return results.querySelector("button").focus();         // the pressed one is gone
+      }
+      const [title, ...text] = problem instanceof Refusal ? ["Not searched.", `Below is the list from before. ${problem.message}`]
+        : ["The search did not finish.", "Your search is kept. The list below is from before."];
+      return say(title, "warn", ...text,
+        el("div", { class: "actions" }, el("button", { type: "button", class: "btn sec", onclick: () => attempt(() => search(values), "Not searched.") }, "Try again")),
+        withId(problem));
     }
     if (matchMedia("(max-width: 900px)").matches) box.open = false;
     results.querySelector("h1").focus();        // the pressed button may be folded away
   }
 
   // The same search without some of its fields.
-  const again = (text, cls, ...without) => el("button", { type: "button", class: `btn ${cls}`, onclick: () => {
+  const again = (text, cls, ...fewer) => el("button", { type: "button", class: `btn ${cls}`, onclick: () => {
     const rest = { ...asked };
-    for (const name of without) {
+    for (const name of fewer) {
       delete rest[name];
       if (fields.elements[name]) fields.elements[name].value = "";
     }
@@ -334,7 +363,10 @@ async function explore() {
   field("area", "Area", optional), field("start", "Pickup", { ...when, ...optional }), field("end", "Return", { ...when, ...optional }));
   const box = el("details", { class: "search", open: !narrow },
     el("summary", {}, words, el("span", { class: "btn sec" }, "Change")), fields);
-  await find({});
+  await find({}).catch(problem => {
+    if (!later(problem)) throw problem;
+    without({}, problem);
+  });
   return [box, results];
 }
 
@@ -392,7 +424,7 @@ function freeOrNot(code, period, use) {
       const { free, next_free } = await get(`/api/items/${code}/free?` + new URLSearchParams(start ? { start, end } : { end }));
       show = () => free ? place.replaceChildren(msg("ok", "Free for this whole time.")) : tell(next_free);
     } catch (problem) {
-      show = () => place.replaceChildren(p(problem instanceof Refusal && !problem.early ? problem.message
+      show = () => place.replaceChildren(p(problem instanceof Refusal && !later(problem) ? problem.message
         : "We could not check this time. You can send the request all the same.", withId(problem)));
     }
     if (turn === asked) show();                 // not if a newer time was chosen in the meantime
@@ -915,7 +947,8 @@ async function pickup(code) {
   const item = await get(`/api/items/${code}`), at = `/api/items/${code}`, { loan, mine, state } = item, now = nowAt(item);
   PART_OF.pickup = mine ? "equipment" : "borrowing";
   const booked = item.reservations.filter(r => !mine || r.state === "Confirmed").sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
-  const next = loan ? null : booked[0], last = loan || item.reservations.length ? null : await lastEnded(code);
+  const next = loan ? null : booked[0], last = loan || item.reservations.length ? null
+    : await lastEnded(code).catch(() => null);          // an extra, and both of its lists are among those that may be refused
   if (!mine && !loan && !next && !last) return [head(item.name, el("span", { class: "code" }, code)),
     msg("info", "You have no reservation or loan of this item."), link(`item/${code}`, "Look at the item", "btn sec")];
 
@@ -1027,12 +1060,39 @@ async function activity(code) {
         item.mine ? link(`manage/${code}`, "Manage", "btn sec") : link(`item/${code}`, "Item details", "btn sec")),
       first.lines.length || first.lacks ? list : empty(item.mine ? "Nothing has happened yet" : "You have no part in the history of this item.")];
   }
-  const [past, all] = await Promise.all([pages("/api/past", {}, pastRow), pages("/api/activity", {}, logRow, null, { box: log() })]);
-  if (!all.first.lines.length) return [head("Activity"), all.first.lacks ? all.list
+  // Two questions, and each can be refused alone. Then the other half is shown, and "Try again" asks for this one only.
+  const half = async (title, load) => {
+    const heading = h(2, title), place = el("section", {}, heading), at = { place };
+    const fill = async () => {
+      const { first, list } = await load();
+      place.replaceChildren(heading, list);
+      note();
+      return first;
+    };
+    const wait = problem => place.replaceChildren(heading, refused(problem, async () => {
+      try { await fill(); }
+      catch (problem) {
+        if (problem instanceof Refusal && !later(problem)) throw problem;
+        wait(problem);
+        return place.querySelector("button").focus();
+      }
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });   // the pressed button is gone
+    }));
+    try { at.first = await fill(); }
+    catch (problem) {
+      if (!later(problem)) throw problem;
+      wait(at.problem = problem);
+    }
+    return at;
+  };
+  const [past, all] = await Promise.all([half("Past lending and borrowing", () => pages("/api/past", {}, pastRow, p("Nothing has ended yet."))),
+    half("Log", () => pages("/api/activity", {}, logRow, null, { box: log() }))]);
+  if (past.problem && all.problem) throw all.problem;
+  if (all.first && !all.first.lines.length) return [head("Activity"), all.first.lacks ? all.place
     : empty("Nothing has happened yet", "Your lending and borrowing appears here.")];
   return [head("Activity", `Entries are never edited or removed. ${CLOCKS}`),
-    (past.first.lines.length > 0 || past.first.lacks) && el("section", {}, h(2, "Past lending and borrowing"), past.list),
-    el("section", {}, h(2, "Log"), all.list)];
+    (past.problem || past.first.lines.length > 0 || past.first.lacks) && past.place, all.place];
 }
 
 async function profile() {
@@ -1101,10 +1161,15 @@ function arrive() {
   draw(true);
 }
 
-// A screen that did not come. After a refusal such as "There is no item EQ-9999." trying again does not help, but after "too fast" it does.
-const failed = (problem, again) => problem instanceof Refusal && !problem.early
-  ? [head("This page did not load."), msg("bad", "", p(problem.message, withId(problem))), link("explore", "Explore", "btn")]
-  : [head("This page did not load."), msg("warn", "", p(problem.early ? problem.message : "No answer. Try again.", withId(problem))), el("button", { class: "btn", onclick: again }, "Try again")];
+// A screen that did not come. After a refusal such as "There is no item EQ-9999." trying again does not help, but after "later" it does.
+// A 503 may be about this one item, and the page cannot know. So there is also a way out, if this is not Explore itself.
+function failed(problem, again, out = false) {
+  const no = problem instanceof Refusal && !later(problem);
+  return [head("This page did not load."),
+    msg(no ? "bad" : "warn", "", p(problem instanceof Refusal ? problem.message : "No answer. Try again.", withId(problem))),
+    el("div", { class: "actions" }, !no && el("button", { class: "btn", onclick: again }, "Try again"),
+      (no || out && problem.status === 503) && link("explore", "Explore", no ? "btn" : "btn sec"))];
+}
 
 // The last list of Explore, for the way back from an item: its elements, how far it was scrolled, and what had the focus.
 // The browser keeps a note with each step of its history. mark is the note of the step that this list belongs to.
@@ -1120,7 +1185,7 @@ async function draw(moved = false, asked = false) {
   if (!me) kept = null;                         // so that nobody reads the list of the person before
   if (moved && kept?.screen[0].isConnected) Object.assign(kept, { y: scrollY, at: document.activeElement });
   // A press on a link makes a new step without a note, so it gets a new list. An old list decides nothing (BR-14).
-  const back = moved && here === "explore" && kept?.mark === history.state && kept;
+  const back = moved && here === "explore" && kept?.mark === history.state && !kept.screen[1].querySelector("[data-refused]") && kept;
   if (here === "explore" && !back) kept = null;
   // Two grey lines, but only if it takes a while: a fast page would only flicker. After a step the old screen stays.
   const late = (moved || !main.hasChildNodes()) && setTimeout(() => {
@@ -1133,7 +1198,7 @@ async function draw(moved = false, asked = false) {
     if (demo && !asked && !back) demo = await get("/api/demo");          // first, because "in 11 hours" needs the time that is valid now
     screen = back ? back.screen : me ? await SCREENS[here](...parts) : signIn();
     if (here === "explore" && me && !back && turn === drawing) kept = { screen, mark: crypto.randomUUID() };
-  } catch (problem) { screen = failed(problem, () => draw(true)); }
+  } catch (problem) { screen = failed(problem, () => draw(true), here !== "explore"); }
   clearTimeout(late);
   if (turn !== drawing) return;                 // a newer screen was asked for in the meantime
   main.removeAttribute("aria-busy");

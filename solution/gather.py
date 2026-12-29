@@ -2,8 +2,10 @@
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import count
 from time import monotonic, sleep
 
+from breaker import pause
 from clock import Clock
 from database import ReplicaDatabase, Unreachable
 from desk import TimeRules
@@ -95,7 +97,7 @@ class AllLists:
         """Ask every shard. For whom may an answer be a moment old? Without a name, only the main databases are asked.
         The answers count if they come from each bucket exactly once. During a move they may not, and then we ask again."""
         over, old_is_fine = monotonic() + GIVE_UP, who is not None
-        while True:
+        for tries in count():
             rows, had, complete, away = [], Counter(), True, False
             for shard in self.shards:
                 make = lambda lists: lists.at_one_moment(ask)
@@ -115,7 +117,7 @@ class AllLists:
             if monotonic() > over:
                 raise Unreachable("a bucket is in two shards")      # cannot happen, and then no answer is better than a wrong one
             old_is_fine = False                                     # a replica may not know yet that the bucket moved
-            sleep(0.02)
+            sleep(pause(tries, 0.02, 0.25))
 
     def _newest_first(self, found: Gathered, place: Callable) -> tuple[Page, Gathered]:
         return cut(sorted(found.rows, key=place, reverse=True), place), found

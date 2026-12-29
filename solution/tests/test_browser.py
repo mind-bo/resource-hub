@@ -19,6 +19,7 @@ from events import Event
 from helpers import in_shards, notifier_of, open_database, pass_on, urls_of, work_off, worker_of
 from lists import Lists
 from main import DEMO_PASSWORD
+from models import TooBusy
 from postbox import postbox
 from test_api import book
 from test_replica import replicas_of
@@ -710,7 +711,9 @@ def test_too_fast_after_a_lost_answer_keeps_the_key_for_the_next_press(open_brow
 
 # --- the limit of requests: 100 of one person in 10 seconds, as the product has it -----------------------
 
-TOO_FAST = r"That was too fast\. Try again in \d+ seconds?\. Request [0-9a-f]{16}$"
+UNREACHABLE = "ResourceHub cannot reach its data. Try again: nothing is done twice."
+TOO_FAST_NOW = r"That was too fast\. Try again in \d+ seconds?\."
+TOO_FAST = TOO_FAST_NOW + " Request [0-9a-f]{16}$"
 CALLED = {"ana": "M-101", "ben": "M-102", "cal": "M-103"}
 
 
@@ -797,7 +800,7 @@ def test_every_place_says_too_fast_in_yellow(open_browser, limited, size, record
     record_property("Show more", beside.inner_text().replace("\n", " "))
     page.locator(".search summary").click() if size == PHONE else None
     fill(page, "Search", name="tent")
-    says(page, f"^Not searched. {TOO_FAST}")
+    says(page, f"^Not searched. Below is the list from before. {TOO_FAST_NOW}Try again Request [0-9a-f]{{16}}$")
     expect(page.locator(ROWS)).to_have_count(20)                # the list from before
     expect(page.locator("form [name=name]").first).to_have_value("tent")
     wait_as_told(page)
@@ -1539,12 +1542,15 @@ def test_the_page_without_a_database(open_browser, new_url, server, record_prope
                 record_property("after the press", words(page))
                 other.reload()
                 expect(other.get_by_role("heading", name="This page did not load.")).to_be_visible(timeout=20_000)
-                expect(other.locator("main .msg")).to_have_text(re.compile("^No answer. Try again. Request [0-9a-f]{16}$"))
+                expect(other.locator("main .msg")).to_have_text(re.compile(f"^{UNREACHABLE} Request [0-9a-f]{{16}}$"))
+                expect(other.locator("main .msg")).to_have_class("msg warn")
                 assert other.get_by_label("Password").count() == 0          # he is still signed in, and nobody says otherwise
                 record_property("after a reload", other.locator("main").inner_text().replace("\n", " "))
                 shot(other, "page-failed-phone")
             finally:
                 db.execute(f"ALTER DATABASE {name} ALLOW_CONNECTIONS true")
+        while APPS[address].state.catalog.shards.people.breaker.resting:         # for 5 seconds nobody asks. Whoever presses sooner is told the same again
+            page.wait_for_timeout(50)
         press(other, "Try again")
         expect(other.get_by_role("heading", name="My borrowing")).to_be_visible(timeout=15_000)
         record_property("when it is back, after Try again", other.locator("h1").inner_text())
@@ -1680,7 +1686,7 @@ def away(app, shard=2):
     try:
         yield
     finally:
-        shard.pool.connection, shard.ask_again_at = connection, 0
+        shard.pool.connection, shard.breaker.open = connection, False
 
 
 def test_only_a_list_that_lacks_something_says_so(open_browser, app, people, record_property):
@@ -1709,8 +1715,8 @@ def test_only_a_list_that_lacks_something_says_so(open_browser, app, people, rec
             assert not NOTHING.search(said) and "did not load" not in said, screen
             if screen in lists:
                 expect(page.locator("main")).to_contain_text(lists[screen] or "Nothing to show right now")
-            if screen in ("explore", "borrowing"):
-                shot(page, {"explore": "list-lacks-items-phone", "borrowing": "nothing-to-show-phone"}[screen])
+            if screen == "explore":
+                shot(page, "list-lacks-items-phone")
             if screen == "borrowing":
                 record_property("Ben reads on My borrowing", page.locator("main .empty").inner_text().replace("\n", " "))
         record_property("is the note there?", "; ".join(f"{screen}: {yes_or_no}" for screen, yes_or_no in seen.items()))
@@ -1879,7 +1885,9 @@ def test_an_item_that_cannot_be_reached_and_one_that_can(open_browser, app, peop
     with away(app):
         other.goto("/#/item/EQ-1001")
         expect(other.get_by_role("heading", name="This page did not load.")).to_be_visible()
-        expect(other.locator("main .msg")).to_have_text(re.compile("^No answer. Try again. Request [0-9a-f]{16}$"))
+        expect(other.locator("main .msg")).to_have_text(re.compile(f"^{UNREACHABLE} Request [0-9a-f]{{16}}$"))
+        expect(other.locator("main .msg")).to_have_class("msg warn")
+        expect(other.locator("main .actions")).to_have_text("Try againExplore")         # the other items may well be there
         expect(other.locator("#partial")).to_be_empty()
         record_property("the page", other.locator("main").inner_text().replace("\n", " "))
         press(page, "Send request")
@@ -1929,6 +1937,262 @@ def test_a_time_that_cannot_be_checked_can_still_be_sent(open_browser, people):
     expect(page.locator("#message")).to_be_empty()
     press(page, "Send request")
     says(page, "R-1 is Pending")
+
+
+# --- not now: many people search, or a question takes too long -------------------------------------------
+
+BUSY = "Many people are searching at this moment. Try again in a few seconds."
+NUMBER = "Request [0-9a-f]{16}"
+
+
+@contextmanager
+def busy(app, *lists):
+    """These lists of the product are refused, as with a full share. Notes who asked for which."""
+    asked = []
+    with pytest.MonkeyPatch.context() as patch:
+        for name in lists:
+            def refuse(who, *_, name=name, **__):
+                asked.append(name)
+                raise TooBusy(BUSY)
+            patch.setattr(app.state.lists, name, refuse)
+        yield asked
+
+
+@pytest.mark.parametrize("size", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_search_that_is_refused_says_why(open_browser, app, people, size, record_property):
+    ana, ben, cal = people
+    for _ in range(3):
+        ana.post("/api/items", THING | {"name": "Hammer drill"})
+    page = open_browser("ben", viewport=size)
+    rows, name, message = page.locator(ROWS), page.locator("form [name=name]").first, page.locator("#message .msg")
+    change = page.locator(".search summary")
+    change.click() if size == PHONE else None
+    fill(page, "Search", name="drill")
+    expect(rows).to_have_count(4)
+    before = rows.all_inner_texts()
+    change.click() if size == PHONE else None
+
+    with busy(app, "search") as asked:
+        fill(page, "Search", name="tent")
+        says(page, f"^Not searched. Below is the list from before. {BUSY}Try again {NUMBER}$")
+        expect(message).to_have_class("msg warn")
+        expect(message).to_be_in_viewport()
+        assert rows.all_inner_texts() == before                 # every line of it
+        expect(name).to_have_value("tent")
+        expect(name).to_be_visible()                            # on a phone the form is still open
+        record_property("the message", words(page))
+        record_property("lines on the screen", rows.count())
+        shot(page, "search-refused-phone") if size == PHONE else None
+        asked.clear()
+        page.wait_for_timeout(5000)
+        record_property("questions sent without a press", len(asked))
+        assert asked == []
+        number = message.locator("code").inner_text()
+        press(page, "Try again")                                # still busy, and still the same
+        expect(message).not_to_contain_text(number)
+        says(page, "^Not searched. Below is the list from before.")
+        assert asked == ["search"] and rows.all_inner_texts() == before
+    press(page, "Search")
+    expect(rows).to_contain_text(["Four-person tent"])
+    expect(rows).to_have_count(1)
+    expect(page.locator("#message")).to_be_empty()
+    expect(name).to_have_value("tent")
+    expect(name).to_be_visible(visible=size == DESKTOP)         # folded after a search that worked
+    assert page.problems == []
+
+
+def test_the_first_list_is_refused_and_the_form_is_there(open_browser, app, people, record_property):
+    ana, ben, cal = people
+    page = open_browser("ben", viewport=PHONE)
+    show(page, "profile")
+    rows, wrong, form = page.locator(ROWS), page.locator("main [data-refused]"), page.locator(".search")
+    app.state.recent.shared.redis.flushdb()                     # or the cache still has the list of a moment ago
+    with busy(app, "search") as asked:
+        show(page, "explore")
+        expect(page.locator("h1")).to_have_text("Explore")
+        expect(form.locator("summary")).to_have_text("Any timeAll itemsChange")
+        expect(wrong).to_have_text(re.compile(f"^This list did not load. {BUSY} {NUMBER}Try again$"))
+        expect(wrong.locator(".msg")).to_have_class("msg warn")
+        assert not NOTHING.search(page.locator("main").inner_text())
+        record_property("the message", wrong.locator(".msg").inner_text())
+        record_property("lines on the screen", rows.count())
+        shot(page, "explore-refused-phone")
+        asked.clear()
+        page.wait_for_timeout(5000)
+        record_property("questions sent without a press", len(asked))
+        assert asked == []
+
+        form.locator("summary").click()                         # to ask for less
+        fill(page, "Search", name="tent")
+        expect(form.locator("summary")).to_have_text("Any timetentChange")
+        expect(wrong).to_contain_text(BUSY)
+        expect(wrong.get_by_role("button", name="Try again")).to_be_focused()
+        expect(page.get_by_label("Name", exact=True)).to_have_value("tent")
+        expect(page.locator("#message")).to_be_empty()          # nothing is there from before, so nobody says so
+        fill(page, "Search", name="tent", start="2027-01-09T10:00")         # a real no is one here too
+        says(page, "^Not searched. Give a pickup time and a return time, or neither.")
+        expect(page.locator("#message .msg")).to_have_class("msg bad")
+        asked.clear()
+
+        show(page, "item/EQ-1002")
+        page.go_back()                                          # a list that never came is not kept, so it is asked for again
+        expect(wrong).to_contain_text(BUSY)
+        assert asked == ["search"]
+    press(page, "Try again")
+    expect(rows).to_have_count(2)
+    expect(wrong).to_have_count(0)
+    expect(page.locator("h1")).to_be_focused()
+    show(page, "item/EQ-1002")
+    page.go_back()                                              # and this one is
+    expect(rows).to_have_count(2)
+    assert page.problems == []
+
+
+def test_one_half_of_activity_is_refused(open_browser, app, people, record_property):
+    ana, ben, cal = people
+    lend(ana, ben)
+    for path, body in (("steps/claim", None), ("steps/acknowledge", None), ("inspection", {"passed": True, "condition": "Good"})):
+        assert (ana if path != "steps/claim" else ben).post(f"/api/items/EQ-1001/{path}", body).status_code == 200
+    page = open_browser("ben", viewport=PHONE)
+    wrong = page.locator("main [data-refused]")
+    section = lambda title: page.locator("section").filter(has=page.get_by_role("heading", name=title, exact=True))
+    paths = []
+    page.on("request", lambda request: paths.append(request.url.split("/api/")[-1].strip("?")))
+    past, log = section("Past lending and borrowing"), section("Log")
+    for name, half, other in (("past", past, log), ("activity", log, past)):
+        show(page, "profile")
+        with busy(app, name) as asked:
+            show(page, "activity")
+            expect(half.locator("[data-refused]")).to_have_text(re.compile(f"^This list did not load. {BUSY} {NUMBER}Try again$"))
+            expect(half.locator(".msg")).to_have_class("msg warn")
+            expect(wrong).to_have_count(1)
+            expect(other.locator("li")).to_have_count(count := other.locator("li").count())
+            assert count
+            record_property("the message", half.locator(".msg").inner_text().replace("\n", " "))
+            record_property("lines of the other half", count)
+            asked.clear()
+            number = half.locator(".msg code").inner_text()
+            press(page, "Try again")
+            expect(half.locator(".msg code")).not_to_have_text(number)
+            expect(half.get_by_role("button", name="Try again")).to_be_focused()
+            assert asked == [name]
+        paths.clear()
+        press(page, "Try again")
+        expect(half.locator("li").first).to_be_visible()
+        expect(half.get_by_role("heading")).to_have_count(1 + (name == "past"))
+        expect(half.get_by_role("heading").first).to_be_focused()
+        expect(wrong).to_have_count(0)
+        assert [path for path in paths if path != "notifications"] == [name] and other.locator("li").count() == count      # one press, one question
+
+    show(page, "profile")
+    with busy(app, "past", "activity"):                         # nothing at all: that is a screen that did not load
+        show(page, "activity")
+        expect(page.locator("main")).to_have_text(re.compile(f"^This page did not load.{BUSY} {NUMBER}Try againExplore$"))
+    newcomer = open_browser("cal", viewport=PHONE)
+    with busy(app, "past"):
+        show(newcomer, "activity")
+        expect(newcomer.locator("main .empty")).to_contain_text("Nothing has happened yet")        # the log is there and has no line, so this is true
+    assert page.problems == newcomer.problems == []
+
+
+def test_pickup_and_return_does_not_need_the_history(open_browser, app, people, record_property):
+    """A whole loan from the page, while every place for searches is taken."""
+    ana, ben, cal = people
+    ana.post("/api/items/EQ-1001/windows", WINDOW)
+    said = []
+    with busy(app, "search", "activity", "past") as asked:
+        ana_there = open_browser("ana", viewport=DESKTOP)
+        ben_there = open_browser("ben", viewport=PHONE)
+        both = ana_there, ben_there
+
+        def fine(page, screen):
+            page.reload() if page.url.endswith(f"/#/{screen}") else show(page, screen)
+            page.locator("main:not([aria-busy]) h1").wait_for()
+            assert "did not load" not in page.locator("main").inner_text() and page.locator("main .msg.warn, main .msg.bad").count() == 0
+        fine(ben_there, "pickup/EQ-1001")                       # nothing yet
+        expect(ben_there.locator("main")).to_contain_text("You have no reservation or loan of this item.")
+        fine(ben_there, "reserve/EQ-1001")
+        choose(ben_there, "Saturday, January 9", "14:00", "17:00")
+        expect(ben_there.get_by_text("Free for this whole time.")).to_be_visible()
+        press(ben_there, "Send request")
+        says(ben_there, "^Request sent.")
+        fine(ana_there, "requests")
+        press(ana_there, "Approve")
+        says(ana_there, "^Approved.")
+        ana.wait(28 * 60 + 10)
+        fine(ben_there, "borrowing")
+        code = ben_there.locator(".bigcode").inner_text()
+        fine(ana_there, "pickup/EQ-1001")
+        fill(ana_there, "Hand over", code=code, condition="Good")
+        says(ana_there, "^Handed over.")
+        fine(ben_there, "pickup/EQ-1001")
+        press(ben_there, "It is back")
+        says(ben_there, "^Ana is asked to confirm it.")
+        fine(ana_there, "pickup/EQ-1001")
+        press(ana_there, "Acknowledge the return")
+        says(ana_there, "Awaiting inspection")
+        fill(ana_there, "Pass: release it", condition="Clean")
+        says(ana_there, "^Passed. EQ-1001 is In service and ready.")
+        for page in both:                                       # it is over, and what ended last is an extra
+            fine(page, "pickup/EQ-1001")
+        assert "activity" in asked
+        said.append(ben_there.locator("main").inner_text())
+    assert "Returned" not in said[0]
+    ben_there.reload()
+    expect(ben_there.get_by_role("heading", name="Return acknowledged")).to_be_visible()
+    [loan] = ben.get("/api/past").json()["lines"]
+    record_property("the loan", f"{loan['id']} is {loan['state']}")
+    assert loan["state"] == "Returned" and ana_there.problems == ben_there.problems == []
+
+
+@pytest.mark.parametrize("size", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_every_other_place_says_not_now_in_yellow(open_browser, app, people, size, record_property):
+    """"Show more", a screen, the question whether a time is free, and the first question of all. A press never gets such an answer."""
+    ana, ben, cal = people
+    list_items(ana, 25)
+    ana.post("/api/items/EQ-1001/windows", WINDOW)
+    page = open_browser("ben", viewport=size)
+    rows, beside = page.locator(ROWS), page.locator("main [role=alert]")
+    with busy(app, "search") as asked:
+        press(page, "Show more")
+        expect(beside).to_have_text(re.compile(f"^More lines could not be loaded. {BUSY} {NUMBER}$"))
+        expect(beside.locator(".msg")).to_have_class("msg warn")
+        expect(rows).to_have_count(20)
+        record_property("Show more", beside.inner_text().replace("\n", " "))
+    press(page, "Show more")
+    expect(rows).to_have_count(27)
+    expect(beside).to_be_empty()
+    with busy(app, "activity"):
+        show(page, "activity/EQ-1001")
+        expect(page.locator("main")).to_have_text(re.compile(f"^This page did not load.{BUSY} {NUMBER}Try againExplore$"))
+        record_property("a screen", page.locator("main").inner_text().replace("\n", " "))
+    press(page, "Try again")
+    expect(page.get_by_role("heading", name="History: Cordless power drill")).to_be_focused()
+
+    show(page, "reserve/EQ-1001")
+    refuse = lambda route: route.fulfill(status=503, json={"refused": UNREACHABLE})
+    page.route("**/free?*", refuse)
+    choose(page, "Saturday, January 9", "14:00", "17:00")
+    expect(page.get_by_text("We could not check this time. You can send the request all the same.")).to_be_visible()
+    page.route("**/reservations", lambda route: route.fulfill(status=503, json={"refused": UNREACHABLE}))
+    press(page, "Send request")
+    says(page, f"^No answer. Your request may have arrived. Press again: it will not be done twice. {NUMBER}$")
+    page.unroute("**/reservations")
+    press(page, "Send request")
+    says(page, "R-1 is Pending")
+
+    page.route("**/api/me", refuse)
+    page.reload()
+    expect(page.locator("main")).to_have_text(re.compile(f"^This page did not load.{UNREACHABLE} {NUMBER}Try again$"))
+    record_property("a reload", page.locator("main").inner_text().replace("\n", " "))
+    page.get_by_role("link", name="ResourceHub").click()        # another way to go on. Nobody knows yet who this is
+    expect(page.locator("main")).to_contain_text("This page did not load.")
+    page.wait_for_timeout(300)
+    assert page.get_by_label("Password").count() == 0
+    page.unroute("**/api/me")
+    press(page, "Try again")
+    expect(page.locator("h1")).to_have_text("Explore")
+    assert page.problems == []
 
 
 # --- lists, and what the owner manages ------------------------------------------------------------
@@ -2577,7 +2841,6 @@ def test_a_reminder_arrives_while_the_list_is_open(open_browser, app, people, re
             record_property("seconds until the page said so", f"{time.monotonic() - pressed:.1f}")
             expect(rows).to_have_count(1)                       # nothing moves under the reader
             expect(page.locator("#menu")).to_have_text("Menu 2 unread")
-            shot(page, "more-has-arrived-phone")
             offer.click()
             expect(rows).to_have_count(2)
             expect(offer).to_have_count(0)
@@ -2908,24 +3171,6 @@ def test_a_reload_without_an_answer_does_not_sign_out(open_browser):
     page.unroute("**/api/me")
     press(page, "Try again")
     expect(page.get_by_role("heading", name="My borrowing")).to_be_visible()
-    assert page.problems == []
-
-
-def test_no_other_way_on_after_a_reload_without_an_answer_signs_out(open_browser, record_property):
-    """Not everybody presses "Try again". Nobody knows yet who this is, so a press on "ResourceHub" must ask that first."""
-    page = open_browser("ben")
-    visit(page, "My borrowing")
-    page.route("**/api/me", lambda route: route.abort())
-    page.reload()
-    expect(page.get_by_role("heading", name="This page did not load.")).to_be_visible()
-    page.get_by_role("link", name="ResourceHub").click()
-    page.wait_for_timeout(300)
-    record_property("after a press on ResourceHub", page.locator("main").inner_text().replace("\n", " "))
-    assert page.get_by_label("Password").count() == 0
-    expect(page.get_by_role("heading", name="This page did not load.")).to_be_visible()
-    page.unroute("**/api/me")
-    press(page, "Try again")
-    expect(page.locator("h1")).to_have_text("Explore")
     assert page.problems == []
 
 

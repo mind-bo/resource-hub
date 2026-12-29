@@ -1,4 +1,4 @@
-title = "Challenge 15, event-driven architecture"
+title = "Challenge 16, timeouts and circuit breakers"
 
 [groups.lists]
 files = ["test_lists.py"]
@@ -16,6 +16,11 @@ needs = ["docker"]
 files = ["test_browser.py"]
 needs = ["docker", "chrome"]
 
+[groups.breaker]
+files = ["test_breaker.py", "test_shared.py"]
+needs = ["docker"]
+alone = true
+
 [groups.rest]
 needs = ["docker"]
 
@@ -23,6 +28,128 @@ needs = ["docker"]
 files = ["test_container.py"]
 needs = ["docker", "chrome"]
 alone = true
+
+[[checks]]
+name = "Confirming, whatever hangs"
+test = "test_container.py::test_confirming_meets_qr_04_whatever_hangs"
+done = "In containers. Three people raced for 60 drills, while 60 others searched. The mail server, the cache or both replicas were frozen, then all four. Then each search by words took 3 seconds for every item, and at last all of it together."
+expected = "95% of the answers to a booking in less than 500 ms each time (QR-04), and one winner in each round. Slow searches are refused."
+
+[[checks]]
+name = "What a person reads: a search"
+test = "test_browser.py::test_a_search_that_is_refused_says_why"
+done = "In Chrome at 390 and 1280 px. Ben had a list of four drills. Then every search was refused, as when all places are taken, and he searched for a tent. He waited 5 seconds, pressed Try again, and later Search."
+expected = "In yellow: the server's sentence, and that the list is from before. All lines and the typed word stay, and on a phone the form stays open. The page asks nothing by itself. Later the tent is there, and no message."
+pictures = ["search-refused-phone"]
+
+[[checks]]
+name = "What a person reads: no first list"
+test = "test_browser.py::test_the_first_list_is_refused_and_the_form_is_there"
+done = "In Chrome at 390 px. Every search was refused, and Ben opened Explore. He waited 5 seconds, searched for a tent, went to an item and back, and later pressed Try again."
+expected = "The form and the sentence stand there, and nothing says that there are no items. The page asks nothing by itself. A list that never came is not kept for the way back. Try again shows the list."
+pictures = ["explore-refused-phone"]
+
+[[checks]]
+name = "What a person reads: half of Activity"
+test = "test_browser.py::test_one_half_of_activity_is_refused"
+done = "In Chrome at 390 px. Ben had a finished loan. Once his past lending was refused, and once the log. Then both."
+expected = "The refused half has the sentence and Try again, the other one has its lines. One press asks one question. If both are refused, the page did not load."
+
+[[checks]]
+name = "A whole loan with a full share"
+test = "test_browser.py::test_pickup_and_return_does_not_need_the_history"
+done = "In Chrome. Search, Activity and Past were refused all the time. Ben asked for the drill, Ana approved it and handed it over, Ben said that it is back, and Ana acknowledged and inspected it."
+expected = "Everything works from the page. Nothing is said about the past, and no message about a fault appears. The loan is Returned."
+
+[[checks]]
+name = "What a person reads: every other place"
+test = "test_browser.py::test_every_other_place_says_not_now_in_yellow"
+done = "In Chrome at 390 and 1280 px. Show more, the history of an item, the question whether a time is free, and the first question after a reload were refused with 503. So was a press on Send request."
+expected = "The server's sentence in yellow, and the lines stay. The question about the time says that it could not be checked. The press says No answer, and the next one works. Nobody sees the sign-in form."
+
+[[checks]]
+name = "The three states"
+test = "test_breaker.py::test_one_failure_opens_it_one_request_tries_and_one_success_closes_it"
+done = "A breaker had one failure. 40 threads asked at once: before it, during the rest, after it, and after an answer."
+expected = "All, none, one, all."
+
+[[checks]]
+name = "The one that tries dies"
+test = "test_breaker.py::test_if_the_one_that_tries_dies_another_one_tries_after_one_more_rest"
+done = "After a rest one request was let through, and never came back. Three times."
+expected = "One request in each rest."
+
+[[checks]]
+name = "Redis is silent"
+test = "test_shared.py::test_while_redis_hangs_one_request_a_second_waits_for_it_and_no_other"
+done = "20 threads asked for 3.5 seconds without a pause, and Redis took every connection and never answered."
+expected = "One request in each second waits. The others go on at once."
+
+[[checks]]
+name = "What opens the breaker of a database"
+test = "test_breaker.py::test_silence_opens_it"
+done = "A shard took a question and said nothing for longer than any limit of its own."
+expected = "Open, and the next question is refused in less than 50 ms."
+
+[[checks]]
+name = "What does not: a refusal, or a question given up"
+test = "test_breaker.py::test_a_question_that_the_database_refuses_or_gives_up_does_not_open_it"
+done = "One question was for a table that is not there. Another one took longer than a second."
+expected = "Closed."
+
+[[checks]]
+name = "What does not: a line that breaks"
+test = "test_breaker.py::test_a_line_that_breaks_does_not_open_it"
+done = "The connection was ended in the middle of a transaction."
+expected = "Closed. The next question gets another connection."
+
+[[checks]]
+name = "What does not: a lock"
+test = "test_breaker.py::test_a_wait_for_a_lock_does_not_open_it"
+done = "Somebody else held the table for longer than anybody waits."
+expected = "Closed."
+
+[[checks]]
+name = "What does not: a full pool"
+test = "test_breaker.py::test_a_full_pool_does_not_open_it"
+done = "All connections of the copy were in use, and one more request came."
+expected = "Closed."
+
+[[checks]]
+name = "people is silent"
+test = "test_breaker.py::test_people_is_not_waited_for_without_an_end"
+done = "20 threads asked people at once, and it said nothing. Then one more asked."
+expected = "Everybody is told when the limit of 4 seconds is over, and the next one at once."
+
+[[checks]]
+name = "A slow search"
+test = "test_breaker.py::test_the_database_gives_up_a_slow_search_and_the_person_is_told"
+done = "Each search by words took 20 seconds for every item. Cal searched for a drill."
+expected = "The person has the sentence after a second, and nothing goes on in the database."
+
+[[checks]]
+name = "The share"
+test = "test_breaker.py::test_confirming_stays_quick_while_many_search"
+done = "60 people searched at one copy without a pause, and every search was slow. Meanwhile ten requests were approved."
+expected = "No approval takes 2 seconds, although all searches are refused."
+
+[[checks]]
+name = "Without the share"
+test = "test_breaker.py::test_without_a_share_the_searches_take_every_thread"
+done = "The same with 1,000 places for searches."
+expected = "Longer than a second. The limit of one second for each search is not enough."
+
+[[checks]]
+name = "The mail server is silent"
+test = "test_jobs.py::test_while_the_mail_server_rests_letters_wait_and_looks_do_not"
+done = "Nine letters waited in two shards, and the mail server never answered. A deadline passed. Then the server was well again."
+expected = "One letter tries, and one more after the rest. The deadline is kept meanwhile. Afterwards every letter comes, none twice."
+
+[[checks]]
+name = "Whoever waits asks less"
+test = "test_breaker.py::test_whoever_waits_for_a_bucket_does_not_ask_all_the_time"
+done = "The bucket of the drill was between two shards for longer than anybody waits. One request looked for it."
+expected = "Between 8 and 25 questions in the 2 seconds."
 
 [[checks]]
 name = "The history is the original"
@@ -148,7 +275,7 @@ expected = "All 50 are confirmed, 95% of them in less than 500 ms. Every letter 
 name = "An email outage in one process"
 test = "test_jobs.py::test_an_email_outage_does_not_stop_borrowing"
 done = "The mail server was stopped, refused everything, or took the call and said nothing. Ben collected the drill in that time, and time passed."
-expected = "Reminders come to the app, the request that nobody answered expires, and the loan begins. Later every letter arrives, once."
+expected = "Reminders come to the app, the request that nobody answered expires, and the loan begins. One letter tries, and the others keep all their tries. Later every letter arrives, once."
 
 [[checks]]
 name = "A letter, word for word"
@@ -167,7 +294,6 @@ name = "The open page"
 test = "test_browser.py::test_a_reminder_arrives_while_the_list_is_open"
 done = "In Chrome at 390 px. On Saturday at noon Ben stood on Notifications and pressed +1 hour. The worker began when the page had been drawn. Then he pressed Show them, and his letter was compared with the row."
 expected = "The page says to which address letters go. Within 5 seconds it offers the reminder, and nothing moves before he presses. The letter has the words and the time of the row."
-pictures = ["more-has-arrived-phone"]
 
 [[checks]]
 name = "What goes by email"
@@ -197,7 +323,7 @@ expected = "She is refused, and the slot is free again. The worker finds it done
 name = "A job that always fails"
 test = "test_jobs.py::test_one_bad_job_does_not_block_the_others_and_is_given_up_in_the_end"
 done = "The mail server took no letter for Ben. After 40 tries, python jobs.py was asked. Then he could be reached again, and the job was tried with --again."
-expected = "The letters of the others go out at once. His job is given up and shown without his address, and in the end it is sent."
+expected = "The letters of the others go out at once, and the breaker for the mail server stays closed. His job is given up and shown without his address, and in the end it is sent."
 
 [[checks]]
 name = "Jobs of a bucket that moves"
@@ -275,14 +401,14 @@ expected = "No answer is wrong. Without the count some are, which shows that the
 name = "One shard away"
 test = "test_container.py::test_one_shard_is_away_and_the_other_goes_on"
 done = "Shard 2 was stopped, and in another run frozen. Many people asked for its items. Meanwhile Ben borrowed 20 items of shard 1, and after each booking a search and his activity were asked for."
-expected = "All 20 are booked, and every list carries the note. When the shard is back, lists are whole again."
+expected = "All 20 are booked, 95% of them in less than 500 ms, and every list carries the note. When the shard is back, lists are whole again."
 
 [[checks]]
 name = "What a person reads"
 test = "test_browser.py::test_only_a_list_that_lacks_something_says_so"
 done = "In Chrome at 390 px. Ben had three requests and three unread notifications of the drill, and the tent is his. Then the database with the drill was away, and he opened every screen. Later it was back, and he pressed Try again."
 expected = "The note stands on the six lists and on no other screen. No screen says that he has nothing, and the count stays at 3. Try again shows all three requests, without the note."
-pictures = ["list-lacks-items-phone", "nothing-to-show-phone"]
+pictures = ["list-lacks-items-phone"]
 
 [[checks]]
 name = "A part goes and comes back"
@@ -294,7 +420,7 @@ expected = "The note stays with a list that lacks something, also after Back. No
 name = "One item away"
 test = "test_browser.py::test_an_item_that_cannot_be_reached_and_one_that_can"
 done = "In Chrome. The database of the drill was away. Cal opened its page in one tab, pressed Send request for it in another, and asked for the tent in a third. When the database was back, he pressed again."
-expected = "The page did not load, and the press has no answer. The tent can be requested all the while. Later there is one reservation of the drill."
+expected = "The page says that the data cannot be reached, with Try again and a link to Explore, and the press has no answer. The tent can be requested all the while. Later there is one reservation of the drill."
 
 [[checks]]
 name = "One notification"
@@ -396,7 +522,7 @@ expected = "No answer fails, and a few take longer than 0.4 seconds. Afterwards 
 name = "One copy reaches only the replicas"
 test = "test_replica.py::test_a_copy_that_reaches_only_the_replica_says_so"
 done = "The line between one of two copies and the main databases was cut, once to all three and once only to people. Its lines to the replicas were still there. Ben asked it for the items, the drill, his activity, his past borrowings and his account, and then asked the other copy."
-expected = "503 with a sentence, and nothing from the replicas. The other copy answers all of it. When the line is back, so are the answers, and Ben is still signed in."
+expected = "503 with a sentence, and nothing from the replicas. The other copy answers all of it. When the line is back and each breaker has rested, so are the answers, and Ben is still signed in."
 
 [[checks]]
 name = "A shard stopped, and its replica"
@@ -525,12 +651,6 @@ done = "Ben had no request left and loaded the page anew. He pressed Try again a
 expected = "No sign-in form. The early press does not make the wait longer, and the later one shows his screen."
 
 [[checks]]
-name = "Another way on after a reload without an answer"
-test = "test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out"
-done = "Ben loaded the page anew, and the question who he is got no answer. Then he pressed \"ResourceHub\" at the top, and not \"Try again\"."
-expected = "The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in."
-
-[[checks]]
 name = "What the page asks by itself"
 test = "test_browser.py::test_a_refused_check_of_a_time_is_no_red_message"
 done = "Ben had no request left and chose two times. The page asked if they are free, and for the count, and got neither. Then he pressed Send request, and once more after the seconds in the sentence."
@@ -624,7 +744,7 @@ expected = "No failed screen, one reservation, and he is still signed in."
 name = "No people, seen from the page"
 test = "test_browser.py::test_the_page_without_a_database"
 done = "people refused every connection, and both shards were there. Ben pressed Send request in one tab, and loaded My borrowing anew in another. Then the database was there again."
-expected = "After 3 seconds he reads that the page still waits, and after four tries No answer. The other tab says that the page did not load, and shows no sign-in form. When people is back, Try again shows the screen, and the same press sends the same key: one reservation."
+expected = "After 3 seconds he reads that the page still waits, and after four tries No answer. The other tab says that the data cannot be reached, with Try again, and shows no sign-in form. When people is back, Try again shows the screen, and the same press sends the same key: one reservation."
 pictures = ["page-failed-phone"]
 
 [[checks]]

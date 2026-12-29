@@ -32,16 +32,34 @@ def test_a_hanging_redis_costs_a_tenth_of_a_second_and_then_nothing_for_a_second
     assert len(slow) == 3 and max(slow) < 0.2
 
 
+def test_while_redis_hangs_one_request_a_second_waits_for_it_and_no_other(deaf, record_property):
+    """In Challenge 15, everybody who came at the end of the second waited together."""
+    shared, times, over = Shared(deaf), [], time.monotonic() + 3.5
+    shared.ask(lambda redis: redis.get("a"))
+
+    def person():
+        while time.monotonic() < over:
+            began = time.monotonic()
+            assert shared.ask(lambda redis: redis.get("a")) is None
+            times.append(time.monotonic() - began)
+            time.sleep(0.001)
+    at_once(*[person] * 20)
+    waited = sum(t > 0.09 for t in times)
+    record_property("requests", len(times))
+    record_property("waited", waited)
+    assert waited == 3
+
+
 def test_the_log_has_one_line_when_it_goes_and_one_when_it_is_back(new_url, tmp_path, monkeypatch):
-    monkeypatch.setattr("shared.LEAVE_ALONE", 0)
+    monkeypatch.setattr("shared.REST", 0)
     shared = Shared(cache_of(new_url()))
     good, bad = shared.redis, Shared(NOBODY).redis
     with tracing(Log(tmp_path / "x.log")) as id:
         for shared.redis in [good, bad, bad, bad, good, good]:
             shared.ask(lambda redis: redis.get("a"))
     log = list(read(tmp_path / "x.log"))
-    assert [line["event"] for line in log] == ["cache-away", "cache-back"]
-    assert "Redis did not answer (ConnectionError), so go on without it" in explain(log, id)
+    assert [line["event"] for line in log] == ["opened", "closed"]
+    assert "cache did not answer (ConnectionError), so leave it alone for 0 s" in explain(log, id)
 
 
 @pytest.mark.parametrize("fault", ["stopped", "hanging"])
@@ -106,7 +124,7 @@ def test_redis_that_is_full_throws_out_and_goes_on(new_url):
         recent = Recent(shared, SystemClock())
         for n in range(300):
             assert recent.page(f"EQ-{n}", lambda: "x" * 100_000) == "x" * 100_000
-        assert shared.redis.info("stats")["evicted_keys"] > 0 and not shared.away
+        assert shared.redis.info("stats")["evicted_keys"] > 0 and not shared.breaker.open
     finally:
         for name in ("maxmemory", "maxmemory-policy"):
             shared.redis.config_set(name, limits[name])

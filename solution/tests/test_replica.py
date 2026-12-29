@@ -13,12 +13,13 @@ import pytest
 
 import lists
 from clock import TestClock
+from database import REST
 from explain import explain, read, summary
 from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes, in_shards, open_database, urls_of
 from history import History
 from log import Log, tracing
 from main import build
-from models import Member
+from models import Member, TooBusy
 from replica import Replica
 from storage import insert, item_number, to_row
 from test_api import RESERVE
@@ -459,6 +460,10 @@ def test_a_copy_that_reaches_only_the_replica_says_so(new_url, replica, tmp_path
         record_property("answers of the other copy meanwhile", ", ".join(map(str, others)))
         assert others == {200}
         line.cut = None
+        back = time.monotonic()
+        while {ben.get(path).status_code for path in paths} != {200}:               # until each breaker has rested, and one request tried
+            assert time.monotonic() - back < REST + 2
+            time.sleep(0.1)
         after = {ben.get(path).status_code for path in paths}                       # still signed in, and nothing was started again
         record_property("answers when the line is back", ", ".join(map(str, after)))
         assert after == {200}
@@ -474,7 +479,7 @@ def deaf():
 
 @pytest.mark.parametrize("fault", ["stopped", "hanging"])
 def test_replicas_that_do_not_answer_cost_one_request_half_a_second_each(new_url, deaf, fault, monkeypatch, tmp_path):
-    monkeypatch.setattr("replica.LEAVE_ALONE", 2)
+    monkeypatch.setattr("database.REST", 2)
     app = demo_app(new_url(), replica_urls=[deaf if fault == "hanging" else "postgresql://x:y@127.0.0.1:1/x"] * 2, log=tmp_path / "x.log")
     with running(app) as address:
         cal, times, over = Person(address, "cal@example.com"), [], time.monotonic() + 7
@@ -485,7 +490,7 @@ def test_replicas_that_do_not_answer_cost_one_request_half_a_second_each(new_url
                 began = time.monotonic()
                 assert cal.get("/api/past").status_code == 200
                 times.append(time.monotonic() - began)
-        at_once(*[look] * 5)
+        at_once(*[look] * 4)                                    # one less than may search at once: a place comes back a moment late
     slow = [t for t in times if t > 0.4]
     assert max(times) < 1.5 and len(slow) <= 6 and len(times) > 100
     assert summary(list(read(tmp_path / "x.log"))).count("(away)") == 1
@@ -494,11 +499,28 @@ def test_replicas_that_do_not_answer_cost_one_request_half_a_second_each(new_url
 def test_a_replica_that_freezes_during_a_question(two, replica, follower):
     """It took the question and never answers. Two seconds later the main one does, and the broken line is not used again."""
     [app] = two(count=1)
-    slow = lambda lists: lists.database.ask("SELECT 7 AS n FROM (SELECT pg_sleep(CASE WHEN pg_is_in_recovery() THEN 5 ELSE 0 END)) x")
+    freezes = lambda lists: lists.database.ask("SELECT 7 AS n FROM (SELECT pg_sleep(CASE WHEN pg_is_in_recovery() THEN 5 ELSE 0 END)) x")
+    who_answers = lambda: drills(app).read(OTHER, lambda lists: lists.database.ask("SELECT pg_is_in_recovery() AS r"))[0][0]["r"]
     began = time.monotonic()
-    assert drills(app).read(OTHER, slow) == ([{"n": 7}], True)
-    assert 1.9 < time.monotonic() - began < 2.4 and not drills(app).away     # only slow, for all we know
-    assert drills(app).read(OTHER, lambda lists: lists.database.ask("SELECT pg_is_in_recovery() AS r")) == ([{"r": True}], True)
+    assert drills(app).read(OTHER, freezes) == ([{"n": 7}], True)
+    assert 1.9 < time.monotonic() - began < 2.4 and drills(app).replica.database.breaker.open
+    assert not who_answers()                                                # the main one, at once
+    drills(app).replica.database.breaker.again_at = 0
+    assert who_answers() and not drills(app).replica.database.breaker.open
+
+
+def test_a_question_that_is_too_slow_for_the_replica_is_not_asked_again_at_the_main_one(two, replica):
+    """The replica is well and says so: it gives the question up after a second. The main one has the same data, and would take as long."""
+    [app] = two(count=1)
+    asked = []
+
+    def slow(lists):
+        asked.append(lists)
+        with lists.database.reading() as db:
+            db.execute("SELECT pg_sleep(5)")
+    with pytest.raises(TooBusy):
+        drills(app).read(OTHER, slow)
+    assert asked == [drills(app).replica] and not drills(app).replica.database.breaker.open
 
 
 def test_a_question_that_the_replica_gives_up(two, replica, tmp_path):
@@ -525,7 +547,7 @@ def test_a_question_that_the_replica_gives_up(two, replica, tmp_path):
     try:
         with tracing(Log(tmp_path / "x.log")) as id:
             answer, complete = drills(app).read(OTHER, question)
-        assert answer == [{"n": 1}] and complete and not drills(app).away
+        assert answer == [{"n": 1}] and complete and not drills(app).replica.database.breaker.open
         assert "read from shard 2 itself, because its replica gave up on the question" in explain(list(read(tmp_path / "x.log")), id)
     finally:
         with psycopg.connect(f"{replica.address}/postgres", autocommit=True) as db:

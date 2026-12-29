@@ -41,10 +41,10 @@ def step(line: dict) -> str:
             return f"checked the password for {who or 'an email without an account'}: {'right' if right else 'wrong'}"
         case {"event": "cache", "kept": kept}:
             return "found a kept answer in the cache" if kept else "no kept answer, so ask the database"
-        case {"event": "cache-away", "error": error}:
-            return f"Redis did not answer ({error}), so go on without it"
-        case {"event": "cache-back"}:
-            return "Redis answers again"
+        case {"event": "opened", "part": part, "error": error, "rest": rest}:
+            return f"{part} did not answer ({error}), so leave it alone for {rest} s"
+        case {"event": "closed", "part": part}:
+            return f"{part} answers again"
         case {"event": "read", "database": shard, "where": "replica", "age": age}:
             return f"read from the replica of {shard}, " + ("which had everything" if not age else f"{age} s behind at most")
         case {"event": "read", "database": shard, "why": why}:
@@ -53,16 +53,8 @@ def step(line: dict) -> str:
                 "away": "did not answer", "gave up": "gave up on the question"}[why]
         case {"event": "moved", "database": shard, "bucket": bucket}:
             return f"{shard} no longer has bucket {bucket}, so ask every shard which it has"
-        case {"event": "shard-away", "database": shard}:
-            return f"{shard} did not answer, so go on without it"
-        case {"event": "shard-back", "database": shard}:
-            return f"{shard} answers again"
         case {"event": "missing", "buckets": buckets}:
             return f"no answer about {buckets} of 1,000 buckets, so the list says that it lacks some items"
-        case {"event": "replica-away"}:
-            return "the replica did not answer, so go on without it"
-        case {"event": "replica-back"}:
-            return "the replica answers again"
         case {"event": "searched", "lines": lines}:
             return f"the database found {lines} lines"
         case {"event": "began", "database": database}:

@@ -1,22 +1,25 @@
 """Three copies of the program, one slot. How often is it promised to two people? Needs the demo:
 
-python twice.py [--rounds 100] [--at ADDRESS ...]"""
+python twice.py [--rounds 100] [--searching 60] [--at ADDRESS ...]"""
 import argparse
 import json
 import os
+import random
 import time
 import urllib.error
 import urllib.request
 import uuid
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from http.client import HTTPException
 from itertools import combinations
-from threading import Barrier
+from threading import Barrier, Event, Thread
 
 import psycopg
 
+from explain import faster_than
 from main import DEMO_PASSWORD, DETROIT, PEOPLE_URL, SHARD_URLS
 from models import Category, overlaps
 
@@ -45,18 +48,20 @@ class Person:
             request = urllib.request.Request(self.addresses[0] + path, body and json.dumps(body).encode(), method=method, headers={
                 "Content-Type": "application/json", "Idempotency-Key": key, "Cookie": self.cookie})
             try:
-                answer = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10)
-            except urllib.error.HTTPError as refusal:
-                answer = refusal
+                try:
+                    answer = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10)
+                except urllib.error.HTTPError as refusal:
+                    answer = refusal
+                with answer:
+                    text = answer.read()                                # a copy that is killed now has sent half an answer, and that is none
             except (OSError, HTTPException):
                 answer = None
             if answer and "Retry-After" in answer.headers:             # we ask more than a person would. Wait as we are told
                 time.sleep(int(answer.headers["Retry-After"]))
                 continue
             if answer and answer.status < 500:
-                with answer:
-                    self.cookie = answer.headers.get("Set-Cookie", self.cookie).split(";")[0]
-                    return answer.status, json.load(answer), answer.headers["X-Request-ID"]
+                self.cookie = answer.headers.get("Set-Cookie", self.cookie).split(";")[0]
+                return answer.status, json.loads(text), answer.headers["X-Request-ID"]
             if time.monotonic() > over:
                 raise SystemExit(f"{self.name} got no answer for 30 seconds.")
             self.again += 1
@@ -84,19 +89,51 @@ def prepare(addresses: list[str], drills: int) -> list[str]:
     return codes
 
 
-def race(addresses: list[str], drills: list[str]) -> tuple[list[list[tuple[int, dict, str]]], int]:
+def race(addresses: list[str], drills: list[str], took: list[float] | None = None) -> tuple[list[list[tuple[int, dict, str]]], int]:
     """One round for each drill: three people at different copies borrow it now, until 5 PM.
-    Returns their answers, and how often somebody had to ask again."""
+    Returns their answers, and how often somebody had to ask again. Adds to took how long each one waited, in milliseconds."""
     people = [Person(name, addresses[n % len(addresses):] + addresses[:n % len(addresses)]) for n, name in enumerate(NAMES)]
     start = Barrier(len(people))
 
     def borrow(person: Person, drill: str) -> tuple[int, dict, str]:
         start.wait()                                # all are ready, so go
-        return person.ask("POST", f"/api/items/{drill}/reservations", BORROW_NOW)
+        began = time.perf_counter()
+        answer = person.ask("POST", f"/api/items/{drill}/reservations", BORROW_NOW)
+        if took is not None:
+            took.append((time.perf_counter() - began) * 1000)
+        return answer
 
     with ThreadPoolExecutor(len(people)) as threads:
         rounds = [list(threads.map(borrow, people, [drill] * len(people))) for drill in drills]
     return rounds, sum(person.again for person in people)
+
+
+@contextmanager
+def searching(addresses: list[str], count: int):
+    """So many people search meanwhile, each for other words, so the cache cannot help. Gives what they were told, and how often."""
+    eve, over, told = Person("Eve", addresses), Event(), Counter()
+    web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def search(n: int) -> None:
+        while not over.wait(random.uniform(0.25, 0.75)):
+            path = f"{addresses[n % len(addresses)]}/api/items?name=drill%20{random.randrange(10**9)}"
+            try:
+                with web.open(urllib.request.Request(path, headers={"Cookie": eve.cookie}), timeout=10):
+                    told["answered"] += 1
+            except urllib.error.HTTPError as error:
+                told[f"told to try again ({error.code})"] += 1
+            except OSError:
+                told["no answer for 10 seconds"] += 1
+    threads = [Thread(target=search, args=[n]) for n in range(count)]
+    for thread in threads:
+        thread.start()
+    time.sleep(5 * (count > 0))                     # until all of them are at it
+    try:
+        yield told
+    finally:
+        over.set()
+        for thread in threads:
+            thread.join()
 
 
 def winners(rounds: list) -> Counter:
@@ -138,16 +175,22 @@ def not_saved(urls: list[str], rounds: list) -> list[str]:
 def main() -> None:
     options = argparse.ArgumentParser()
     options.add_argument("--rounds", type=int, default=100)
+    options.add_argument("--searching", type=int, default=0, metavar="PEOPLE", help="so many others search all the time")
     options.add_argument("--at", nargs="+", metavar="ADDRESS", default=["http://127.0.0.1:8000"],
                          help="the door, or several copies: then each person starts at another one")
     given = options.parse_args()
     urls = [os.environ.get("PEOPLE_URL", PEOPLE_URL), *os.environ.get("SHARD_URLS", SHARD_URLS).split()]
     drills = prepare(given.at, given.rounds)
     print(f"{drills[0]} to {drills[-1]} are free. Go.", flush=True)
-    rounds, again = race(given.at, drills)
+    took = []
+    with searching(given.at, given.searching) as told:
+        rounds, again = race(given.at, drills, took)
     count = winners(rounds)
     print(f"{len(rounds)} rounds, {len(NAMES)} people each. Confirmed: nobody {count[0]}, one {count[1]}, more {count[2] + count[3]}")
     print(f"Asked again after no answer: {again} times")
+    print(f"Time to be told yes or no (QR-04: 95% under 500 ms): median {faster_than(took, 0.5):,.0f} ms, 95% {faster_than(took, 0.95):,.0f} ms, longest {max(took):,.0f} ms")
+    if given.searching:
+        print(f"{given.searching} people searched: " + (", ".join(f"{count:,} {what}" for what, count in told.most_common()) or "none got an answer"))
     print(f"In the shards: promised twice {len(promised_twice(urls))}, told but not saved {len(not_saved(urls, rounds))}")
     print(f"\nThe last round, {drills[-1]}:")
     for name, (_, answer, id) in zip(NAMES, rounds[-1]):

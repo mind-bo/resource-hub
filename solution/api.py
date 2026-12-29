@@ -2,7 +2,8 @@
 import json
 import os
 import secrets
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from dataclasses import astuple, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,7 +29,7 @@ from lists import Filters, Page
 from log import Log, mark, note, note_failure
 from members import Members
 from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
-                    Reservation, ReservationKind, ReservationState, TooManyTries, TooOften)
+                    Reservation, ReservationKind, ReservationState, TooBusy, TooManyTries, TooOften)
 from notifications import Notifications
 from sessions import SESSION_LENGTH, Sessions
 from text import show_next
@@ -37,7 +38,8 @@ from views import STRANGER, Views
 
 WEB = Path(__file__).parent / "web"
 
-STATUS = {NotSignedIn: 401, NotAllowed: 403, NotFound: 404, NotUnderstood: 422, TooManyTries: 429, TooOften: 429}
+STATUS = {NotSignedIn: 401, NotAllowed: 403, NotFound: 404, NotUnderstood: 422, TooManyTries: 429, TooOften: 429, TooBusy: 503}
+SEARCHES_AT_ONCE = 5            # in one copy, of its 40 threads and 10 connections to each database. The rest is for everything else
 STATE_OF_THINGS = 409           # every other refusal: the request is fine, and it does not fit right now
 
 
@@ -246,6 +248,18 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
         limit.count(who or visitor(request))
         return who
 
+    places = threading.BoundedSemaphore(SEARCHES_AT_ONCE)
+
+    def in_the_share() -> Iterator[None]:
+        """Searches, Activity and Past can be slow, and no booking needs them. So they never have more than their share."""
+        if not places.acquire(blocking=False):
+            raise TooBusy("Many people are searching at this moment. Try again in a few seconds.")
+        try:
+            yield
+        finally:
+            places.release()
+
+    share = [Depends(in_the_share)]
     app = FastAPI(title="ResourceHub", dependencies=[Depends(from_our_pages), Depends(counted)], max_body_size=64 * 1024)
     show = Views(members)
 
@@ -354,7 +368,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
     # --- looking ---
 
-    @app.get("/api/items")
+    @app.get("/api/items", dependencies=share)
     def search(who: Who, response: Response, name: str = "", category: Category | None = None, area: str = "",
                start: NaiveDatetime | None = None, end: NaiveDatetime | None = None,
                available_now: bool = False, after: After = None) -> dict:
@@ -398,7 +412,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
             return {"free": later == begin and desk.is_available(begin, until),
                     "next_free": show.period(next_free, desk.item.time_zone)}
 
-    @app.get("/api/items/{code}/activity")
+    @app.get("/api/items/{code}/activity", dependencies=share)
     def item_activity(who: Who, response: Response, code: str, after: After = None) -> dict:
         catalog.must_exist(code)
         catalog.apply_deadlines(who)            # a deadline is in the history once it is saved
@@ -429,14 +443,14 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
         waiting = [r for records in each_desk(codes, lambda desk: show.records(desk, who)) for r in records["reservations"] if r["state"] == ReservationState.PENDING]
         return sorted(waiting, key=lambda r: r["approval_deadline"])
 
-    @app.get("/api/activity")
+    @app.get("/api/activity", dependencies=share)
     def activity(who: Who, response: Response, after: After = None) -> dict:
         catalog.apply_deadlines(who)
         page, found = lists.activity(who, after=after)
         mind_the_gap(response, found)
         return shown(page, views.entry)
 
-    @app.get("/api/past")
+    @app.get("/api/past", dependencies=share)
     def past(who: Who, response: Response, after: After = None) -> dict:
         catalog.apply_deadlines(who)
         page, found = lists.past(who, after)

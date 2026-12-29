@@ -1,46 +1,195 @@
-# Challenge 15, event-driven architecture: what was done and what happened
+# Challenge 16, timeouts and circuit breakers: what was done and what happened
 
 Written by `run.py`. Every value under "Happened" was recorded by the test while it ran.
 
-Code e3caa5f3a9b6. First group begun 2026-12-28 22:53 UTC, last group 2026-12-28 23:27 UTC.
+Code 78bc8008c1ba. First group begun 2026-12-28 22:48 UTC, last group 2026-12-28 23:16 UTC.
 Python 3.13.18, Linux, 4 processors.
 
-## 1. The history is the original
+## 1. Confirming, whatever hangs
+
+- **Done:** In containers. Three people raced for 60 drills, while 60 others searched. The mail server, the cache or both replicas were frozen, then all four. Then each search by words took 3 seconds for every item, and at last all of it together.
+- **Expected:** 95% of the answers to a booking in less than 500 ms each time (QR-04), and one winner in each round. Slow searches are refused.
+- **Happened, mail frozen:** median in ms: 25; 95% in ms: 54; longest in ms: 77; won: 60 of 60 rounds have one winner; what the searches were told: 920 answered
+- **Happened, cache frozen:** median in ms: 28; 95% in ms: 71; longest in ms: 132; won: 60 of 60 rounds have one winner; what the searches were told: 997 answered
+- **Happened, both replicas frozen:** median in ms: 25; 95% in ms: 53; longest in ms: 71; won: 60 of 60 rounds have one winner; what the searches were told: 88 told to try again (503), 800 answered
+- **Happened, all four frozen:** median in ms: 21; 95% in ms: 46; longest in ms: 125; won: 60 of 60 rounds have one winner; what the searches were told: 90 told to try again (503), 778 answered
+- **Happened, searches slow:** median in ms: 22; 95% in ms: 47; longest in ms: 62; won: 60 of 60 rounds have one winner; what the searches were told: 710 told to try again (503)
+- **Happened, all four frozen and searches slow:** median in ms: 20; 95% in ms: 62; longest in ms: 125; won: 60 of 60 rounds have one winner; what the searches were told: 733 told to try again (503)
+- **Test:** `test_container.py::test_confirming_meets_qr_04_whatever_hangs`, passed
+
+## 2. What a person reads: a search
+
+- **Done:** In Chrome at 390 and 1280 px. Ben had a list of four drills. Then every search was refused, as when all places are taken, and he searched for a tent. He waited 5 seconds, pressed Try again, and later Search.
+- **Expected:** In yellow: the server's sentence, and that the list is from before. All lines and the typed word stay, and on a phone the form stays open. The page asks nothing by itself. Later the tent is there, and no message.
+- **Happened, phone:** the message: Not searched. Below is the list from before. Many people are searching at this moment. Try again in a few seconds. Try again Request dabbe5375b614bf6; lines on the screen: 4; questions sent without a press: 0
+- **Happened, desktop:** the message: Not searched. Below is the list from before. Many people are searching at this moment. Try again in a few seconds. Try again Request bbec912e308c4adb; lines on the screen: 4; questions sent without a press: 0
+- **Test:** `test_browser.py::test_a_search_that_is_refused_says_why`, passed
+- ![search-refused-phone](screens/search-refused-phone.png)
+
+## 3. What a person reads: no first list
+
+- **Done:** In Chrome at 390 px. Every search was refused, and Ben opened Explore. He waited 5 seconds, searched for a tent, went to an item and back, and later pressed Try again.
+- **Expected:** The form and the sentence stand there, and nothing says that there are no items. The page asks nothing by itself. A list that never came is not kept for the way back. Try again shows the list.
+- **Happened:** the message: This list did not load. Many people are searching at this moment. Try again in a few seconds. Request 92a60e26ee5b4123; lines on the screen: 0; questions sent without a press: 0
+- **Test:** `test_browser.py::test_the_first_list_is_refused_and_the_form_is_there`, passed
+- ![explore-refused-phone](screens/explore-refused-phone.png)
+
+## 4. What a person reads: half of Activity
+
+- **Done:** In Chrome at 390 px. Ben had a finished loan. Once his past lending was refused, and once the log. Then both.
+- **Expected:** The refused half has the sentence and Try again, the other one has its lines. One press asks one question. If both are refused, the page did not load.
+- **Happened:** the message: This list did not load. Many people are searching at this moment. Try again in a few seconds. Request ac59242ad3264555, This list did not load. Many people are searching at this moment. Try again in a few seconds. Request ccc91813698246b5; lines of the other half: 8, 1
+- **Test:** `test_browser.py::test_one_half_of_activity_is_refused`, passed
+
+## 5. A whole loan with a full share
+
+- **Done:** In Chrome. Search, Activity and Past were refused all the time. Ben asked for the drill, Ana approved it and handed it over, Ben said that it is back, and Ana acknowledged and inspected it.
+- **Expected:** Everything works from the page. Nothing is said about the past, and no message about a fault appears. The loan is Returned.
+- **Happened:** the loan: L-1 is Returned
+- **Test:** `test_browser.py::test_pickup_and_return_does_not_need_the_history`, passed
+
+## 6. What a person reads: every other place
+
+- **Done:** In Chrome at 390 and 1280 px. Show more, the history of an item, the question whether a time is free, and the first question after a reload were refused with 503. So was a press on Send request.
+- **Expected:** The server's sentence in yellow, and the lines stay. The question about the time says that it could not be checked. The press says No answer, and the next one works. Nobody sees the sign-in form.
+- **Happened, phone:** Show more: More lines could not be loaded. Many people are searching at this moment. Try again in a few seconds. Request 56ca1c714ba94aba; a screen: This page did not load. Many people are searching at this moment. Try again in a few seconds. Request fb261abe470c4986 Try again Explore; a reload: This page did not load. ResourceHub cannot reach its data. Try again: nothing is done twice. Request 9af09973247b44a4 Try again
+- **Happened, desktop:** Show more: More lines could not be loaded. Many people are searching at this moment. Try again in a few seconds. Request 8f2bfcf19f5d41ad; a screen: This page did not load. Many people are searching at this moment. Try again in a few seconds. Request 90c4a96e648849cf Try again Explore; a reload: This page did not load. ResourceHub cannot reach its data. Try again: nothing is done twice. Request 3f2ecfd137a242ef Try again
+- **Test:** `test_browser.py::test_every_other_place_says_not_now_in_yellow`, passed
+
+## 7. The three states
+
+- **Done:** A breaker had one failure. 40 threads asked at once: before it, during the rest, after it, and after an answer.
+- **Expected:** All, none, one, all.
+- **Happened:** tried: 1; refused at once: 39
+- **Test:** `test_breaker.py::test_one_failure_opens_it_one_request_tries_and_one_success_closes_it`, passed
+
+## 8. The one that tries dies
+
+- **Done:** After a rest one request was let through, and never came back. Three times.
+- **Expected:** One request in each rest.
+- **Happened:** tried: 3 in 3 rests; refused at once: 6
+- **Test:** `test_breaker.py::test_if_the_one_that_tries_dies_another_one_tries_after_one_more_rest`, passed
+
+## 9. Redis is silent
+
+- **Done:** 20 threads asked for 3.5 seconds without a pause, and Redis took every connection and never answered.
+- **Expected:** One request in each second waits. The others go on at once.
+- **Happened:** requests: 61366; waited: 3
+- **Test:** `test_shared.py::test_while_redis_hangs_one_request_a_second_waits_for_it_and_no_other`, passed
+
+## 10. What opens the breaker of a database
+
+- **Done:** A shard took a question and said nothing for longer than any limit of its own.
+- **Expected:** Open, and the next question is refused in less than 50 ms.
+- **Happened:** the breaker: open
+- **Test:** `test_breaker.py::test_silence_opens_it`, passed
+
+## 11. What does not: a refusal, or a question given up
+
+- **Done:** One question was for a table that is not there. Another one took longer than a second.
+- **Expected:** Closed.
+- **Happened:** the breaker: closed
+- **Test:** `test_breaker.py::test_a_question_that_the_database_refuses_or_gives_up_does_not_open_it`, passed
+
+## 12. What does not: a line that breaks
+
+- **Done:** The connection was ended in the middle of a transaction.
+- **Expected:** Closed. The next question gets another connection.
+- **Happened:** the breaker: closed
+- **Test:** `test_breaker.py::test_a_line_that_breaks_does_not_open_it`, passed
+
+## 13. What does not: a lock
+
+- **Done:** Somebody else held the table for longer than anybody waits.
+- **Expected:** Closed.
+- **Happened:** the breaker: closed
+- **Test:** `test_breaker.py::test_a_wait_for_a_lock_does_not_open_it`, passed
+
+## 14. What does not: a full pool
+
+- **Done:** All connections of the copy were in use, and one more request came.
+- **Expected:** Closed.
+- **Happened:** the breaker: closed
+- **Test:** `test_breaker.py::test_a_full_pool_does_not_open_it`, passed
+
+## 15. people is silent
+
+- **Done:** 20 threads asked people at once, and it said nothing. Then one more asked.
+- **Expected:** Everybody is told when the limit of 4 seconds is over, and the next one at once.
+- **Happened:** longest in seconds: 4.1; the next one in ms: 0.0
+- **Test:** `test_breaker.py::test_people_is_not_waited_for_without_an_end`, passed
+
+## 16. A slow search
+
+- **Done:** Each search by words took 20 seconds for every item. Cal searched for a drill.
+- **Expected:** The person has the sentence after a second, and nothing goes on in the database.
+- **Happened:** seconds: 1.0; the person reads: 503: That takes too long at this moment. Try again, or ask for less.; still running in the database: 0
+- **Test:** `test_breaker.py::test_the_database_gives_up_a_slow_search_and_the_person_is_told`, passed
+
+## 17. The share
+
+- **Done:** 60 people searched at one copy without a pause, and every search was slow. Meanwhile ten requests were approved.
+- **Expected:** No approval takes 2 seconds, although all searches are refused.
+- **Happened:** longest confirmation in ms: 269; searches answered: 0; searches refused: 672
+- **Test:** `test_breaker.py::test_confirming_stays_quick_while_many_search`, passed
+
+## 18. Without the share
+
+- **Done:** The same with 1,000 places for searches.
+- **Expected:** Longer than a second. The limit of one second for each search is not enough.
+- **Happened:** longest confirmation in ms: 3859
+- **Test:** `test_breaker.py::test_without_a_share_the_searches_take_every_thread`, passed
+
+## 19. The mail server is silent
+
+- **Done:** Nine letters waited in two shards, and the mail server never answered. A deadline passed. Then the server was well again.
+- **Expected:** One letter tries, and one more after the rest. The deadline is kept meanwhile. Afterwards every letter comes, none twice.
+- **Happened:** letters that tried: 1 of 9; letters that came: 18; twice: 0
+- **Test:** `test_jobs.py::test_while_the_mail_server_rests_letters_wait_and_looks_do_not`, passed
+
+## 20. Whoever waits asks less
+
+- **Done:** The bucket of the drill was between two shards for longer than anybody waits. One request looked for it.
+- **Expected:** Between 8 and 25 questions in the 2 seconds.
+- **Happened:** questions in 2 seconds: 15
+- **Test:** `test_breaker.py::test_whoever_waits_for_a_bucket_does_not_ask_all_the_time`, passed
+
+## 21. The history is the original
 
 - **Done:** 300 random steps: bookings, returns, disputes and issues of four items. Four members read all their activity and that of two items, page by page. Once from the shards, and once from the history that was made from the events.
 - **Expected:** The same lines in the same order. Different is 0.
 - **Happened:** lines: 748; different: 0
 - **Test:** `test_events.py::test_the_history_says_the_same_as_the_shards`, passed
 
-## 2. Rebuilt while people book
+## 22. Rebuilt while people book
 
 - **Done:** Three people booked all the time, with a real Kafka. The table was emptied three times and filled again from the topic, and once more at the end. Each time the tool compared it with the shards, line by line.
 - **Expected:** All the same, every time.
-- **Happened:** the tool says: 264 lines compared with the shards: all the same. 0 events are not announced yet
+- **Happened:** the tool says: 482 lines compared with the shards: all the same. 0 events are not announced yet
 - **Test:** `test_events.py::test_the_history_is_made_again_while_people_book`, passed
 
-## 3. Killed in the middle of a rebuild
+## 23. Killed in the middle of a rebuild
 
 - **Done:** The table was emptied, and there the tool died. Ana read her activity. Then the tool was run again.
 - **Expected:** She reads the same lines, from the shards. After the next run they come from the history.
 - **Happened:** lines that people read: 10 before, 10 after it was killed
 - **Test:** `test_events.py::test_a_rebuild_that_was_killed_leaves_the_originals_to_read`, passed
 
-## 4. A wrong line
+## 24. A wrong line
 
 - **Done:** In the shards, one line was changed by hand and one was deleted. Then the tool compared.
 - **Expected:** It names both items, and people go on reading the originals.
 - **Happened:** the tool says: DIFFERENT for 2 items: EQ-1001 EQ-1002. People go on reading the originals
 - **Test:** `test_events.py::test_a_wrong_line_is_found`, passed
 
-## 5. Everything twice
+## 25. Everything twice
 
 - **Done:** After 300 random steps every event was sent once more, behind the others. Then both readers lost their place and began at the start, so each had every event four times.
 - **Expected:** No second line, notice or letter.
 - **Happened:** events: 170; delivered to each reader: 680; lines: 170 before, 170 after; notices: 82 before, 82 after; letters ordered: 59 before, 59 after
 - **Test:** `test_events.py::test_every_event_delivered_twice_changes_nothing`, passed
 
-## 6. Programs killed at every point
+## 26. Programs killed at every point
 
 - **Done:** Two bookings. Each of the three programs was killed before every statement, around every commit, before and after sending, and around saving its place. After each kill it was started again.
 - **Expected:** The result is always the same as without a kill.
@@ -49,187 +198,186 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, notifier:** points: 54; results that differed: 0
 - **Test:** `test_events.py::test_killed_at_every_point`, passed
 
-## 7. Programs and Kafka killed in containers
+## 27. Programs and Kafka killed in containers
 
 - **Done:** 300 rounds with three people through the door, while buckets moved. Meanwhile the announcer, both readers and Kafka were killed in turn. At the end the lines of the history were compared with those in the shards.
 - **Expected:** Different is 0, and nobody has a notice twice.
 - **Happened:** kills: 16; lines: 905; different: 0; the tool says: 905 lines compared with the shards: all the same. 0 events are not announced yet
 - **Test:** `test_container.py::test_the_announcer_its_readers_and_kafka_are_killed_again_and_again`, passed
 
-## 8. Kafka is away
+## 28. Kafka is away
 
 - **Done:** The container of Kafka was stopped, or frozen, for 20 seconds. Ben borrowed 50 drills, and Ana handed one over. The seconds are counted from the moment when Kafka was started again, until he had all 50 notices.
 - **Expected:** All 50 are booked, 95% of them in less than 500 ms, and he sees his own changes at once. A reminder comes while Kafka is away. The notices come later, each once.
-- **Happened, stop-start:** booked: 50; 95% of confirmations, milliseconds: 25; events that waited: 102; seconds until the notice: 10.8
-- **Happened, pause-unpause:** booked: 50; 95% of confirmations, milliseconds: 23; events that waited: 102; seconds until the notice: 0.5
+- **Happened, stop-start:** booked: 50; 95% of confirmations, milliseconds: 18; events that waited: 102; seconds until the notice: 10.8
+- **Happened, pause-unpause:** booked: 50; 95% of confirmations, milliseconds: 15; events that waited: 102; seconds until the notice: 10.4
 - **Test:** `test_container.py::test_without_kafka_everything_can_be_booked_and_the_news_come_later`, passed
 
-## 9. What two people read
+## 29. What two people read
 
 - **Done:** In Chrome. Ana had Notifications open at 390 px, and every other screen at 1280 px. Ben asked for the drill, and the event was held back. Then it came, and later it came once more.
 - **Expected:** At first she reads the request, and Notifications says nothing. No screen speaks of a fault. Then the open page offers Show them, and she has one notice. The second time changes nothing.
 - **Happened:** her notices before: 0; Ana's requests: 1; her notices after: 1; after the second time: 1
 - **Test:** `test_browser.py::test_news_that_comes_a_moment_later`, passed
 
-## 10. Your own changes
+## 30. Your own changes
 
 - **Done:** Ben borrowed Ana's drill while no event was passed on. Both asked for their activity. Then the events came.
 - **Expected:** Ben has his line at once. Ana has it later.
 - **Happened:** Ben's newest line: borrowed now R-1; Ana's newest line: added W-1 EQ-1001; Ana's newest line later: borrowed now R-1
 - **Test:** `test_events.py::test_members_see_their_own_changes_at_once_and_others_a_moment_later`, passed
 
-## 11. A walk while the history catches up
+## 31. A walk while the history catches up
 
 - **Done:** Ana read the first page of her activity from the shards. Then the history had everything, and she read the other pages.
 - **Expected:** No line twice, and none missing.
 - **Happened:** lines: 48; twice: 0; missing: 0
 - **Test:** `test_events.py::test_a_walk_goes_on_when_the_history_catches_up_between_two_pages`, passed
 
-## 12. Together or not at all
+## 32. Together or not at all
 
 - **Done:** A request failed in the middle and was rolled back. Then a request and an approval went through.
 - **Expected:** The first leaves no event. The others leave one each.
 - **Happened:** new events after a change that was rolled back: 0; new events after a request and an approval: Reservation requested, Reservation confirmed
 - **Test:** `test_events.py::test_the_events_are_saved_with_the_change_or_not_at_all`, passed
 
-## 13. An event that nobody can read
+## 33. An event that nobody can read
 
 - **Done:** Four odd messages were put into the topic, in front of ten good events. Two of them are not events at all.
 - **Expected:** The log says where they are, and all ten lines behind them arrive.
 - **Happened:** the log says: nobody can read the event at partition 2, offset 0, so go on without it; lines behind it: 10
 - **Test:** `test_events.py::test_an_event_that_nobody_can_read_does_not_block_the_others`, passed
 
-## 14. What an event says
+## 34. What an event says
 
 - **Done:** A drill was borrowed, handed over and brought back, and the return was disputed. Everything that the events say was searched for the pickup code, the address, the account of the dispute and the names of both people.
 - **Expected:** None of them is found.
 - **Happened:** events: 9; secrets found: 0
 - **Test:** `test_notifications.py::test_an_event_holds_no_secret`, passed
 
-## 15. Notices made again
+## 35. Notices made again
 
 - **Done:** Ben asked for a drill in Detroit and a saw in Chicago, and Ana approved both. All notices were taken away, and an hour later the notifier began at the start of the topic.
 - **Expected:** The same notices, word for word. The time is that of the new notice, on the clock of the item.
 - **Happened:** notices: 4 before, 4 after; the saw in Chicago: Ben asks for Circular saw (EQ-1003), Sat, Jan 9, 2027, 2:00 PM to 5:00 PM. Written 2027-01-08T09:00:00-06:00, and again 2027-01-08T10:00:00-06:00
 - **Test:** `test_events.py::test_notices_made_again_from_the_events_say_the_same`, passed
 
-## 16. Events of a bucket that moves
+## 36. Events of a bucket that moves
 
 - **Done:** The bucket of the drill moved to the other shard before the announcer had come. Then Ben cancelled, and the announcer came.
 - **Expected:** No event is lost, and they are in the topic in their order.
 - **Happened:** events before: 10; events after: 10; in the topic, with one more: 1, 2, 3, 4, 5
 - **Test:** `test_events.py::test_a_bucket_moves_while_its_events_wait`, passed
 
-## 17. A job stopped halfway
+## 37. A job stopped halfway
 
 - **Done:** A worker had to end a request, remind two people and send three letters. It was killed before every statement, around every commit, and before and after sending. Each time another worker finished, and the data was compared with a run that nobody disturbed.
 - **Expected:** The data is always the same. No letter is lost, and a few come twice: a worker that dies between sending a letter and noting it leaves a job that looks undone.
 - **Happened:** points: 129; data that differed: 0; letters lost: 0; letters that came twice: 12
 - **Test:** `test_jobs.py::test_a_worker_killed_at_every_point`, passed
 
-## 18. Workers die while everybody is busy
+## 38. Workers die while everybody is busy
 
 - **Done:** Two real workers were killed at random and started again, while three people booked, the clock went on and buckets moved.
 - **Expected:** Each expiry is written once, and each notice is given once. No letter is lost, and few come twice.
-- **Happened:** workers killed: 25; expired: 63; letters: 868; lost: 0; twice: 2
+- **Happened:** workers killed: 25; expired: 62; letters: 790; lost: 0; twice: 1
 - **Test:** `test_jobs.py::test_everybody_at_once_and_workers_die_all_the_time`, passed
 
-## 19. Workers killed in containers
+## 39. Workers killed in containers
 
 - **Done:** Ben borrowed 60 drills through the door. Meanwhile both worker containers were killed again and again, and nobody collected anything.
 - **Expected:** No job is left, and every notice has its letter.
 - **Happened:** kills: 14; jobs left: 0; letters: 246; lost: 0; twice: 0
 - **Test:** `test_container.py::test_workers_are_killed_again_and_again_and_no_job_is_lost`, passed
 
-## 20. An email outage
+## 40. An email outage
 
 - **Done:** The container of the mail server was stopped, or frozen, for 20 seconds. Ben borrowed 50 drills in that time. Then it was back, and the jobs were tried again.
 - **Expected:** All 50 are confirmed, 95% of them in less than 500 ms. Every letter comes later.
-- **Happened, stop-start:** confirmed: 50; 95% in ms: 29; the tool said meanwhile: EQ-1010 email of N-1 5 tries, again in 26 s: gaierror; letters missing at the end: 0
-- **Happened, pause-unpause:** confirmed: 50; 95% in ms: 24; the tool said meanwhile: EQ-1004 email of N-1 2 tries, again in 0 s: SMTPServerDisconnected; letters missing at the end: 0
+- **Happened, stop-start:** confirmed: 50; 95% in ms: 18; the tool said meanwhile: EQ-1008 email of N-1 1 tries, again in 0 s: gaierror; letters missing at the end: 0
+- **Happened, pause-unpause:** confirmed: 50; 95% in ms: 18; the tool said meanwhile: EQ-1008 email of N-1 1 tries, again in 0 s: SMTPServerDisconnected; letters missing at the end: 0
 - **Test:** `test_container.py::test_an_email_outage_does_not_stop_borrowing`, passed
 
-## 21. An email outage in one process
+## 41. An email outage in one process
 
 - **Done:** The mail server was stopped, refused everything, or took the call and said nothing. Ben collected the drill in that time, and time passed.
-- **Expected:** Reminders come to the app, the request that nobody answered expires, and the loan begins. Later every letter arrives, once.
-- **Happened, stopped-ConnectionRefusedError:** meanwhile: loan Active, notices in the app 6, letters sent 0; letters that wait: 6; letters in the end: 6
-- **Happened, busy-SMTP:** meanwhile: loan Active, notices in the app 6, letters sent 0; letters that wait: 6; letters in the end: 6
-- **Happened, hangs-SMTPServerDisconnected:** meanwhile: loan Active, notices in the app 6, letters sent 0; letters that wait: 6; letters in the end: 6
+- **Expected:** Reminders come to the app, the request that nobody answered expires, and the loan begins. One letter tries, and the others keep all their tries. Later every letter arrives, once.
+- **Happened, stopped-ConnectionRefusedError:** meanwhile: loan Active, notices in the app 6, letters sent 0; letters that wait: 6; letters that tried: 1, 1 time; letters in the end: 6
+- **Happened, busy-SMTP:** meanwhile: loan Active, notices in the app 6, letters sent 0; letters that wait: 6; letters that tried: 1, 1 time; letters in the end: 6
+- **Happened, hangs-SMTPServerDisconnected:** meanwhile: loan Active, notices in the app 6, letters sent 0; letters that wait: 6; letters that tried: 1, 1 time; letters in the end: 6
 - **Test:** `test_jobs.py::test_an_email_outage_does_not_stop_borrowing`, passed
 
-## 22. A letter, word for word
+## 42. A letter, word for word
 
 - **Done:** A drill in Detroit and a saw in Chicago each went through one loan that was late and never came back, with all five reminders. Each letter was compared with the notice that its reader gets from the app.
 - **Expected:** The letter has the type, the words and the time of the notice, on the clock of the item, and nothing that the notice does not say.
 - **Happened:** the letter: Reminder: pickup is near (EQ-1001): Ben collects Cordless power drill (EQ-1001), Sat, Jan 9, 2027, 2:00 PM to 5:00 PM. Written Sat, Jan 9, 2027, 1:00 PM. An email can be late. Sign in to see how things stand now.; the app: Reminder: pickup is near: Ben collects Cordless power drill (EQ-1001), Sat, Jan 9, 2027, 2:00 PM to 5:00 PM. 2027-01-09T13:00:00-05:00; letters compared: 54; kinds of letter: 15; different: 0
 - **Test:** `test_jobs.py::test_a_notice_and_its_letter_say_the_same`, passed
 
-## 23. Both ways, and nobody looked
+## 43. Both ways, and nobody looked
 
 - **Done:** Ben had booked the drill for Saturday, 2 PM. The clock went to Saturday, 1 PM, and nobody opened anything.
 - **Expected:** Four letters, and the reminder is in the app.
 - **Happened:** letters: ana@example.com: Reminder: pickup is near (EQ-1001); ana@example.com: Reservation requested (EQ-1001); ben@example.com: Reminder: pickup is near (EQ-1001); ben@example.com: Reservation confirmed (EQ-1001); Ben's notices: Reservation confirmed, Reminder: pickup is near
 - **Test:** `test_container.py::test_a_reminder_comes_to_the_app_and_by_email_and_nobody_had_to_look`, passed
 
-## 24. The open page
+## 44. The open page
 
 - **Done:** In Chrome at 390 px. On Saturday at noon Ben stood on Notifications and pressed +1 hour. The worker began when the page had been drawn. Then he pressed Show them, and his letter was compared with the row.
 - **Expected:** The page says to which address letters go. Within 5 seconds it offers the reminder, and nothing moves before he presses. The letter has the words and the time of the row.
 - **Happened:** Ben reads: Times are on the clock of each item. Reminders and important updates also go to ben@example.com.; seconds until the page said so: 2.4; then Ben reads: Reminder: pickup is near / Ben collects Cordless power drill (EQ-1001), Sat, Jan 9, 2027, 2:00 PM to 5:00 PM. / Sat, Jan 9, 2027, 1:00 PM
 - **Test:** `test_browser.py::test_a_reminder_arrives_while_the_list_is_open`, passed
-- ![more-has-arrived-phone](screens/more-has-arrived-phone.png)
 
-## 25. What goes by email
+## 45. What goes by email
 
 - **Done:** Ben borrowed the drill at once, collected it and brought it back. He had a new address by the time the letters were sent.
 - **Expected:** Loan started and Loan returned are only in the app. The letters go to the new address, without pickup code and without the address of the pickup.
 - **Happened:** by email: Reservation confirmed, Return claimed; only in the app: Loan returned, Loan started; codes or addresses in letters: 0
 - **Test:** `test_jobs.py::test_what_goes_by_email_and_what_a_letter_says`, passed
 
-## 26. A frozen worker
+## 46. A frozen worker
 
 - **Done:** A worker took a look and a letter, and slept until others had done both. Then it went on.
 - **Expected:** It changes nothing and sends nothing.
 - **Happened:** letters it sent: 0; data it changed: 0
 - **Test:** `test_jobs.py::test_a_frozen_worker_wakes_up_and_does_no_harm`, passed
 
-## 27. Eight workers
+## 47. Eight workers
 
 - **Done:** Eight workers at once did the jobs of six items: 36 letters, and what was due.
 - **Expected:** Every letter once.
 - **Happened:** letters: 36; twice: 0
 - **Test:** `test_jobs.py::test_many_workers_share_the_work_and_no_job_is_done_twice`, passed
 
-## 28. No workers
+## 48. No workers
 
 - **Done:** No worker ran, and the time to collect the drill passed. Ana tried to hand it over. Then a worker came.
 - **Expected:** She is refused, and the slot is free again. The worker finds it done and tells nobody twice.
 - **Happened:** the refusal: R-1 is Expired (pickup missed), so it cannot be handed over.
 - **Test:** `test_jobs.py::test_a_deadline_counts_though_no_worker_is_there`, passed
 
-## 29. A job that always fails
+## 49. A job that always fails
 
 - **Done:** The mail server took no letter for Ben. After 40 tries, python jobs.py was asked. Then he could be reached again, and the job was tried with --again.
-- **Expected:** The letters of the others go out at once. His job is given up and shown without his address, and in the end it is sent.
+- **Expected:** The letters of the others go out at once, and the breaker for the mail server stays closed. His job is given up and shown without his address, and in the end it is sent.
 - **Happened:** the tool says: EQ-1001 email of N-2 40 tries, GIVEN UP: SMTPRecipientsRefused; other letters sent: 2; sent after --again: 1
 - **Test:** `test_jobs.py::test_one_bad_job_does_not_block_the_others_and_is_given_up_in_the_end`, passed
 
-## 30. Jobs of a bucket that moves
+## 50. Jobs of a bucket that moves
 
 - **Done:** Two drills with jobs moved to shard 1. One of the jobs was in the hands of a worker.
 - **Expected:** The jobs go with their items, and each is done once.
 - **Happened:** jobs before: shard 1: 0, shard 2: 8; jobs after: shard 1: 4, shard 2: 4
 - **Test:** `test_jobs.py::test_jobs_move_with_their_bucket`, passed
 
-## 31. A letter on its way while its bucket moves
+## 51. A letter on its way while its bucket moves
 
 - **Done:** After each of three letters was sent, and before that was noted, the bucket went to the other shard.
 - **Expected:** The note reaches the job in its new shard. No letter comes twice.
 - **Happened:** jobs before: shard 1: 0, shard 2: 4; jobs after: shard 1: 1, shard 2: 0; letters: 3, twice: 0
 - **Test:** `test_jobs.py::test_a_bucket_moves_while_the_letter_is_on_its_way`, passed
 
-## 32. The wrong clock
+## 52. The wrong clock
 
 - **Done:** A worker, a copy and both readers were started without --demo at the databases of a demo, and with --demo at real data.
 - **Expected:** They do not start, and the real data stays real.
@@ -239,108 +387,107 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, reader.py notifier:** at a demo, without --demo: This database holds a demo. Give the product one of its own.
 - **Test:** `test_jobs.py::test_a_program_with_the_wrong_clock_does_not_start`, passed
 
-## 33. One part only
+## 53. One part only
 
 - **Done:** Ben made 10 bookings through the door. Before and after each, all three Postgres servers were asked how many writing transactions they had begun.
 - **Expected:** Each booking is one transaction in the server that has the item, and none in the other two.
 - **Happened:** bookings: 10; transactions in the item's server: 10; in the other two: 0
 - **Test:** `test_container.py::test_a_booking_is_one_transaction_in_one_server`, passed
 
-## 34. A whole loan
+## 54. A whole loan
 
 - **Done:** A drill was requested, approved, handed over, brought back and inspected, and a tent was requested. The log says which database began a transaction.
 - **Expected:** One transaction for each step, in the shard of its item.
 - **Happened:** steps: 8; transactions: 8; in the shard of the item: 8
 - **Test:** `test_shards.py::test_every_change_of_a_whole_loan_opens_one_transaction_in_one_shard`, passed
 
-## 35. Moving loses nothing
+## 55. Moving loses nothing
 
 - **Done:** The program that moves a bucket was killed before every statement and around every commit. After each kill the bucket was looked for, and the program was run again.
 - **Expected:** The bucket is never in two shards. After the next run every row is there once. If the bucket was in none, its items waited.
 - **Happened:** points: 64; bucket in the old shard: 38; in none: 18; in the new one: 8; rows lost: 0
 - **Test:** `test_move_items.py::test_killed_at_every_point_and_run_again`, passed
 
-## 36. Moves under load
+## 56. Moves under load
 
 - **Done:** Eight people at two copies booked and cancelled on six items while their buckets moved 20 times. Two more read the whole catalog again and again.
 - **Expected:** What was confirmed is in the databases, once, and nothing else. No walk through the catalog has a gap or a repeat.
-- **Happened:** moves: 20; confirmed: 2928; lost: 0; twice: 0; walks: 336; walks with a gap: 0; longest booking in milliseconds: 1886
+- **Happened:** moves: 20; confirmed: 2290; lost: 0; twice: 0; walks: 236; walks with a gap: 0; longest booking in milliseconds: 1124
 - **Test:** `test_move_items.py::test_moves_under_load_lose_nothing_and_do_nothing_twice`, passed
 
-## 37. Moves in containers
+## 57. Moves in containers
 
 - **Done:** 600 rounds with three people through the door, while buckets moved and the mover was killed at random moments.
 - **Expected:** One winner in each round, and every row in the right shard at the end.
-- **Happened:** one confirmed: 600; promised twice: 0; told but not saved: 0; asked again: 0; moves: 9; killed: 6; of these between giving and taking: 0
+- **Happened:** one confirmed: 600; promised twice: 0; told but not saved: 0; asked again: 0; moves: 8; killed: 6; of these between giving and taking: 0
 - **Test:** `test_container.py::test_buckets_move_while_people_race_and_the_mover_is_killed`, passed
 
-## 38. Two movers
+## 58. Two movers
 
 - **Done:** One mover slept between two of its transactions. A second one was started.
 - **Expected:** The second one is refused. The first one finishes when it wakes up.
-- **Happened:** the second one reads: Somebody else is moving items, or a booking takes long. Try again.; the first one reads: Bucket 1 is in shard 2. 3 items with 481 other rows moved in 4.51 s.
+- **Happened:** the second one reads: Somebody else is moving items, or a booking takes long. Try again.; the first one reads: Bucket 1 is in shard 2. 3 items with 481 other rows moved in 4.47 s.
 - **Test:** `test_move_items.py::test_two_movers_at_once`, passed
 
-## 39. A frozen mover
+## 59. A frozen mover
 
 - **Done:** The mover froze in the middle of the copy. A second one did the work, and somebody changed the item. Then the first one woke up.
 - **Expected:** It has lost its locks and can write nothing.
-- **Happened:** seconds that a booking waited: 0.0; the frozen one reads: shard 2 does not answer. Run it again when it does: whatever was begun is finished or done again then.; rows it wrote: 0
+- **Happened:** seconds that a booking waited: 1.8; the frozen one reads: shard 2 does not answer. Run it again when it does: whatever was begun is finished or done again then.; rows it wrote: 0
 - **Test:** `test_move_items.py::test_a_mover_that_freezes_with_the_lock_loses_everything`, passed
 
-## 40. A late copy
+## 60. A late copy
 
 - **Done:** The drill moved to shard 1. A copy that had not heard of it booked it.
 - **Expected:** The old shard refuses, and the booking is in the new one.
 - **Happened:** asked first: shard 2; booked in: shard 1
 - **Test:** `test_shards.py::test_a_late_copy_is_refused_by_the_old_shard_and_goes_to_the_new_one`, passed
 
-## 41. Lists during a move
+## 61. Lists during a move
 
 - **Done:** One bucket went to and fro, and the list of six items was asked for 300 times. Then the same with a program that does not count the buckets of an answer.
 - **Expected:** No answer is wrong. Without the count some are, which shows that the check can fail.
-- **Happened:** answers: 300; wrong: 0; wrong without the count: 77
+- **Happened:** answers: 300; wrong: 0; wrong without the count: 80
 - **Test:** `test_move_items.py::test_no_list_lacks_an_item_or_has_it_twice_during_a_move`, passed
 
-## 42. One shard away
+## 62. One shard away
 
 - **Done:** Shard 2 was stopped, and in another run frozen. Many people asked for its items. Meanwhile Ben borrowed 20 items of shard 1, and after each booking a search and his activity were asked for.
-- **Expected:** All 20 are booked, and every list carries the note. When the shard is back, lists are whole again.
-- **Happened, stop-start:** booked: 20 of 20; lists with the note: 40 of 40; answers that took over a second: 1; longest in seconds: 3.0
-- **Happened, pause-unpause:** booked: 20 of 20; lists with the note: 40 of 40; answers that took over a second: 1; longest in seconds: 3.0
+- **Expected:** All 20 are booked, 95% of them in less than 500 ms, and every list carries the note. When the shard is back, lists are whole again.
+- **Happened, stop-start:** booked: 20 of 20; 95% in ms: 43; lists with the note: 40 of 40; answers that took over a second: 1; longest in seconds: 3.0
+- **Happened, pause-unpause:** booked: 20 of 20; 95% in ms: 27; lists with the note: 40 of 40; answers that took over a second: 1; longest in seconds: 3.0
 - **Test:** `test_container.py::test_one_shard_is_away_and_the_other_goes_on`, passed
 
-## 43. What a person reads
+## 63. What a person reads
 
 - **Done:** In Chrome at 390 px. Ben had three requests and three unread notifications of the drill, and the tent is his. Then the database with the drill was away, and he opened every screen. Later it was back, and he pressed Try again.
 - **Expected:** The note stands on the six lists and on no other screen. No screen says that he has nothing, and the count stays at 3. Try again shows all three requests, without the note.
 - **Happened:** Ben reads on My borrowing: Nothing to show right now Some items cannot be reached. What you look for may be among them. Try again; is the note there?: explore: yes; borrowing: yes; equipment: yes; requests: yes; notifications: yes; activity: yes; item/EQ-1002: no; reserve/EQ-1002: no; manage/EQ-1002: no; edit/EQ-1002: no; pickup/EQ-1002: no; activity/EQ-1002: no; new: no; profile: no; the count: 3 before, 3 while the database is away
 - **Test:** `test_browser.py::test_only_a_list_that_lacks_something_says_so`, passed
 - ![list-lacks-items-phone](screens/list-lacks-items-phone.png)
-- ![nothing-to-show-phone](screens/nothing-to-show-phone.png)
 
-## 44. A part goes and comes back
+## 64. A part goes and comes back
 
 - **Done:** In Chrome, with 52 items. The first page came while one database was away, and the second when it was back. Then the other way round, with a look at an item and back.
 - **Expected:** The note stays with a list that lacks something, also after Back. No line is there twice. If a later page lacks something, the sentence also stands beside the button.
 - **Happened:** began while a part was away: 32 of 52 items, and the note stays; a new list later: 51 of 51 tents, without the note
 - **Test:** `test_browser.py::test_pages_while_a_part_goes_and_comes_back`, passed
 
-## 45. One item away
+## 65. One item away
 
 - **Done:** In Chrome. The database of the drill was away. Cal opened its page in one tab, pressed Send request for it in another, and asked for the tent in a third. When the database was back, he pressed again.
-- **Expected:** The page did not load, and the press has no answer. The tent can be requested all the while. Later there is one reservation of the drill.
-- **Happened:** the page: This page did not load. No answer. Try again. Request 4ab34879357a4785 Try again; after the press: No answer. Your request may have arrived. Press again: it will not be done twice. Request 8bbb0fc2184545bd; the tent meanwhile: Request sent. R-1 is Pending. Ben has until Sat, Jan 9, 2027, 10:00 AM to answer. The time is not held until then.; tries: 5; reservations later: 1
+- **Expected:** The page says that the data cannot be reached, with Try again and a link to Explore, and the press has no answer. The tent can be requested all the while. Later there is one reservation of the drill.
+- **Happened:** the page: This page did not load. ResourceHub cannot reach its data. Try again: nothing is done twice. Request 54638d87e631484c Try again Explore; after the press: No answer. Your request may have arrived. Press again: it will not be done twice. Request a4399e32a275497b; the tent meanwhile: Request sent. R-1 is Pending. Ben has until Sat, Jan 9, 2027, 10:00 AM to answer. The time is not held until then.; tries: 5; reservations later: 1
 - **Test:** `test_browser.py::test_an_item_that_cannot_be_reached_and_one_that_can`, passed
 
-## 46. One notification
+## 66. One notification
 
 - **Done:** In Chrome, with 25 unread notifications of three items, each with an N-1 of its own. Ana marked the fifth as read. Then she loaded the second page, a new one arrived, and she pressed Mark these as read.
 - **Expected:** One press marks exactly one, and nothing moves. The second press marks exactly those on the page. The new one stays unread.
 - **Happened:** sent after one press: EQ-1001 N-21; unread at the server then: 24; sent after Mark these as read: 23; unread on the page: 0; unread at the server: 1
 - **Test:** `test_browser.py::test_one_notice_is_read_and_the_page_stays`, passed
 
-## 47. A listing killed in the middle
+## 67. A listing killed in the middle
 
 - **Done:** A listing got its number from people and died before or after the shard had saved it. The same key was sent three times, once with other listings in between.
 - **Expected:** One item. If it was not saved and others have been listed since, it gets a new number.
@@ -350,56 +497,56 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, after-2-EQ-1001:** the code, three times: EQ-1001, EQ-1001, EQ-1001; items of this listing: 1
 - **Test:** `test_shards.py::test_a_listing_that_died_between_the_databases_is_finished_by_its_key`, passed
 
-## 48. A question right after a kill
+## 68. A question right after a kill
 
 - **Done:** 15 times a copy was killed. Nobody asked for a moment, and then six questions came through the door.
 - **Expected:** All are answered. Whoever comes to the dead copy first waits 0.3 seconds longer.
 - **Happened:** copies killed: 15; answers: 90; of these failed: 0
 - **Test:** `test_container.py::test_the_door_answers_a_question_right_after_a_kill`, passed
 
-## 49. 5 seconds behind, and the new booking is there
+## 69. 5 seconds behind, and the new booking is there
 
 - **Done:** Seventeen containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies.
 - **Expected:** All six answers have the booking. The replica gets it about 5 seconds later.
-- **Happened:** answers with the booking: 6 of 6; seconds until the replica had it: 4.8
+- **Happened:** answers with the booking: 6 of 6; seconds until the replica had it: 4.9
 - **Test:** `test_container.py::test_with_the_replica_5_seconds_behind_a_new_booking_shows_at_once`, passed
 
-## 50. The same with the replay paused
+## 70. The same with the replay paused
 
 - **Done:** The replicas got everything and repeated nothing. Ben borrowed three drills, and asked six times after each.
 - **Expected:** The same, three times.
 - **Happened:** answers with the booking: 6 of 6, 6 of 6, 6 of 6
 - **Test:** `test_container.py::test_with_the_replay_paused_too`, passed
 
-## 51. That check can fail
+## 71. That check can fail
 
 - **Done:** Two copies, the replicas 5 seconds behind, and a program that never compares the number of the member's changes. Ben booked and asked for his lists for 6 seconds.
 - **Expected:** The booking is missing in most answers from the replica. This shows that the checks above can fail.
-- **Happened:** answers with the booking: 116 of 264
+- **Happened:** answers with the booking: 150 of 324
 - **Test:** `test_replica.py::test_that_test_without_the_number`, passed
 
-## 52. Your own change, and that of somebody else
+## 72. Your own change, and that of somebody else
 
 - **Done:** In Chrome, while the event was held back and both replicas stood still. Ben cancelled his reservation, and then both opened Activity. Ana also opened Notifications and the page of her drill. Then the event came, and she opened both again.
 - **Expected:** Ben reads his change at once. Ana's Activity and her notifications do not have it yet, but on the page of the drill her slot is free. With the event, she reads it in both.
 - **Happened:** Ben's newest line: Ben cancelled EQ-1001 · R-1; Ana's newest line: Ana approved EQ-1001 · R-1; Ana's newest line later: Ben cancelled EQ-1001 · R-1
 - **Test:** `test_browser.py::test_ben_reads_his_own_change_while_the_replica_stands_still`, passed
 
-## 53. What ended last, from two sources
+## 73. What ended last, from two sources
 
 - **Done:** Ben missed the pickup of R-1 long ago. While the event was held back and the replica stood still, Ana declined R-2, and Ben opened Pickup and return. Then only the event came, and later only the replica was up to date, after a pickup that was missed.
 - **Expected:** It never shows R-1 as the last one, and never a wrong time. As long as the two do not agree, it shows nothing about the past. When both are up to date, it shows how it ended.
 - **Happened:** while both are behind Ben reads: You have no reservation or loan of this item.; with a new history and an old past list: You have no reservation or loan of this item.; after both have caught up: Declined; with an old history and a new past list: You have no reservation or loan of this item.
 - **Test:** `test_browser.py::test_what_ended_last_is_never_an_older_one`, passed
 
-## 54. Every kind of own change
+## 74. Every kind of own change
 
 - **Done:** While the replica stood still, Ana renamed an item and listed one, and Ben requested, withdrew, and changed his name. After each, the member looked at the other copy too, and it was looked up what the replica had. Before each change the replica was let go until it had the one before.
 - **Expected:** The member sees all five at once. The replica has none of them yet. The new name is in people, which has no replica.
 - **Happened:** changes: 5; seen by the member: 5; seen by a stranger: 0
 - **Test:** `test_replica.py::test_every_kind_of_own_change_shows_at_once_while_the_replica_stands_still`, passed
 
-## 55. Random steps
+## 75. Random steps
 
 - **Done:** 4 runs of 150 random steps, while the replicas stopped and went on. After each step five lists were compared, for each shard, with what was right there at each moment since they stopped.
 - **Expected:** Many lists are behind, and none lacks a change of its own reader.
@@ -409,14 +556,14 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, 3:** lists compared: 750; of these behind: 49; own changes missing: 0
 - **Test:** `test_replica.py::test_random_changes_and_a_replica_that_stops_and_goes`, passed
 
-## 56. An old search is not kept
+## 76. An old search is not kept
 
 - **Done:** Ana renamed her drill to Hammer drill while the replica stood still, and Cal searched. The replica caught up, and Ana searched. Then the same with a program that keeps every answer.
 - **Expected:** Ana finds Hammer drill. With the other program she finds the old name.
 - **Happened:** Ana finds: Hammer drill; Ana finds, if everything is kept: Cordless power drill
 - **Test:** `test_replica.py::test_what_a_stranger_makes_from_an_old_replica_is_not_kept_for_the_owner`, passed
 
-## 57. Under 5 seconds
+## 77. Under 5 seconds
 
 - **Done:** Ana numbered her changes, about 5 a second, and three people searched all the time at two copies. The replica was 0, 2 and 5 seconds behind.
 - **Expected:** No answer is 5 seconds old.
@@ -425,88 +572,88 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, 5:** oldest answer in seconds: 3.8
 - **Test:** `test_replica.py::test_nobody_reads_a_search_that_is_5_seconds_old`, passed
 
-## 58. Too old
+## 78. Too old
 
 - **Done:** A limit of half a second. The replica stood still after a change of Ana, and Cal searched at once and 0.6 seconds later.
 - **Expected:** At first the replica answers him, and later the shard itself.
 - **Happened:** read from: main; why: too old
 - **Test:** `test_replica.py::test_too_far_behind_and_the_main_one_reads_again`, passed
 
-## 59. Pages from both in turn
+## 79. Pages from both in turn
 
 - **Done:** 4 walks through all items and through Activity. Of each page, each shard gave its part itself or let its replica give it, by chance, and items were listed and changed between the pages.
 - **Expected:** No item twice, and none missing that was there at the start.
 - **Happened:** lines: 98; twice: 0; missing: 0
 - **Test:** `test_replica.py::test_a_walk_that_changes_between_the_two`, passed
 
-## 60. The number of changes
+## 80. The number of changes
 
 - **Done:** Ana and Ben made 400 changes to 20 items, in 20 threads at two copies.
 - **Expected:** All are counted, and no two wait for each other for ever.
 - **Happened:** changes: 400; counted: 400
 - **Test:** `test_replica.py::test_many_changes_of_one_member_at_once_wait_for_each_other_and_never_in_a_circle`, passed
 
-## 61. Both replicas stopped or frozen
+## 81. Both replicas stopped or frozen
 
 - **Done:** The containers of both replicas were stopped, or frozen, for 12 seconds. Cal asked for his past borrowings all the time, and Ben borrowed a drill.
 - **Expected:** No answer fails, and a few take longer than 0.4 seconds. Afterwards the replicas catch up.
-- **Happened, stop-start:** answers: 196; answers that failed: 0; answers that took over 0.4 seconds: 7; longest in seconds: 1.04; seconds until it had caught up: 0.2
-- **Happened, pause-unpause:** answers: 191; answers that failed: 0; answers that took over 0.4 seconds: 7; longest in seconds: 1.04; seconds until it had caught up: 0.2
+- **Happened, stop-start:** answers: 358; answers that failed: 0; answers that took over 0.4 seconds: 9; longest in seconds: 1.03; seconds until it had caught up: 0.1
+- **Happened, pause-unpause:** answers: 356; answers that failed: 0; answers that took over 0.4 seconds: 7; longest in seconds: 1.02; seconds until it had caught up: 0.1
 - **Test:** `test_container.py::test_without_the_replica_everything_goes_on_and_it_catches_up`, passed
 
-## 62. One copy reaches only the replicas
+## 82. One copy reaches only the replicas
 
 - **Done:** The line between one of two copies and the main databases was cut, once to all three and once only to people. Its lines to the replicas were still there. Ben asked it for the items, the drill, his activity, his past borrowings and his account, and then asked the other copy.
-- **Expected:** 503 with a sentence, and nothing from the replicas. The other copy answers all of it. When the line is back, so are the answers, and Ben is still signed in.
+- **Expected:** 503 with a sentence, and nothing from the replicas. The other copy answers all of it. When the line is back and each breaker has rested, so are the answers, and Ben is still signed in.
 - **Happened, every main one:** answers: 503: ResourceHub cannot reach its data. Try again: nothing is done twice.; answers of the other copy meanwhile: 200; answers when the line is back: 200
 - **Happened, only people:** answers: 503: ResourceHub cannot reach its data. Try again: nothing is done twice.; answers of the other copy meanwhile: 200; answers when the line is back: 200
 - **Test:** `test_replica.py::test_a_copy_that_reaches_only_the_replica_says_so`, passed
 
-## 63. A shard stopped, and its replica
+## 83. A shard stopped, and its replica
 
 - **Done:** The container of shard 2 was stopped. Its replica was asked for the number of bookings and told to delete something. Ben asked the product for a drill of that shard.
 - **Expected:** The replica has every booking and refuses the change. The product says 503, and nobody takes over.
 - **Happened:** bookings in the shard: 509; bookings at its replica: 509; the product says: 503: ResourceHub cannot reach its data. Try again: nothing is done twice.
 - **Test:** `test_container.py::test_the_main_one_stops_and_nobody_takes_over`, passed
 
-## 64. All copies show a change
+## 84. All copies show a change
 
 - **Done:** Ben renamed his item. Cal asked 12 times through the door, so all three copies answered. Once with the cache, once after it was stopped, and once while it was frozen.
 - **Expected:** 12 new names each time.
-- **Happened, nothing:** new names: 12 of 12; milliseconds: 169
-- **Happened, stop:** new names: 12 of 12; milliseconds: 231
-- **Happened, pause:** new names: 12 of 12; milliseconds: 302
+- **Happened, nothing:** new names: 12 of 12; milliseconds: 134
+- **Happened, stop:** new names: 12 of 12; milliseconds: 170
+- **Happened, pause:** new names: 12 of 12; milliseconds: 202
 - **Test:** `test_container.py::test_all_copies_show_a_change_at_once`, passed
 
-## 65. The same between two copies
+## 85. The same between two copies
 
 - **Done:** Ana renamed her drill 50 times at one copy, and after each answer Cal read the name at the other one. In Challenge 10 he read the old name for 5 seconds.
 - **Expected:** No old name.
 - **Happened:** changes: 50; old names at the other copy: 0
 - **Test:** `test_failures.py::test_another_copy_shows_a_change_at_once`, passed
 
-## 66. A change that the cache missed
+## 86. A change that the cache missed
 
 - **Done:** The cache was frozen during the commit and woken up afterwards, three times.
 - **Expected:** The new name is there within 5 seconds. 0.0 means that the first answers were new already.
 - **Happened:** seconds until it was new: 0.0 at most
 - **Test:** `test_container.py::test_a_change_that_the_cache_missed_shows_within_5_seconds`, passed
 
-## 67. A copy that cannot reach the cache
+## 87. A copy that cannot reach the cache
 
 - **Done:** One copy had no way to Redis, so it could not tell anybody. Ana renamed her drill there, and Cal asked at the two others until he read the new name.
 - **Expected:** New within 5 seconds. This is the worst case.
 - **Happened:** seconds until it was new: 4.0
 - **Test:** `test_shared.py::test_a_change_at_a_copy_that_cannot_reach_redis_shows_elsewhere_within_5_seconds`, passed
 
-## 68. Booking without the cache
+## 88. Booking without the cache
 
 - **Done:** 400 rounds with three people through the door, once for each fault. In the middle of the race nothing happened, or people or a shard started again, or a bucket moved three times, or a replica was stopped or frozen for 4 seconds, or the cache was stopped, frozen or started again, or Kafka was stopped, or the announcer and both readers were killed, or a copy was stopped, killed or frozen.
 - **Expected:** One winner in each round, nothing promised twice, and nothing told that was not saved. Asked again counts how often a person got no answer from the door and repeated the request with the same key.
-- **Happened, in 16 cases:** one confirmed: 6,400; promised twice: 0; told but not saved: 0; asked again: 1
+- **Happened, in 16 cases:** one confirmed: 6,400; promised twice: 0; told but not saved: 0; asked again: 0
 - **Test:** `test_container.py::test_every_round_has_one_winner_whatever_happens`, passed
 
-## 69. A whole loan without Redis
+## 89. A whole loan without Redis
 
 - **Done:** Request, approval, handover, return and inspection, once with a Redis that is not there and once with one that takes every connection and never answers.
 - **Expected:** The loan is Returned both times.
@@ -514,201 +661,194 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, hanging:** the loan at the end: L-1 is Returned
 - **Test:** `test_shared.py::test_a_whole_loan_without_redis`, passed
 
-## 70. Quick while it hangs
+## 90. Quick while it hangs
 
 - **Done:** 60 approvals while Redis took every connection and never answered.
 - **Expected:** The slowest takes less than 500 milliseconds.
-- **Happened:** approvals: 60; slowest in ms: 121
+- **Happened:** approvals: 60; slowest in ms: 15
 - **Test:** `test_shared.py::test_confirming_stays_quick_while_redis_hangs`, passed
 
-## 71. 300 changes and readers at two copies
+## 91. 300 changes and readers at two copies
 
 - **Done:** An owner numbered 300 changes. Four people read all the time, two at each of two copies.
 - **Expected:** Nobody who asked after a change was answered reads an older number.
-- **Happened:** reads: 1544; older ones: 0
+- **Happened:** reads: 1536; older ones: 0
 - **Test:** `test_cache.py::test_no_reader_at_any_copy_gets_an_answer_from_before_a_finished_change`, passed
 
-## 72. The same with one key and a delete
+## 92. The same with one key and a delete
 
 - **Done:** The same with the usual way: one key without a version, which a change removes.
 - **Expected:** Somebody reads an older number. This shows that the test above can fail.
-- **Happened:** reads: 3036; older ones: 2954
+- **Happened:** reads: 3096; older ones: 3023
 - **Test:** `test_cache.py::test_that_test_notices_an_old_answer_put_back`, passed
 
-## 73. The slow reader
+## 93. The slow reader
 
 - **Done:** Ben read the database. Then a commit came at another copy, and only then did Ben's copy keep what it had read.
 - **Expected:** The next reader gets the new page. With one key that a change removes, he gets the old one.
 - **Happened:** the next reader gets: new; with one key that a change removes: old
 - **Test:** `test_cache.py::test_a_slow_reader_cannot_put_an_old_answer_back`, passed
 
-## 74. Nothing private
+## 94. Nothing private
 
 - **Done:** 4 runs of 250 random steps. After each step six people looked, and each answer was compared with what is saved. Then everything in Redis was searched for addresses, codes, borrowers and accounts.
 - **Expected:** Every answer was true less than 4 seconds ago, and no private word is found.
-- **Happened, 0:** answers compared: 1500; of these not the newest: 41; oldest answer in seconds: 3; entries searched: 6699; private words found: 0
-- **Happened, 1:** answers compared: 1500; of these not the newest: 47; oldest answer in seconds: 3; entries searched: 7538; private words found: 0
-- **Happened, 2:** answers compared: 1500; of these not the newest: 50; oldest answer in seconds: 3; entries searched: 7467; private words found: 0
-- **Happened, 3:** answers compared: 1500; of these not the newest: 42; oldest answer in seconds: 3; entries searched: 7085; private words found: 0
+- **Happened, 0:** answers compared: 1500; of these not the newest: 45; oldest answer in seconds: 3; entries searched: 7474; private words found: 0
+- **Happened, 1:** answers compared: 1500; of these not the newest: 47; oldest answer in seconds: 3; entries searched: 8475; private words found: 0
+- **Happened, 2:** answers compared: 1500; of these not the newest: 53; oldest answer in seconds: 3; entries searched: 8281; private words found: 0
+- **Happened, 3:** answers compared: 1500; of these not the newest: 42; oldest answer in seconds: 3; entries searched: 7739; private words found: 0
 - **Test:** `test_cache.py::test_every_cached_answer_was_true_less_than_4_seconds_ago`, passed
 
-## 75. Starting without the cache
+## 95. Starting without the cache
 
 - **Done:** The cache was stopped, and all copies were started again. Cal used the product. Then the cache came back.
 - **Expected:** It works without the cache, and later there are pages in it.
 - **Happened:** pages kept afterwards: 1
 - **Test:** `test_container.py::test_the_product_starts_without_the_cache_and_finds_it_later`, passed
 
-## 76. Only for the copies
+## 96. Only for the copies
 
 - **Done:** The cache was started again, and its port was tried from this machine.
 - **Expected:** It is empty after the restart, and nobody outside reaches it.
 - **Happened:** entries after a restart: 0
 - **Test:** `test_container.py::test_the_cache_is_only_for_the_copies_and_keeps_nothing`, passed
 
-## 77. The limit over all copies
+## 97. The limit over all copies
 
 - **Done:** Two copies that allow 20 requests in 10 seconds. Ben asked 24 times, in turn at both. Then Cal asked, and Ben waited as he was told.
 - **Expected:** 20 answers and 4 times later. Cal is not held up, and after the wait Ben is not either.
 - **Happened:** answered 200: 20; answered 429: 4; the sentence: That was too fast. Try again in 10 seconds.; Cal gets: 200
 - **Test:** `test_limit.py::test_a_person_has_one_limit_at_all_copies`, passed
 
-## 78. 100 at one moment
+## 98. 100 at one moment
 
 - **Done:** A limit of 30 at three copies, and 100 requests of one person at the same moment.
 - **Expected:** 30 are allowed.
 - **Happened:** allowed: 30
 - **Test:** `test_limit.py::test_100_at_the_same_moment_count_as_100`, passed
 
-## 79. The key is still open
+## 99. The key is still open
 
 - **Done:** Ben's request came too fast. He sent it again later with the same key, twice.
 - **Expected:** It is done once.
 - **Happened:** the first answer: 429; the same key later, twice: R-1, R-1; reservations: 1
 - **Test:** `test_limit.py::test_a_request_that_was_refused_like_this_is_still_open`, passed
 
-## 80. Too fast after a lost answer
+## 100. Too fast after a lost answer
 
 - **Done:** In Chrome, the first answer was lost and the second try was refused as too fast. Ben pressed the button again and touched nothing else.
 - **Expected:** The message is yellow, the times still stand in their fields, and the next press sends the same key. There is one reservation.
-- **Happened:** Ben reads: Not sent. That was too fast. Try again in 7 seconds. Request 4d3ed6a5909a48ac; tries: 3; different keys: 1; reservations: 1
+- **Happened:** Ben reads: Not sent. That was too fast. Try again in 7 seconds. Request e7f35a9f519742f6; tries: 3; different keys: 1; reservations: 1
 - **Test:** `test_browser.py::test_too_fast_after_a_lost_answer_keeps_the_key_for_the_next_press`, passed
 
-## 81. Too fast, at every place
+## 101. Too fast, at every place
 
 - **Done:** The real limit of 100, in Chrome at 390 and 1280 px. Whenever Ana had used up her requests, she pressed Approve, sent a form, pressed Show more, searched, opened a screen and loaded the page anew. After the seconds in the sentence she did the same again. A person without an account did it with the sign-in form, and then typed a wrong password six times.
 - **Expected:** The server's sentence in yellow at each place. What was typed and the lines of the list stay, the second press works with the same key, and nobody is signed out. Too many wrong passwords are a no, and red.
-- **Happened, phone:** a press: Not approved. That was too fast. Try again in 8 seconds. Request 695c3e1456d74c07; a form: Not added. That was too fast. Try again in 9 seconds. Request f31aabd5c97d40e3; Show more: More lines could not be loaded. That was too fast. Try again in 9 seconds. Request 15805e2d73c049bd; a screen: This page did not load. That was too fast. Try again in 9 seconds. Request 0affbe6049394922 Try again; signing in: Not signed in. That was too fast. Try again in 10 seconds. Request 45b31147156e43f3; too many wrong tries: Not signed in. Too many wrong sign-ins. Try again in 15 minutes. Request a86a3338fc7b4aab
-- **Happened, desktop:** a press: Not approved. That was too fast. Try again in 8 seconds. Request 9a92e547f0d5411c; a form: Not added. That was too fast. Try again in 9 seconds. Request 33216d204dd34817; Show more: More lines could not be loaded. That was too fast. Try again in 9 seconds. Request 115af90daa404ea6; a screen: This page did not load. That was too fast. Try again in 9 seconds. Request 9dd269ccac4249f1 Try again; signing in: Not signed in. That was too fast. Try again in 10 seconds. Request 1f53c94affd94551; too many wrong tries: Not signed in. Too many wrong sign-ins. Try again in 15 minutes. Request 6b6abe45e53e49ae
+- **Happened, phone:** a press: Not approved. That was too fast. Try again in 8 seconds. Request 55140b5760c84c55; a form: Not added. That was too fast. Try again in 9 seconds. Request 559b6cad457042f1; Show more: More lines could not be loaded. That was too fast. Try again in 10 seconds. Request 30186bddf8744010; a screen: This page did not load. That was too fast. Try again in 10 seconds. Request 8ec29a109bb74d09 Try again; signing in: Not signed in. That was too fast. Try again in 10 seconds. Request dec37011f1fc4a82; too many wrong tries: Not signed in. Too many wrong sign-ins. Try again in 15 minutes. Request 0ece5bb52bc44b0a
+- **Happened, desktop:** a press: Not approved. That was too fast. Try again in 10 seconds. Request e223e656d1464e38; a form: Not added. That was too fast. Try again in 10 seconds. Request b8717fd142ec4056; Show more: More lines could not be loaded. That was too fast. Try again in 10 seconds. Request 9a2f20a4019049e8; a screen: This page did not load. That was too fast. Try again in 10 seconds. Request 8d741f4c39b54a4f Try again; signing in: Not signed in. That was too fast. Try again in 10 seconds. Request ccf56757fa9047e5; too many wrong tries: Not signed in. Too many wrong sign-ins. Try again in 15 minutes. Request f3bb0bb18abe4f31
 - **Test:** `test_browser.py::test_every_place_says_too_fast_in_yellow`, passed
 
-## 82. A saved change, and a screen that is too fast
+## 102. A saved change, and a screen that is too fast
 
 - **Done:** Ana had one request left, and pressed Paused.
 - **Expected:** The message says that it is saved. Only the screen below says too fast, and Try again shows it later.
-- **Happened:** the message: Saved. Paused: on.; the screen: This page did not load. That was too fast. Try again in 8 seconds. Request c6ec636faa644ec4 Try again; after Try again: Manage: Cordless power drill, Paused is on
+- **Happened:** the message: Saved. Paused: on.; the screen: This page did not load. That was too fast. Try again in 9 seconds. Request a79bb7fe7bfd4945 Try again; after Try again: Manage: Cordless power drill, Paused is on
 - **Test:** `test_browser.py::test_a_change_that_was_saved_is_said_even_if_the_next_screen_is_too_fast`, passed
 
-## 83. A reload that is too fast
+## 103. A reload that is too fast
 
 - **Done:** Ben had no request left and loaded the page anew. He pressed Try again at once, and once more after the seconds in the sentence.
 - **Expected:** No sign-in form. The early press does not make the wait longer, and the later one shows his screen.
-- **Happened:** the screen: This page did not load. That was too fast. Try again in 9 seconds. Request c8835d759ec44554 Try again; after Try again: My borrowing
+- **Happened:** the screen: This page did not load. That was too fast. Try again in 10 seconds. Request c4533e9953474c22 Try again; after Try again: My borrowing
 - **Test:** `test_browser.py::test_a_reload_that_is_too_fast_does_not_sign_out`, passed
 
-## 84. Another way on after a reload without an answer
-
-- **Done:** Ben loaded the page anew, and the question who he is got no answer. Then he pressed "ResourceHub" at the top, and not "Try again".
-- **Expected:** The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in.
-- **Happened:** after a press on ResourceHub: This page did not load. No answer. Try again. Request a4621ba310d747b6 Try again
-- **Test:** `test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out`, passed
-
-## 85. What the page asks by itself
+## 104. What the page asks by itself
 
 - **Done:** Ben had no request left and chose two times. The page asked if they are free, and for the count, and got neither. Then he pressed Send request, and once more after the seconds in the sentence.
 - **Expected:** No message at the top before he presses anything, and the old count stays. Then yellow, and at last one reservation.
-- **Happened:** beside the times: We could not check this time. You can send the request all the same. Request 94836f9b79944285; after a press that is too early: Not sent. That was too fast. Try again in 8 seconds. Request bc958b6af64440e1; after the next press: Request sent. R-1 is Pending. Ana has until Sat, Jan 9, 2027, 10:00 AM to answer. The time is not held until then.; different keys: 1; reservations: 1
+- **Happened:** beside the times: We could not check this time. You can send the request all the same. Request bcef169f9ff4449e; after a press that is too early: Not sent. That was too fast. Try again in 8 seconds. Request a249c566342a4517; after the next press: Request sent. R-1 is Pending. Ana has until Sat, Jan 9, 2027, 10:00 AM to answer. The time is not held until then.; different keys: 1; reservations: 1
 - **Test:** `test_browser.py::test_a_refused_check_of_a_time_is_no_red_message`, passed
 
-## 86. An account that was made
+## 105. An account that was made
 
 - **Done:** Dee had one request left and pressed Create account, which needs two.
 - **Expected:** She reads that her account is made, and signs in later.
-- **Happened:** Dee reads: Your account is made, but you are not signed in. That was too fast. Try again in 9 seconds. Request fae594dad5794cc4
+- **Happened:** Dee reads: Your account is made, but you are not signed in. That was too fast. Try again in 9 seconds. Request a1c9f2041c6d4f28
 - **Test:** `test_browser.py::test_an_account_that_was_made_is_said_as_made`, passed
 
-## 87. An account after wrong sign-ins
+## 106. An account after wrong sign-ins
 
 - **Done:** Eli tried to sign in five times before he had an account. Then he created one.
 - **Expected:** He reads that his account is made, and that signing in has to wait.
-- **Happened:** Eli reads: Your account is made, but you are not signed in. Too many wrong sign-ins. Try again in 15 minutes. Request 87c0ebd84c8a4322
+- **Happened:** Eli reads: Your account is made, but you are not signed in. Too many wrong sign-ins. Try again in 15 minutes. Request b5fc046da5894265
 - **Test:** `test_browser.py::test_an_account_is_said_as_made_also_after_five_wrong_sign_ins`, passed
 
-## 88. An account, and no answer after it
+## 107. An account, and no answer after it
 
 - **Done:** Eli created an account, and the request that signs him in was lost on the way. Then he used the form Sign in.
 - **Expected:** He reads that his account is made and that he has to sign in, and signing in works.
-- **Happened:** Eli reads: Your account is made, but you are not signed in. No answer came. Sign in with your email and your password. Request 58c38d306f5c477f
+- **Happened:** Eli reads: Your account is made, but you are not signed in. No answer came. Sign in with your email and your password. Request eb9b85faa6434455
 - **Test:** `test_browser.py::test_an_account_is_said_as_made_also_without_an_answer_to_the_sign_in`, passed
 
-## 89. A quick person
+## 108. A quick person
 
 - **Done:** In Chrome, within 10 seconds: every screen twice, a search with two pages, 12 arrow keys in a time, four presses in the bar of the demo, and one request.
 - **Expected:** Fewer than 100 requests, and none refused.
-- **Happened, phone:** requests: 70; refused: 0; seconds: 4.1
-- **Happened, desktop:** requests: 70; refused: 0; seconds: 4.6
+- **Happened, phone:** requests: 70; refused: 0; seconds: 4.2
+- **Happened, desktop:** requests: 70; refused: 0; seconds: 4.4
 - **Test:** `test_browser.py::test_a_person_who_works_quickly_stays_inside_the_limit`, passed
 
-## 90. From outside, and with a made-up address
+## 109. From outside, and with a made-up address
 
 - **Done:** 130 requests through the door without an account, each with another X-Real-IP that the sender had written. Then app.js was asked for 130 times.
 - **Expected:** 100 are answered with 401 and 30 with 429. The files of the page do not count.
 - **Happened:** answers without an account: {401: 100, 429: 30}; files that came: 130 of 130
 - **Test:** `test_container.py::test_too_many_requests_and_a_made_up_address_does_not_help`, passed
 
-## 91. No Redis, no limit
+## 110. No Redis, no limit
 
 - **Done:** 50 requests with a limit of 5, and nobody at the address of Redis.
 - **Expected:** All 50 are answered.
 - **Happened:** answered 200: 50
 - **Test:** `test_limit.py::test_without_redis_there_is_no_limit`, passed
 
-## 92. The test of Challenge 9, turned round
+## 111. The test of Challenge 9, turned round
 
 - **Done:** Three copies of the program ran on people and two shards. Ben, Cal and Dan each asked another copy for the same drill in the same moment, for 100 drills. Then the databases and the three logs were read.
 - **Expected:** One winner in every round. No drill is promised twice, nobody was told Confirmed without being saved, and the logs agree with the answers.
 - **Happened:** rounds: 100; one confirmed: 100; promised twice: 0; told but not saved: 0
 - **Test:** `test_twice.py::test_every_round_has_one_winner`, passed
 
-## 93. What two people read
+## 112. What two people read
 
 - **Done:** In Chrome, Ben at copy a and Cal at copy b pressed Borrow now for the same drill in the same moment. Ana opened that drill at all three copies. The number on the screen of the one who was refused went to explain.py, with all three logs.
 - **Expected:** One is confirmed, and the other reads that the slot is taken, and whether there is a later time. Ana reads the same name at a, b and c. The tool names the copy and the reason.
-- **Happened:** Ben reads: Confirmed. The item is held for you. R-1 is Confirmed. Collect it by Sat, Jan 9, 2027, 2:30 PM.; Cal reads: Not borrowed. The slot is taken for part of that time. No later time of that length is free. Request bf96607d9e434a5c; Ana reads at a: Hand over to Ben; Ana reads at b: Hand over to Ben; Ana reads at c: Hand over to Ben; the tool says: Request bf96607d9e434a5c at copy2, Dec 28, 2026, 23:00:38 0.0 ms POST /api/items/EQ-1003/reservations 9.1 ms a thread took it: M-103 is signed in 12.7 ms got a connection to shard 2 and began a transaction 40.7 ms has EQ-1003 to itself, and made its desk 42.1 ms a new request key 43.5 ms refused (NotFree): The slot is taken for part of that time. 47.5 ms asked the database to commit 48.0 ms committed, 1 row 50.0 ms answered 409 The product said no: The slot is taken for part of that time.
+- **Happened:** Ben reads: Not borrowed. The slot is taken for part of that time. No later time of that length is free. Request 075895c92cdf479c; Cal reads: Confirmed. The item is held for you. R-1 is Confirmed. Collect it by Sat, Jan 9, 2027, 2:30 PM.; Ana reads at a: Hand over to Cal; Ana reads at b: Hand over to Cal; Ana reads at c: Hand over to Cal; the tool says: Request 075895c92cdf479c at copy1, Dec 28, 2026, 22:55:23 0.0 ms POST /api/items/EQ-1003/reservations 7.6 ms a thread took it: M-102 is signed in 9.2 ms got a connection to shard 2 and began a transaction 31.0 ms has EQ-1003 to itself, and made its desk 31.5 ms a new request key 31.9 ms refused (NotFree): The slot is taken for part of that time. 32.7 ms asked the database to commit 32.9 ms committed, 1 row 33.8 ms answered 409 The product said no: The slot is taken for part of that time.
 - **Test:** `test_browser.py::test_two_people_at_two_copies_and_one_gets_it`, passed
 
-## 94. A copy dies with the lock
+## 113. A copy dies with the lock
 
 - **Done:** The copy that had Ben's request was killed after it had written everything and committed nothing. Cal asked another copy for the same drill.
 - **Expected:** Cal has the drill in less than half a second, and there is one reservation.
-- **Happened:** seconds until the answer: 0.06; reservations: 1
+- **Happened:** seconds until the answer: 0.03; reservations: 1
 - **Test:** `test_failures.py::test_a_copy_that_dies_with_the_lock_gives_it_back_at_once`, passed
 
-## 95. A frozen copy
+## 114. A frozen copy
 
 - **Done:** The same, but the copy was stopped with SIGSTOP. Its connection stays open, and it says nothing. Later it was woken up.
 - **Expected:** Cal waits about 2 seconds and has the drill. What the frozen copy wanted to save is not saved.
 - **Happened:** seconds until the answer: 1.6; saved by the frozen copy: 0
 - **Test:** `test_failures.py::test_a_copy_that_freezes_with_the_lock_loses_it_after_two_seconds`, passed
 
-## 96. Frozen between its questions
+## 115. Frozen between its questions
 
 - **Done:** The copy froze while it was sending its questions, so the database believed that more were coming.
 - **Expected:** Cal has the drill after about 8 seconds, and nothing of the frozen copy is saved.
 - **Happened:** seconds until the answer: 8.0; saved by the frozen copy: 0
 - **Test:** `test_failures.py::test_a_copy_that_freezes_in_the_middle_of_its_questions_loses_the_lock_too`, passed
 
-## 97. Cut at the commit
+## 116. Cut at the commit
 
 - **Done:** The line between a copy and the database was cut at the commit, once before the database heard it and once after. Ben sent the same request again with the same key, to another copy.
 - **Expected:** First 503, because nobody can know. Then R-1 is Confirmed, both times with exactly one reservation.
@@ -716,141 +856,141 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, after-1:** first answer: 503: ResourceHub cannot reach its data. Try again: nothing is done twice.; second answer: 200: R-1 is Confirmed; reservations: 1
 - **Test:** `test_failures.py::test_a_line_cut_at_the_commit_is_settled_by_the_same_key`, passed
 
-## 98. Replaced one by one
+## 117. Replaced one by one
 
 - **Done:** 1,000 rounds while a, b and c were stopped, removed and started again, one after the other, without a pause.
 - **Expected:** One winner in each round, and each copy ended politely with exit code 0. Asked again counts how often a person got no answer from the door and repeated the request with the same key.
 - **Happened:** one confirmed: 1000; promised twice: 0; told but not saved: 0; asked again: 0; exit codes: 0, 0, 0
 - **Test:** `test_container.py::test_the_copies_can_be_replaced_one_by_one_while_people_race`, passed
 
-## 99. A person during all this
+## 118. A person during all this
 
 - **Done:** In Chrome, through the door: Ben signed in, b was killed, he opened every screen and borrowed a drill. Then all three copies were started again, he loaded the page anew and opened every screen once more.
 - **Expected:** No failed screen, one reservation, and he is still signed in.
 - **Happened:** Ben reads, with b killed: Confirmed. The item is held for you. R-1 is Confirmed. Collect it by Sat, Jan 9, 2027, 2:30 PM.; screens opened: 28; failed screens: 0; reservations: 1
 - **Test:** `test_container.py::test_a_person_does_not_notice_that_a_copy_is_gone`, passed
 
-## 100. No people, seen from the page
+## 119. No people, seen from the page
 
 - **Done:** people refused every connection, and both shards were there. Ben pressed Send request in one tab, and loaded My borrowing anew in another. Then the database was there again.
-- **Expected:** After 3 seconds he reads that the page still waits, and after four tries No answer. The other tab says that the page did not load, and shows no sign-in form. When people is back, Try again shows the screen, and the same press sends the same key: one reservation.
-- **Happened:** Ben reads while waiting: Still waiting for an answer.; after the press: No answer. Your request may have arrived. Press again: it will not be done twice. Request 9c6c1311bca84394; after a reload: This page did not load. No answer. Try again. Request 31b1bdb98eed4160 Try again; when it is back, after Try again: My borrowing; when it is back, after the same press: Request sent. R-1 is Pending. Ana has until Sat, Jan 9, 2027, 10:00 AM to answer. The time is not held until then.; tries: 5; different keys: 1; reservations: 1
+- **Expected:** After 3 seconds he reads that the page still waits, and after four tries No answer. The other tab says that the data cannot be reached, with Try again, and shows no sign-in form. When people is back, Try again shows the screen, and the same press sends the same key: one reservation.
+- **Happened:** Ben reads while waiting: Still waiting for an answer.; after the press: No answer. Your request may have arrived. Press again: it will not be done twice. Request 37e8e3922899414e; after a reload: This page did not load. ResourceHub cannot reach its data. Try again: nothing is done twice. Request f473039361cd4f0f Try again; when it is back, after Try again: My borrowing; when it is back, after the same press: Request sent. R-1 is Pending. Ana has until Sat, Jan 9, 2027, 10:00 AM to answer. The time is not held until then.; tries: 5; different keys: 1; reservations: 1
 - **Test:** `test_browser.py::test_the_page_without_a_database`, passed
 - ![page-failed-phone](screens/page-failed-phone.png)
 
-## 101. A restart
+## 120. A restart
 
 - **Done:** Ana listed an item. All thirteen containers were killed, removed and started again. Then everything was started again after down, and after down -v.
 - **Expected:** There, there, and gone.
 - **Happened:** after a kill: there; after down: there; after down -v: gone
 - **Test:** `test_container.py::test_the_data_outlives_every_container_but_not_the_volume`, passed
 
-## 102. The constraint alone
+## 121. The constraint alone
 
 - **Done:** Two raw connections each wrote a Confirmed reservation for the same time, and both waited until the other had written too. No lock and no desk, 50 rounds.
 - **Expected:** One is saved in each round, and the database refuses the other.
 - **Happened:** rounds: 50; promised twice: 0; refused by the database: 50
 - **Test:** `test_guards.py::test_the_constraint_alone`, passed
 
-## 103. Without the constraint
+## 122. Without the constraint
 
 - **Done:** The same, after the constraint was taken out of the table.
 - **Expected:** Promised twice in all 50 rounds. This shows that the test above can fail.
 - **Happened:** rounds: 50; promised twice: 50
 - **Test:** `test_guards.py::test_that_test_without_the_constraint`, passed
 
-## 104. The lock alone
+## 123. The lock alone
 
 - **Done:** The constraint was taken away. 12 people at three copies asked for the same time, 30 rounds.
 - **Expected:** One winner in each round, and the other 11 read that the slot is taken.
 - **Happened:** rounds: 30; promised twice: 0
 - **Test:** `test_guards.py::test_the_lock_alone`, passed
 
-## 105. Without the lock
+## 124. Without the lock
 
 - **Done:** The other way round: the constraint is there, and FOR UPDATE was taken out of the question.
 - **Expected:** Nobody is promised a slot twice, but some people get an error in place of an answer.
 - **Happened:** rounds: 30; promised twice: 0; what the losers get: NotFree, UniqueViolation
 - **Test:** `test_guards.py::test_without_the_lock_nobody_is_promised_twice`, passed
 
-## 106. The other faults of Challenge 9
+## 125. The other faults of Challenge 9
 
 - **Done:** Ben sent the same request with the same key to another copy. Ana listed an item at each of two copies, and two people signed up, one at each. Then Ana handed one drill over at all three copies.
 - **Expected:** One reservation, two different codes, two different member IDs, and one handover that is accepted and two that are refused.
 - **Happened:** reservations for one request key: 1; listed at a and at b: EQ-1005 and EQ-1006; signed up at a and at b: M-104 and M-105; the handovers: 200, 409, 409
 - **Test:** `test_twice.py::test_what_two_copies_got_wrong_is_right`, passed
 
-## 107. Wrong sign-ins
+## 126. Wrong sign-ins
 
 - **Done:** Six wrong passwords for one account, in turn at two copies.
 - **Expected:** Five are checked, and the sixth is answered with 429.
 - **Happened:** wrong tries counted: 5; the sixth: 429
 - **Test:** `test_failures.py::test_wrong_sign_ins_count_at_every_copy`, passed
 
-## 108. Numbers in their order
+## 127. Numbers in their order
 
 - **Done:** 12 threads at two copies listed 400 items, while a reader read the numbers again and again. Then the same with a sequence of the database, and with our counter.
 - **Expected:** The reader never sees a gap. With a sequence he does, which shows that the test can fail.
 - **Happened:** gaps seen in the items: 0; with a sequence of the database: some; with our counter: 0
 - **Test:** `test_failures.py::test_numbers_become_visible_in_their_order`, passed
 
-## 109. Three workers and three members
+## 128. Three workers and three members
 
 - **Done:** Ben missed a pickup. Three workers looked for jobs at the same moment, 20 times, and each time three copies did what was due as well.
 - **Expected:** Each notification arrives once.
 - **Happened:** reminders: The reservation of Cordless power drill (EQ-1003), Sat, Jan 9, 2027, 2:00 PM to 5:00 PM, was not collected in time.; the most often that one was sent: 1
 - **Test:** `test_failures.py::test_three_workers_at_once_give_each_reminder_once`, passed
 
-## 110. The page's files
+## 129. The page's files
 
 - **Done:** Every file under web/ was asked for at a, b and c inside the network, and six times through the door, and compared with the folder. Copies b and c were also asked with the ETag that a had given.
 - **Expected:** The same bytes and the same ETag everywhere, and the answer 304 to the last question. None is different.
 - **Happened:** files: 7; answers of the copies: 21; different: 0
 - **Test:** `test_container.py::test_every_copy_serves_the_same_page`, passed
 
-## 111. One command
+## 130. One command
 
 - **Done:** The folder was copied to a new place, our image was removed, and the one command ran with a PATH on which there was only docker. Then Ana signed in at the door.
 - **Expected:** She reads her drill. Only the door and the three databases are open, and on 127.0.0.1 only.
 - **Happened:** Ana reads: Cordless power drill; open ports: 127.0.0.1:5432->5432/tcp, 127.0.0.1:5433->5432/tcp, 127.0.0.1:5434->5432/tcp, 127.0.0.1:8000->8000/tcp, 127.0.0.1:8025->8025/tcp
 - **Test:** `test_container.py::test_one_command_starts_everything_on_a_new_machine`, passed
 
-## 112. The door uses all copies
+## 131. The door uses all copies
 
 - **Done:** Ben signed in nine times through the door. Then the logs of the copies were read.
 - **Expected:** All three were asked.
 - **Happened:** copies that were asked: a, b, c
 - **Test:** `test_container.py::test_the_door_uses_all_three_copies`, passed
 
-## 113. A polite stop
+## 132. A polite stop
 
 - **Done:** Half a request was sent, then the container was told to stop, and two seconds later the other half was sent.
 - **Expected:** The request is answered and saved, and the program ends with exit code 0. 137 would mean that it was killed.
 - **Happened:** the answer: HTTP/1.1 200 OK; exit code: 0; items saved: 1
 - **Test:** `test_container.py::test_a_polite_stop_finishes_the_request_under_way`, passed
 
-## 114. Not root
+## 133. Not root
 
 - **Done:** Inside the container, the user was asked for, and /app/main.py was opened for writing.
 - **Expected:** A user that is not root, and no permission.
 - **Happened:** is root: no; the refusal: PermissionError: [Errno 13] Permission denied: '/app/main.py'
 - **Test:** `test_container.py::test_the_program_is_not_root_and_cannot_change_itself`, passed
 
-## 115. Nothing leaks
+## 134. Nothing leaks
 
 - **Done:** A database file, two logs and a .env with a secret lay in the folder when the image was built.
 - **Expected:** All of our program and its page is in the image, and none of those files. The secret is not in its description or its history either.
-- **Happened:** files in the image: 56; of these not ours: 0
+- **Happened:** files in the image: 57; of these not ours: 0
 - **Test:** `test_container.py::test_nothing_of_this_machine_is_in_the_image`, passed
 
-## 116. The key is not printed
+## 135. The key is not printed
 
 - **Done:** A container was started with an operator's key of our own. Then settle.py ran in it.
 - **Expected:** The tool works, and docker logs does not show the key.
 - **Happened:** the key is in the output: no
 - **Test:** `test_container.py::test_the_operators_key_works_and_is_never_printed`, passed
 
-## 117. Time zones
+## 136. Time zones
 
 - **Done:** An item was listed with each of three time zone names. Two of them are older names.
 - **Expected:** 200 for each.
@@ -859,182 +999,182 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, US/Eastern:** answer: 200
 - **Test:** `test_container.py::test_the_time_zone_names_that_browsers_send_are_known`, passed
 
-## 118. From the number to the reason
+## 137. From the number to the reason
 
 - **Done:** Ben asked for a time that is not offered. Then the program broke while he asked again. Each time the number was read from his screen and given to the tool, together with the log and nothing else.
 - **Expected:** The first time the tool gives the sentence of his screen. The second time it names what broke, and says: Nothing was saved, so it is safe to ask again.
-- **Happened:** Ben reads: Not sent. EQ-1001 has no window that holds the whole period. No later time of that length is free. Request 1b283bcdaedf4e12; the tool says: Request 1b283bcdaedf4e12 at demo, Dec 28, 2026, 22:59:16 0.0 ms POST /api/items/EQ-1001/reservations 13.2 ms a thread took it: M-102 is signed in 14.7 ms got a connection to shard 2 and began a transaction 22.5 ms has EQ-1001 to itself, and made its desk 25.2 ms a new request key 27.1 ms refused (NotFree): EQ-1001 has no window that holds the whole period. 30.2 ms asked the database to commit 30.4 ms committed, 1 row 31.7 ms answered 409 The product said no: EQ-1001 has no window that holds the whole period.; Ben reads after the fault: No answer. Your request may have arrived. Press again: it will not be done twice. Request b6f2277726494636; the tool says of the fault: Request b6f2277726494636 at demo, Dec 28, 2026, 22:59:20 0.1 ms POST /api/items/EQ-1001/reservations 5.9 ms a thread took it: M-102 is signed in 7.3 ms got a connection to shard 2 and began a transaction 14.0 ms has EQ-1001 to itself, and made its desk 14.8 ms a new request key 15.5 ms refused (NotFree): EQ-1001 has no window that holds the whole period. 15.9 ms rolled back, nothing is saved 16.7 ms failed: ZeroDivisionError, at api.py:488 reserve > api.py:289 decide > catalog.py:102 desk > test_browser.py:1067 &lt;lambda> 18.9 ms answered 500 Something unexpected broke: ZeroDivisionError at test_browser.py:1067 &lt;lambda>. Nothing was saved, so it is safe to ask again.
+- **Happened:** Ben reads: Not sent. EQ-1001 has no window that holds the whole period. No later time of that length is free. Request 6e5a82cbcf4a4805; the tool says: Request 6e5a82cbcf4a4805 at demo, Dec 28, 2026, 22:54:09 0.1 ms POST /api/items/EQ-1001/reservations 6.9 ms a thread took it: M-102 is signed in 9.7 ms got a connection to shard 2 and began a transaction 15.5 ms has EQ-1001 to itself, and made its desk 16.4 ms a new request key 17.0 ms refused (NotFree): EQ-1001 has no window that holds the whole period. 19.3 ms asked the database to commit 19.5 ms committed, 1 row 21.3 ms answered 409 The product said no: EQ-1001 has no window that holds the whole period.; Ben reads after the fault: No answer. Your request may have arrived. Press again: it will not be done twice. Request d9dd82871a564f6b; the tool says of the fault: Request d9dd82871a564f6b at demo, Dec 28, 2026, 22:54:12 0.0 ms POST /api/items/EQ-1001/reservations 2.9 ms a thread took it: M-102 is signed in 3.9 ms got a connection to shard 2 and began a transaction 11.2 ms has EQ-1001 to itself, and made its desk 12.8 ms a new request key 13.8 ms refused (NotFree): EQ-1001 has no window that holds the whole period. 14.0 ms rolled back, nothing is saved 14.9 ms failed: ZeroDivisionError, at api.py:502 reserve > api.py:303 decide > catalog.py:102 desk > test_browser.py:1070 &lt;lambda> 14.9 ms answered 500 Something unexpected broke: ZeroDivisionError at test_browser.py:1070 &lt;lambda>. Nothing was saved, so it is safe to ask again.
 - **Test:** `test_browser.py::test_a_failure_shows_its_id_and_the_tool_explains_it`, passed
 
-## 119. The same by hand
+## 138. The same by hand
 
 - **Done:** On a phone, one press on the number of a refusal. What was selected was given to explain.py, started as a program. The same after a Show more that failed because the program broke.
 - **Expected:** 16 characters are selected and nothing else, and the program prints the reason.
-- **Happened:** selected: f3592e63b2804fe6; the program prints: Request f3592e63b2804fe6 at demo, Dec 28, 2026, 22:59:27 0.0 ms POST /api/items/EQ-1001/reservations 7.3 ms a thread took it: M-102 is signed in 8.6 ms got a connection to shard 2 and began a transaction 12.1 ms has EQ-1001 to itself, and made its desk 12.6 ms a new request key 13.1 ms refused (NotFree): EQ-1001 has no window that holds the whole period. 14.7 ms asked the database to commit 14.9 ms committed, 1 row 18.5 ms answered 409 The product said no: EQ-1001 has no window that holds the whole period.; the program prints of Show more: Request 088cab6b68634023 at demo, Dec 28, 2026, 22:59:27 0.0 ms GET /api/items, with after 7.0 ms a thread took it: M-102 is signed in 10.3 ms no kept answer, so ask the database 16.6 ms failed: ZeroDivisionError, at api.py:371 search > cache.py:31 search > cache.py:60 _get > api.py:367 make > gather.py:40 search > gather.py:103 _gather > replica.py:36 read > gather.py:101 &lt;lambda> > lists.py:157 at_one_moment > gather.py:40 &lt;lambda> > test_browser.py:1116 &lt;lambda> 17.0 ms answered 500 Something unexpected broke: ZeroDivisionError at test_browser.py:1116 &lt;lambda>. Nothing was saved, so it is safe to ask again.
+- **Happened:** selected: fe4562ac868d496b; the program prints: Request fe4562ac868d496b at demo, Dec 28, 2026, 22:54:19 0.0 ms POST /api/items/EQ-1001/reservations 4.2 ms a thread took it: M-102 is signed in 5.8 ms got a connection to shard 2 and began a transaction 11.5 ms has EQ-1001 to itself, and made its desk 13.9 ms a new request key 14.6 ms refused (NotFree): EQ-1001 has no window that holds the whole period. 18.0 ms asked the database to commit 19.1 ms committed, 1 row 22.6 ms answered 409 The product said no: EQ-1001 has no window that holds the whole period.; the program prints of Show more: Request 70e239624bca446a at demo, Dec 28, 2026, 22:54:19 0.0 ms GET /api/items, with after 11.6 ms a thread took it: M-102 is signed in 19.7 ms no kept answer, so ask the database 23.5 ms failed: ZeroDivisionError, at api.py:385 search > cache.py:31 search > cache.py:60 _get > api.py:381 make > gather.py:42 search > gather.py:105 _gather > replica.py:31 read > gather.py:103 &lt;lambda> > lists.py:157 at_one_moment > gather.py:42 &lt;lambda> > test_browser.py:1119 &lt;lambda> 23.5 ms answered 500 Something unexpected broke: ZeroDivisionError at test_browser.py:1119 &lt;lambda>. Nothing was saved, so it is safe to ask again.
 - **Test:** `test_browser.py::test_the_number_can_be_taken_from_the_screen`, passed
 
-## 120. A page that failed
+## 139. A page that failed
 
 - **Done:** On a phone, the connection was cut and Ben opened My borrowing. He pressed Try again, first without the connection and then with it.
 - **Expected:** The page says that it did not load, with a number and the button Try again. In the end his list is there, and the message is gone.
-- **Happened:** Ben reads: This page did not load. No answer. Try again. Request 51d12fd6d7714cc6 Try again; Ben reads after Try again: My borrowing
+- **Happened:** Ben reads: This page did not load. No answer. Try again. Request 2c5b73b5a8224169 Try again; Ben reads after Try again: My borrowing
 - **Test:** `test_browser.py::test_a_failed_page_can_be_tried_again`, passed
 
-## 121. A request that the network lost
+## 140. A request that the network lost
 
 - **Done:** The request of a page never left the browser.
 - **Expected:** There is a number all the same. The tool says that no such request arrived, and since when the log goes back.
-- **Happened:** Ben reads: No answer. Try again. Request 04ba96605f814591; the tool says: No request 04ba96605f814591 arrived since 2026-12-28T22:59:22.369+00:00. It was lost on the way, or it is older than the log.
+- **Happened:** Ben reads: No answer. Try again. Request 8faa2ccb98f34353; the tool says: No request 8faa2ccb98f34353 arrived since 2026-12-28T22:54:13.949+00:00. It was lost on the way, or it is older than the log.
 - **Test:** `test_browser.py::test_a_request_that_the_network_lost_has_an_id_too`, passed
 
-## 122. How often each screen asks
+## 141. How often each screen asks
 
 - **Done:** Every screen was opened once, and all requests to the server were counted. Then the times on Reserve were changed quickly, the button was pressed twice, and the clock of the browser was moved by 30 seconds, also in a hidden tab. The clock of the demo is not counted.
 - **Expected:** One request for most screens, two for Activity, none for Profile and for the way back to a result, and at most three for Pickup and return. The count is asked for every 10 seconds, and never in a hidden tab.
 - **Happened:** requests: opening the page: 2 (GET me, GET items); My borrowing: 1 (GET borrowing); Explore: 1 (GET items); a search: 1 (GET items); Available now: 1 (GET items); Show all items: 1 (GET items); Show more: 1 (GET items); back to the result: 0; Item details: 1 (GET items/EQ-1001); My equipment: 1 (GET equipment); Incoming requests: 1 (GET requests); Manage: 1 (GET items/EQ-1002); Notifications: 1 (GET notifications); Activity: 2 (GET past, GET activity); Profile: 0; Pickup and return, something open: 1 (GET items/EQ-1001); Pickup and return, nothing ever: 2 (GET items/EQ-1002, GET items/EQ-1002/activity); Pickup and return, something ended: 3 (GET items/EQ-1028, GET items/EQ-1028/activity, GET past); Reserve: 1 (GET items/EQ-1001); Reserve, a day and both times: 1 (GET items/EQ-1001/free); Reserve, three quick changes: 1 (GET items/EQ-1001/free); Send request, pressed twice: 2 (POST items/EQ-1001/reservations, GET borrowing); the demo bar: 1 (GET borrowing); Notifications, with news: 1 (GET notifications); one notice read, pressed twice: 1 (POST notifications/read); Mark these as read: 1 (POST notifications/read); the count, in 30 seconds: 3; the count, in 30 seconds of a hidden tab: 0
 - **Test:** `test_browser.py::test_how_often_each_screen_asks`, passed
 
-## 123. A refusal of each kind
+## 142. A refusal of each kind
 
 - **Done:** 14 refusals were caused over HTTP: 401, 403, 404, 409, 422, 429 and a wrong pickup code. The tool got the log and the number.
 - **Expected:** For each, the sentence of the screen. For a sign-in also what the screen hides.
 - **Happened:** refusals: 14; explained: 401: The product said no: Sign in first. / 401: The product said no: The email or the password is not right. The password was wrong. / 401: The product said no: The email or the password is not right. No account has that email. / 401: The product said no: That is not the operator's key. / 403: The product said no: Only the owner of EQ-1001 can pause it. / 403: The product said no: This request comes from another site. / 404: The product said no: There is no item EQ-9999. / 404: The product said no: There is no step (what was typed). / 409: The product said no: The slot is taken for part of that time. / 409: The product said no: R-1 is Confirmed, so it cannot be approved. / 409: The product said no: R-1 has not started, so it cannot be handed over yet. / 422: The product said no: Give a pickup time and a return time, or neither. / 429: The product said no: Too many wrong sign-ins. Try again in 15 minutes. / 409: The product said no: That is not the pickup code.
 - **Test:** `test_explain.py::test_a_refusal_of_each_kind`, passed
 
-## 124. Bad requests
+## 143. Bad requests
 
 - **Done:** No request key, no JSON, a wrong time, an unknown field, too large, an unknown address and more.
 - **Expected:** The tool says which field, or which rule.
 - **Happened:** requests: 9; explained: 422: The product said no: Idempotency-Key: Field required. / 422: The product said no: 1: JSON decode error. / 422: The product said no: end: Input should be a valid datetime or date, input is too short. / 422: The product said no: end: Field required. / 422: The product said no: (what was typed): Extra inputs are not permitted. / 413: The body was larger than 64 KB, so it was not read. / 422: The product said no: That is not a place in this list. / 404: There is no page at this address. / 405: This address does not know that method.
 - **Test:** `test_explain.py::test_a_bad_request_of_each_kind`, passed
 
-## 125. 2,000 random requests
+## 144. 2,000 random requests
 
 - **Done:** Three people and the operator sent 2,000 requests of every kind.
 - **Expected:** Every one that failed is explained with the reason that was on the screen.
-- **Happened:** failed: 1885; explained: 1885
+- **Happened:** failed: 1879; explained: 1879
 - **Test:** `test_explain.py::test_every_no_that_random_requests_get_is_explained`, passed
 
-## 126. An error in the middle
+## 145. An error in the middle
 
 - **Done:** The program broke after the desk had said yes and before the commit. Counted are the rows of reservations, history and notifications.
 - **Expected:** The tool says that nothing was saved, and the rows are the same as before.
 - **Happened:** rows before: (0, 3, 0); rows after: (0, 3, 0); the tool says: Something unexpected broke: KeyError at test_explain.py:148 broken. Nothing was saved, so it is safe to ask again.
 - **Test:** `test_explain.py::test_an_unexpected_error_in_the_middle_of_a_command`, passed
 
-## 127. An error after the commit
+## 146. An error after the commit
 
 - **Done:** The step after the commit broke.
 - **Expected:** The tool says that the change had been saved, and there is one reservation more.
 - **Happened:** rows before: (0, 3, 0); rows after: (1, 4, 0); the tool says: Something unexpected broke: ZeroDivisionError at test_explain.py:167 &lt;lambda>. The change had been saved before that.
 - **Test:** `test_explain.py::test_an_error_after_the_commit`, passed
 
-## 128. A full disk
+## 147. A full disk
 
 - **Done:** The database said that its disk was full.
 - **Expected:** The tool says so, and that nothing was saved, and the rows are the same as before.
 - **Happened:** rows before: (0, 3, 0); rows after: (0, 3, 0); the tool says: The disk of the database is full, so the change could not be saved. Nothing was saved, so it is safe to ask again.
 - **Test:** `test_explain.py::test_a_database_that_cannot_save`, passed
 
-## 129. An item that somebody else holds
+## 148. An item that somebody else holds
 
 - **Done:** Another connection held the row of the tent. Ben looked at it, booked the drill, and then changed the tent.
 - **Expected:** Looking and the other item do not wait. The change is given up, and the tool says why and that nothing was saved.
-- **Happened:** the tool says: Somebody else was changing this item and did not finish in time. Nothing was saved, so it is safe to ask again. It took 408 ms. 402 ms went by before "rolled back, nothing is saved".
+- **Happened:** the tool says: Somebody else was changing this item and did not finish in time. Nothing was saved, so it is safe to ask again. It took 407 ms. 402 ms went by before "rolled back, nothing is saved".
 - **Test:** `test_explain.py::test_an_item_that_somebody_else_holds`, passed
 
-## 130. A slow request and the one behind it
+## 149. A slow request and the one behind it
 
 - **Done:** A command held an item for 0.6 seconds, and a second one for the same item came meanwhile.
 - **Expected:** The second one says that it waited for the item, and both say where the time went.
-- **Happened:** the tool says: It took 1,222 ms. 608 ms went by before "asked the database to commit". 597 ms went by before "has EQ-1001 to itself, and made its desk".; about the first it says: The product said no: Only the owner of EQ-1001 can pause it. It took 619 ms. 603 ms went by before "asked the database to commit".
+- **Happened:** the tool says: It took 1,217 ms. 608 ms went by before "asked the database to commit". 598 ms went by before "has EQ-1001 to itself, and made its desk".; about the first it says: The product said no: Only the owner of EQ-1001 can pause it. It took 613 ms. 602 ms went by before "asked the database to commit".
 - **Test:** `test_explain.py::test_a_slow_request_and_the_one_that_waits_for_the_same_item`, passed
 
-## 131. Two items at once
+## 150. Two items at once
 
 - **Done:** The same, with two different items.
 - **Expected:** Both are answered in less than the time that they would need one after the other.
 - **Happened:** each holds its item for: 0.6 s; both were answered after: 0.6 s
 - **Test:** `test_explain.py::test_two_items_do_not_wait_for_each_other`, passed
 
-## 132. A repeated request key
+## 151. A repeated request key
 
 - **Done:** One change was sent twice with the same key.
 - **Expected:** The tool names the number of the first request, and gives its reason.
-- **Happened:** the first was: c0c910cf30b71214; the tool says: The same request had come before, so it got the first answer again, and nothing was done twice. That was request c0c910cf30b71214. The product said no: Only the owner of EQ-1001 can pause it.
+- **Happened:** the first was: 51c58a09b7ada7af; the tool says: The same request had come before, so it got the first answer again, and nothing was done twice. That was request 51c58a09b7ada7af. The product said no: Only the owner of EQ-1001 can pause it.
 - **Test:** `test_explain.py::test_an_answer_repeated_from_a_request_key`, passed
 
-## 133. A browser that gave up
+## 152. A browser that gave up
 
 - **Done:** The browser waited 0.2 seconds for an answer that took 0.5.
 - **Expected:** The tool says that nobody was there any more, and that the change is saved.
-- **Happened:** the tool says: The browser had closed the connection before the answer was ready. The change is saved all the same. It took 518 ms. 508 ms went by before "asked the database to commit".
+- **Happened:** the tool says: The browser had closed the connection before the answer was ready. The change is saved all the same. It took 514 ms. 506 ms went by before "asked the database to commit".
 - **Test:** `test_explain.py::test_a_client_that_gave_up`, passed
 
-## 134. A program that was killed
+## 153. A program that was killed
 
 - **Done:** The real program was killed while a request waited.
 - **Expected:** The tool says that the request never ended, and that nothing is saved.
 - **Happened:** the tool says: It never ended. The program stopped, or is still busy, after this: got a connection to shard 2 and began a transaction. Nothing is saved.
 - **Test:** `test_explain.py::test_a_program_that_was_killed`, passed
 
-## 135. No secrets
+## 154. No secrets
 
 - **Done:** The word SECRET was put into every field, path, query and header. The log and the terminal were searched for it, and for cookies, names, emails, addresses and codes.
 - **Expected:** 0 found.
 - **Happened:** lines in the log: 258; secrets looked for: 14; found: 0
 - **Test:** `test_explain.py::test_what_people_write_never_reaches_the_log`, passed
 
-## 136. The right number
+## 155. The right number
 
 - **Done:** 120 requests of three people at once, in 40 threads. Every line of the log was compared with who had sent the request of that number.
 - **Expected:** No line stands under a wrong number.
 - **Happened:** requests: 120; lines: 781; under a wrong number: 0
 - **Test:** `test_log.py::test_the_id_follows_its_request_through_the_thread_pool`, passed
 
-## 137. Never in the way
+## 156. Never in the way
 
 - **Done:** The disk of the log took no line. Ben made a request, and later there was room again.
 - **Expected:** He gets his answer, and its lines come later.
 - **Happened:** answered: 200, while the disk was full; lines that came later: 6
 - **Test:** `test_log.py::test_a_full_disk_costs_nobody_a_request`, passed
 
-## 138. A walk to the end, by a person
+## 157. A walk to the end, by a person
 
 - **Done:** In Chrome, Cal pressed Show more until the button was gone. The list had 60 items. Before each of the first two presses Ana listed one item, retired one that Cal had seen and one that he had not, and moved one to another area.
 - **Expected:** Every item that nobody touched is on the screen exactly once. Of the changed ones, only the item that was moved after it was shown may be there twice.
 - **Happened:** presses: 3; lines on the screen: 61; items that nobody touched: 54; of these missing: 0; of these twice: 0; what became of each changed item: EQ-1061, listed: 1 times; EQ-1005, retired after it was shown: 1 times; EQ-1031, retired before it was shown: 0 times; EQ-1008, moved after it was shown: 2 times; EQ-1062, listed: 1 times; EQ-1012, retired after it was shown: 1 times; EQ-1051, retired before it was shown: 0 times; EQ-1056, moved before it was shown: 1 times
 - **Test:** `test_browser.py::test_a_person_walks_to_the_end_while_items_change`, passed
 
-## 139. Two quick presses
+## 158. Two quick presses
 
 - **Done:** 47 items. The button Show more was pressed twice in the same moment.
 - **Expected:** 40 lines, and all of them different.
 - **Happened:** lines: 40; different: 40
 - **Test:** `test_browser.py::test_two_quick_presses_bring_one_page`, passed
 
-## 140. A page that does not come
+## 159. A page that does not come
 
 - **Done:** On a phone, the connection was cut before the second page. Then the button was pressed again, with the connection back.
 - **Expected:** The message is in the visible part of the page, with the number of the request, and the 20 lines stay. The next press brings the page, and no line moves.
 - **Happened:** message in view: True; moved in px: 0.0
 - **Test:** `test_browser.py::test_a_page_that_does_not_come_is_said_beside_the_button`, passed
 
-## 141. Back from an item
+## 160. Back from an item
 
 - **Done:** Cal searched, pressed Show more, opened an item far down in the list, and pressed Back in the browser.
 - **Expected:** The same 40 lines at the same place, without a request.
 - **Happened:** lines after Back: 40; moved in px: 0
 - **Test:** `test_browser.py::test_back_leads_to_the_same_place`, passed
 
-## 142. What ended last
+## 161. What ended last
 
 - **Done:** Ben opened Pickup and return after a missed pickup, and again when 21 other things of his in the past list began later. Cal opened it after a loan that was inspected.
 - **Expected:** The missed pickup is found. Behind 21 later ones the page shows nothing about the past, and no older ending. Cal reads that his return was acknowledged.
 - **Happened:** with a missed pickup Ben reads: Expired: pickup missed; with 21 later ones Ben reads: You have no reservation or loan of this item.; after a passed inspection Cal reads: Return acknowledged
 - **Test:** `test_browser.py::test_what_ended_last_is_found_or_left_out`, passed
 
-## 143. 144 walks while the list changes
+## 162. 144 walks while the list changes
 
 - **Done:** 12 walks for each of 12 starts, with random filters and pages of 3 lines. Between the pages items were listed, changed, retired and moved. Counted are the items that stayed in the list and in their place.
 - **Expected:** Each of these is shown once. None is repeated, and none is missing.
@@ -1052,21 +1192,21 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, 11:** walks: 12; shown once: 214; repeated: 0; missing: 0
 - **Test:** `test_lists.py::test_a_walk_while_the_list_changes`, passed
 
-## 144. The one way to see an item twice
+## 163. The one way to see an item twice
 
 - **Done:** Pages of one line. Ana moved EQ-1001 to another area after the reader had passed it.
 - **Expected:** EQ-1001 is seen twice, as the page says. This is the one exception.
 - **Happened:** the codes in order: EQ-1001, EQ-1002, EQ-1001, EQ-1003
 - **Test:** `test_lists.py::test_the_one_way_to_see_an_item_twice`, passed
 
-## 145. By number instead
+## 164. By number instead
 
 - **Done:** The same list, asked for with OFFSET and with a place. A new item came near the reader, and later two near the reader were retired.
 - **Expected:** By number EQ-1002 comes again, and then EQ-1003 is never shown. By place nothing is repeated or missing.
 - **Happened:** page 1: EQ-1001, EQ-1002; page 2 by number, after a new item near the reader: EQ-1002, EQ-1003; page 2 by number, after two near the reader are retired: EQ-1004; page 2 by place: EQ-1003, EQ-1004
 - **Test:** `test_lists.py::test_page_numbers_repeat_and_skip`, passed
 
-## 146. The same answers as the desks
+## 165. The same answers as the desks
 
 - **Done:** 8 runs of 200 random steps, often to the very moment of a deadline, and no worker was there. After each step the lists were compared with what the desks of all items say.
 - **Expected:** No difference.
@@ -1080,7 +1220,7 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, 7:** lines compared: /api/activity: 700, /api/borrowing: 7, /api/disputes: 8, /api/equipment: 65, /api/items/EQ-1002/activity: 125, /api/past: 360, /api/requests: 6, a search without a time: 441, available now: 401, a search by time: 253
 - **Test:** `test_lists.py::test_every_list_says_what_the_desks_say_at_any_moment`, passed
 
-## 147. The same with one rule taken out
+## 166. The same with one rule taken out
 
 - **Done:** One rule was taken out of the question to the database, and the comparison was run again.
 - **Expected:** It finds a wrong line. This shows that the test above can fail.
@@ -1091,7 +1231,7 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, AND outcome IS NULL-AND FALSE:** noticed: in run 1 of 8
 - **Test:** `test_lists.py::test_that_test_notices_a_missing_rule`, passed
 
-## 148. New lines on top
+## 167. New lines on top
 
 - **Done:** New lines arrived during a walk through each of the five lists that begin with the newest.
 - **Expected:** The walk gives exactly the lines that were there when it began.
@@ -1102,7 +1242,7 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, /api/items/EQ-1001/activity:** lines: 26; twice: 0
 - **Test:** `test_lists.py::test_new_lines_on_top_do_not_disturb_a_walk`, passed
 
-## 149. Texts that are no place
+## 168. Texts that are no place
 
 - **Done:** 11 texts that are no place were sent as after.
 - **Expected:** Each is refused with a sentence.
@@ -1119,14 +1259,14 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, /api/past-2027,1001:** the answer: {"refused": "That is not a place in this list."}
 - **Test:** `test_lists.py::test_a_place_that_is_none_is_refused`, passed
 
-## 150. The place of somebody else
+## 169. The place of somebody else
 
 - **Done:** Ben sent the places of five lists of Ana.
 - **Expected:** He sees no line of hers.
 - **Happened:** lines of Ana that Ben sees: 0
 - **Test:** `test_lists.py::test_a_place_opens_nothing_to_anybody`, passed
 
-## 151. Items that are not due
+## 170. Items that are not due
 
 - **Done:** 6 runs of 300 random steps. After each step every item that is not due was opened as a test.
 - **Expected:** Nothing would have been saved.
@@ -1138,77 +1278,77 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, 5:** opened: 1177; with something to save: 0
 - **Test:** `test_lists.py::test_an_item_that_is_not_due_has_nothing_to_save`, passed
 
-## 152. The clock of the item
+## 171. The clock of the item
 
 - **Done:** Ben asked for a drill in Detroit and a saw in Chicago at the same moment. Ana read both notifications on the first page, and again when newer ones had pushed them onto the second.
 - **Expected:** 10:00 in Detroit and 9:00 in Chicago, on both pages.
 - **Happened:** Detroit: 2027-01-08T10:00:00-05:00; Chicago: 2027-01-08T09:00:00-06:00; in the two shards: 2027-01-08T15:00:00+00:00, 2027-01-08T15:00:00+00:00; on the second page: 2027-01-08T09:00:00-06:00, 2027-01-08T10:00:00-05:00
 - **Test:** `test_notifications.py::test_times_are_on_the_clock_of_the_item`, passed
 
-## 153. A second search
+## 172. A second search
 
 - **Done:** One person searched for a drill, then four more people asked for the same, some in capitals and one of them from another area.
 - **Expected:** Each of the two shards is asked once for each area, and no item is opened.
 - **Happened:** questions to the database by the first person: 2; by the next four: 2; items opened: 0
 - **Test:** `test_cache.py::test_a_second_search_asks_nothing`, passed
 
-## 154. Bookings from a list that never changes
+## 173. Bookings from a list that never changes
 
 - **Done:** 20 people booked 50 items at once, over HTTP. The cache was one that never hears of a change, so their results always said that everything is free.
 - **Expected:** 50 are confirmed and 950 refused, each with the next free time. No item has more than one reservation.
 - **Happened:** answered 200: 50; answered 409: 950; refusals with a next free time: 950; most reservations of one item: 1
 - **Test:** `test_cache.py::test_20_people_book_50_items_from_results_that_never_change`, passed
 
-## 155. A slot that has just gone
+## 174. A slot that has just gone
 
 - **Done:** Cal's result showed the drill. Ben took it until noon, Cal searched again with a cache that never hears of a change, and then tried to borrow it.
 - **Expected:** Cal still sees EQ-1001, but he is refused, and the next free time begins at 12:30.
 - **Happened:** Cal still sees: EQ-1003, EQ-1001, EQ-1002; the answer: The slot is taken for part of that time.; the next free time begins: 12:30
 - **Test:** `test_cache.py::test_search_shows_a_slot_that_has_just_gone`, passed
 
-## 156. Nothing private
+## 175. Nothing private
 
 - **Done:** Ana, who owns the drill, and Ben, who reserved it, opened its page. Then a stranger opened the same page.
 - **Expected:** The stranger finds no address, no pickup code, no borrower and no reservation number.
 - **Happened:** private words found: 0
 - **Test:** `test_cache.py::test_no_private_field_reaches_another_member`, passed
 
-## 157. The same with a page kept for the wrong person
+## 176. The same with a page kept for the wrong person
 
 - **Done:** The same steps, with a program that keeps the owner's page for everybody.
 - **Expected:** Private words are found. This shows that the test above can fail.
 - **Happened:** private words found: Benedetto, R-1, Secret Street
 - **Test:** `test_cache.py::test_that_test_notices_a_page_kept_for_the_wrong_person`, passed
 
-## 158. Changes show at once
+## 177. Changes show at once
 
 - **Done:** With a clock that stands still, a reservation was confirmed and cancelled, Ana changed her name, and she listed a new item. Cal looked after each.
 - **Expected:** He sees each of them at once.
 - **Happened:** shown at once: a confirmed reservation, a cancellation, a new name, a new item
 - **Test:** `test_cache.py::test_changes_show_at_once`, passed
 
-## 159. Free on a kept page
+## 178. Free on a kept page
 
 - **Done:** Ben opened the drill at 10:00:58. At 10:01:01 Cal got the kept page, and asked whether the drill is free from the minute that the page works out, and from the one that it would work out without its 10 seconds.
 - **Expected:** Free from 10:02. Without the 10 seconds a free drill is called not free.
 - **Happened:** the page says: 10:00:58, at 10:01:01; asked from: 10:02; the answer: free; from 10:01, without the 10 seconds: not free
 - **Test:** `test_cache.py::test_a_free_item_is_called_free_on_a_page_from_the_cache`, passed
 
-## 160. Borrow now on a kept page
+## 179. Borrow now on a kept page
 
 - **Done:** The same in Chrome. Cal opened Borrow now on a page that was made 3 seconds before, filled in the return time and pressed the button.
 - **Expected:** The page asks from 10:02, says that the time is free, and the reservation is confirmed.
 - **Happened:** the page asks from: 12:00; the page says: Free for this whole time.
 - **Test:** `test_browser.py::test_borrow_now_on_a_page_from_the_cache`, passed
 
-## 161. 100 people, one slot, 1,000 times
+## 180. 100 people, one slot, 1,000 times
 
 - **Done:** 100 threads asked for one slot at the same moment, in 1,000 rounds, all through the database.
 - **Expected:** One winner in every round.
 - **Happened:** rounds: 1000; most winners in a round: 1; fewest winners in a round: 1; reservations in the database: 1000
 - **Test:** `test_races.py::test_100_people_race_for_one_slot_1000_times`, passed
 
-## 162. A loan in two browsers
+## 181. A loan in two browsers
 
 - **Done:** Ana on a desktop and Ben on a phone went through one loan, through the pages only. Under Notifications, Ana read when Ben had asked. Ben's browser was set to Tokyo.
 - **Expected:** Ben's request reads 10:00 AM, Ben reads the times beside the drill, the loan ends as Returned, and no script fails.
@@ -1223,7 +1363,7 @@ Python 3.13.18, Linux, 4 processors.
 - ![loan-7-inspect-desktop](screens/loan-7-inspect-desktop.png)
 - ![loan-8-returned-phone](screens/loan-8-returned-phone.png)
 
-## 163. Every screen on a phone and on a desktop
+## 182. Every screen on a phone and on a desktop
 
 - **Done:** Every screen was opened at 390 and at 1280 pixels, and also a dialog, a settled report and a long list of windows. On the phone the menu and the search were opened too.
 - **Expected:** Nothing is wider than the window, and nothing to press is lower than 40 pixels.
@@ -1259,21 +1399,21 @@ Python 3.13.18, Linux, 4 processors.
 - ![profile-phone](screens/profile-phone.png)
 - ![profile-desktop](screens/profile-desktop.png)
 
-## 164. A time that is taken
+## 183. A time that is taken
 
 - **Done:** Cal asked for a time inside Ben's reservation. He sent it all the same and was refused, and then took the next free time that the page offered.
 - **Expected:** The reservation begins at 5:30 PM.
 - **Happened:** R-2 begins at: 2027-01-09T17:30:00-05:00
 - **Test:** `test_browser.py::test_the_loser_can_take_the_next_free_time_with_one_press`, passed
 
-## 165. Both sides of a disputed return
+## 184. Both sides of a disputed return
 
 - **Done:** Nobody answered for 48 hours. Then Ana and Ben each gave their account.
 - **Expected:** Each reads what the other wrote.
 - **Happened:** Ben reads: Report I-1, dispute Ana said The garage was empty You said I left it in the garage
 - **Test:** `test_browser.py::test_both_accounts_after_48_hours`, passed
 
-## 166. The name operator
+## 185. The name operator
 
 - **Done:** Ana changed her name in her profile to operator and to Product, and to the words that the history shows for them.
 - **Expected:** Each is refused, and she is still called Ana. In the history these names stand for whoever is no member.
@@ -1283,49 +1423,49 @@ Python 3.13.18, Linux, 4 processors.
 - **Happened, ResourceHub:** Ana reads: Nobody can be called ResourceHub.
 - **Test:** `test_accounts.py::test_nobody_takes_the_name_operator_later`, passed
 
-## 167. No people, seen from outside
+## 186. No people, seen from outside
 
 - **Done:** The container of people was stopped, and both shards were there, and the list of items was asked for, and files of the page 15 times. Then people was started again, and nothing else.
 - **Expected:** 503 with a sentence, and the files of the page still come. Then the answer is there, and Ben is still signed in.
-- **Happened:** the answer: 503: ResourceHub cannot reach its data. Try again: nothing is done twice.; files of the page that came meanwhile: 15 of 15; seconds until it was back: 1.0
+- **Happened:** the answer: 503: ResourceHub cannot reach its data. Try again: nothing is done twice.; files of the page that came meanwhile: 15 of 15; seconds until it was back: 1.1
 - **Test:** `test_container.py::test_without_people_the_product_says_so_and_comes_back`, passed
 
-## 168. At least one hour
+## 187. At least one hour
 
 - **Done:** Cal asked in Chrome for 59 minutes, and then for an hour. The next day, at 10 AM, Cal borrowed at once, first until 10:59 and then until 11.
 - **Expected:** The page says that a booking lasts at least one hour, and so does the desk. The hour is accepted, both times.
-- **Happened:** 59 minutes: Not sent. A booking lasts at least one hour. Request b586434085284caa; an hour, for later and from now: R-2 10:00 to 11:00: Confirmed
+- **Happened:** 59 minutes: Not sent. A booking lasts at least one hour. Request 8544a05c0e754ba8; an hour, for later and from now: R-2 10:00 to 11:00: Confirmed
 - **Test:** `test_browser.py::test_a_booking_under_an_hour_is_refused`, passed
 
-## 169. Damage found after the return
+## 188. Damage found after the return
 
 - **Done:** Ana acknowledged the return, found damage and reported it before her inspection. Ben opened the notice on his phone and answered.
 - **Expected:** Ben is told, reads what Ana wrote and answers once. Ana reads his answer.
 - **Happened:** Ben reads: Report I-1, damage Ana said The chuck is bent You said It was bent before
 - **Test:** `test_browser.py::test_damage_found_after_the_return_is_told_to_the_last_borrower`, passed
 
-## 170. Who reads a report of damage
+## 189. Who reads a report of damage
 
 - **Done:** The same through the API. Cal tried to answer too, and then borrowed the drill next.
 - **Expected:** Ben can answer once. Cal gets a 404, and reads nothing of it, also as the next borrower.
 - **Happened:** Ben is told: A report about Cordless power drill (EQ-1001) was opened: damage.; answers to an account: Cal: 404, Ben: 200, Ben, once more: 409
 - **Test:** `test_api.py::test_damage_found_after_the_return_can_be_answered_by_the_last_borrower_only`, passed
 
-## 171. A new pickup address
+## 190. A new pickup address
 
 - **Done:** Ben's reservation was Confirmed and Cal's still waited. Ana changed the address, saved the same address again, and changed something else.
 - **Expected:** Ben gets one notice, without the address in it, and finds the new address in his reservation. Cal is told nothing.
 - **Happened:** Ben is told: Ana changed the pickup address of Cordless power drill (EQ-1001), Sat, Jan 9, 2027, 2:00 PM to 5:00 PM. See Pickup and return.; notices for Ben, Ana and Cal: 1, 0 and 0
 - **Test:** `test_notifications.py::test_a_new_pickup_address_is_told_to_the_borrower_who_needs_it`, passed
 
-## 172. A stranger guesses a password
+## 191. A stranger guesses a password
 
 - **Done:** A stranger typed six wrong passwords for Ana's account. Then Ana signed in from another address.
 - **Expected:** The stranger is stopped at the sixth. Ana signs in.
 - **Happened:** wrong passwords: [401, 401, 401, 401, 401, 429]; the right one, from the stranger and from Ana's place: [429, 200]
 - **Test:** `test_accounts.py::test_wrong_passwords_count_for_the_visitor_who_typed_them`, passed
 
-## 173. A stranger at the door
+## 192. A stranger at the door
 
 - **Done:** A stranger typed six wrong passwords for Dee's account at the door, and wrote another made-up address into each request. Then Dee signed in from another place.
 - **Expected:** The door replaces the made-up address, so the sixth is refused. Dee signs in.

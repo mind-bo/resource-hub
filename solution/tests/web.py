@@ -115,7 +115,11 @@ def every_page(person, path, **query) -> list:
     """Walk from the first page to the last."""
     lines, after = [], None
     while True:
-        page = person.web.get(httpx.URL(path).copy_merge_params(query | ({"after": after} if after else {}))).json()
+        answer = person.web.get(httpx.URL(path).copy_merge_params(query | ({"after": after} if after else {})))
+        if "Many people are searching" in answer.text:          # do what it says. Tests are quicker than people
+            time.sleep(0.05)
+            continue
+        page = answer.json()
         lines += page["lines"]
         after = page["next"]
         if after is None:

@@ -1,43 +1,43 @@
 {
  "groups": {
-  "browser": {
-   "began": "2026-12-28 22:53 UTC",
-   "files": [
-    "test_browser.py"
-   ],
-   "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "e3caa5f3a9b6"
-  },
-  "races": {
-   "began": "2026-12-28 22:53 UTC",
-   "files": [
-    "test_races.py",
-    "test_replica.py",
-    "test_shards.py"
-   ],
-   "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "e3caa5f3a9b6"
-  },
   "cache": {
-   "began": "2026-12-28 22:53 UTC",
+   "began": "2026-12-28 22:48 UTC",
    "files": [
     "test_cache.py",
     "test_failures.py",
     "test_move_items.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "e3caa5f3a9b6"
+   "code": "78bc8008c1ba"
+  },
+  "browser": {
+   "began": "2026-12-28 22:48 UTC",
+   "files": [
+    "test_browser.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "78bc8008c1ba"
+  },
+  "races": {
+   "began": "2026-12-28 22:48 UTC",
+   "files": [
+    "test_races.py",
+    "test_replica.py",
+    "test_shards.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "78bc8008c1ba"
   },
   "lists": {
-   "began": "2026-12-28 22:53 UTC",
+   "began": "2026-12-28 22:48 UTC",
    "files": [
     "test_lists.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "e3caa5f3a9b6"
+   "code": "78bc8008c1ba"
   },
   "rest": {
-   "began": "2026-12-28 23:07 UTC",
+   "began": "2026-12-28 23:01 UTC",
    "files": [
     "test_accounts.py",
     "test_api.py",
@@ -59,26 +59,38 @@
     "test_people.py",
     "test_restart.py",
     "test_same_request.py",
-    "test_shared.py",
     "test_twice.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "e3caa5f3a9b6"
+   "code": "78bc8008c1ba"
+  },
+  "breaker": {
+   "began": "2026-12-28 23:15 UTC",
+   "files": [
+    "test_breaker.py",
+    "test_shared.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "78bc8008c1ba"
   },
   "container": {
-   "began": "2026-12-28 23:27 UTC",
+   "began": "2026-12-28 23:16 UTC",
    "files": [
     "test_container.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "e3caa5f3a9b6"
+   "code": "78bc8008c1ba"
   }
  },
  "runs": [
   [
-   "e3caa5f3a9b6",
-   "2026-12-28 22:53 UTC, lists, races, cache, browser, rest, container: 2,212 passed"
+   "5009edde907f",
+   "2026-12-28 12:02 UTC, lists, races, cache, browser, breaker, rest, container: 2,225 passed, 1 passed at the second try"
+  ],
+  [
+   "78bc8008c1ba",
+   "2026-12-28 22:48 UTC, lists, races, cache, browser, breaker, rest, container: 2,244 passed"
   ]
  ],
- "code": "e3caa5f3a9b6"
+ "code": "78bc8008c1ba"
 }

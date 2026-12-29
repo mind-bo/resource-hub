@@ -3,18 +3,20 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from time import monotonic
 
 import psycopg
-from psycopg.errors import IdleInTransactionSessionTimeout, InterfaceError, OperationalError, TransactionTimeout
+from psycopg.errors import IdleInTransactionSessionTimeout, InterfaceError, OperationalError, QueryCanceled, TransactionTimeout
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from breaker import Breaker
 from log import note
+from models import TooBusy
 
 HERE = Path(__file__).parent
 SETTING_UP = 10             # the number of the lock for the setup. Any number, the same in every copy
-LEAVE_ALONE = 5             # seconds without a question to a shard, after one that got no answer
+REST = 5                    # seconds without a question to a database, after one that got no answer
+SLOW = 1                    # seconds. Then the database itself gives up a question that only looks
 
 
 class Unreachable(Exception):
@@ -34,7 +36,7 @@ class Counting(psycopg.Connection):
 
 class Impatient(Counting):
     """A connection that does not wait for a server that hangs. If that was a commit, only the same request key will tell."""
-    patience = 2            # seconds, for each answer
+    patience = 0.5          # seconds, for each answer
     silent = False          # did we wait that long, and got none?
 
     def wait(self, answer, *given, **options):
@@ -48,14 +50,18 @@ class Impatient(Counting):
 
 
 class Database:
-    connection_class = Counting
+    connection_class = Impatient
     schema = "people.sql"
-    longest = 8             # seconds for one transaction
 
-    def __init__(self, url: str, patience: float = 3, size: int = 10, name: str = "people"):
+    def __init__(self, url: str, patience: float = 3, answer_within: float | None = None, size: int = 10, name: str = "people"):
+        """patience: seconds, to get a connection that works, or a lock. Both end before we stop waiting for the answer."""
         self.url = url
         self.name = name
+        self.answer_within = answer_within or patience + 1
+        self.breaker = Breaker(name, REST)
         self.threads = threading.local()
+        self.busy: set[int] = set()                 # the threads that have a connection now
+        self.size = size
         self._set_up()
         limit = f"{patience * 1000:.0f}"            # milliseconds
         self.pool = ConnectionPool(
@@ -63,7 +69,7 @@ class Database:
             open=True, check=self._is_alive,                        # is this one still there? Ask before using it
             kwargs={"autocommit": True, "row_factory": dict_row, "connect_timeout": 3, "tcp_user_timeout": limit,
                     "options": f"-c timezone=UTC -c lock_timeout={limit} -c idle_in_transaction_session_timeout=2000"
-                               f" -c transaction_timeout={self.longest * 1000:.0f}"        # also for a copy that froze in the middle of its questions
+                               f" -c transaction_timeout={2000 * self.answer_within:.0f}"        # also for a copy that froze in the middle of its questions
                                " -c jit=off -c random_page_cost=1.1"})  # for short questions, and a disk without a moving arm
 
     def _set_up(self) -> None:
@@ -71,8 +77,11 @@ class Database:
             if db.execute("SELECT to_regclass('counters')").fetchone()[0] is None:
                 db.execute((HERE / self.schema).read_text())      # several statements in one call are one transaction
 
-    def _is_alive(self, db: Counting) -> None:
-        db.execute("")                              # an error if not, and the pool takes another one
+    def _is_alive(self, db: Impatient) -> None:
+        """An error if not, and the pool takes another one. An empty question takes no time, so who is silent for half a second hangs."""
+        db.patience = 0.5
+        db.execute("")
+        db.patience = self.answer_within
 
     @contextmanager
     def alone(self) -> Iterator[psycopg.Connection]:
@@ -102,13 +111,24 @@ class Database:
         if held := getattr(self.threads, "db", None):
             yield held
             return
+        if not self.breaker.lets_through():
+            raise Unreachable(self.name)
+        ours = None
         try:
-            with self.pool.connection() as self.threads.db:
-                yield self.threads.db
+            with self.pool.connection() as ours:
+                self.breaker.worked()
+                self.threads.db = ours
+                self.busy.add(threading.get_ident())
+                yield ours
+        except QueryCanceled as error:              # it answers, only this question is too much for it
+            raise TooBusy("That takes too long at this moment. Try again, or ask for less.") from error
         except (OperationalError, InterfaceError, IdleInTransactionSessionTimeout, TransactionTimeout) as error:
+            if ours.silent if ours else len(self.busy) < self.size:
+                self.breaker.failed(error)          # not if a line only broke, and not if we just have too much to do
             raise Unreachable(self.name) from error
         finally:
             self.threads.db = None
+            self.busy.discard(threading.get_ident())
 
     @contextmanager
     def writing(self) -> Iterator[Counting]:
@@ -130,10 +150,10 @@ class Database:
 
     @contextmanager
     def reading(self) -> Iterator[Counting]:
-        """Several SELECTs that all see the same moment."""
+        """Several SELECTs that all see the same moment. The database gives up each one that takes too long."""
         with self.connection() as db:
             self._not_twice(db)
-            db.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            db.execute(f"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout = '{SLOW}s'")
             try:
                 yield db
             finally:
@@ -151,59 +171,20 @@ class Database:
 
 class ReplicaDatabase(Database):
     """The replica is only read. It gets its tables from its shard, and may be away, also when we start."""
-    connection_class = Impatient
-    answer_within = 2       # seconds
 
-    def __init__(self, url: str, patience: float = 0.5, **options):       # seconds, to get a connection that works
-        super().__init__(url, patience, **options)
+    def __init__(self, url: str, patience: float = 0.5, answer_within: float = 2, **options):
+        super().__init__(url, patience, answer_within, **options)
 
     def _set_up(self) -> None:
         pass
 
-    def _is_alive(self, db: Impatient) -> None:
-        """An empty question takes no time, so a server that is silent for half a second hangs."""
-        db.patience = 0.5
-        db.execute("")
-        db.patience = self.answer_within
 
-
-class ShardDatabase(ReplicaDatabase):
-    """One shard decides about its items. If it is away, the other shards go on, so nobody may wait long for this one."""
+class ShardDatabase(Database):
+    """One shard decides about its items. If it is away, the other shards go on."""
     schema = "shard.sql"
-
-    def __init__(self, url: str, patience: float = 3, answer_within: float | None = None, **options):
-        self.answer_within = answer_within or patience + 1      # longer than the wait for a lock, which the shard ends itself
-        self.longest = 2 * self.answer_within
-        self.away = False
-        self.ask_again_at = 0.0
-        super().__init__(url, patience, **options)
 
     def _set_up(self) -> None:
         try:
-            Database._set_up(self)
+            super()._set_up()
         except Unreachable:
             pass                                    # a copy starts without it. See Shards.give_out for the very first start
-
-    @contextmanager
-    def connection(self) -> Iterator[Counting]:
-        """As above. But if we cannot get one that works, or it falls silent, then for 5 seconds only one request tries, and others are told at once."""
-        ours = getattr(self.threads, "db", None)
-        if not ours:
-            if monotonic() < self.ask_again_at:
-                raise Unreachable(self.name)
-            if self.away:
-                self.ask_again_at = monotonic() + LEAVE_ALONE
-        try:
-            with super().connection() as db:
-                ours = db
-                if self.away:
-                    self.away, self.ask_again_at = False, 0.0
-                    note("shard-back", database=self.name)
-                yield db
-        except Unreachable:
-            if not ours or ours.silent:             # a line that only broke is no reason: the next request gets another line
-                self.ask_again_at = monotonic() + LEAVE_ALONE
-                if not self.away:
-                    self.away = True
-                    note("shard-away", database=self.name)
-            raise

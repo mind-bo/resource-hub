@@ -57,6 +57,10 @@ class TooOften(Refused):
         self.wait = wait
 
 
+class TooBusy(Refused):
+    """Not now. Nothing is wrong with the request, and nothing is broken."""
+
+
 class NotUnderstood(Refused):
     """The request makes no sense as it stands, whatever the state of the item."""
 

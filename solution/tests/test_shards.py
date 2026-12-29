@@ -250,7 +250,7 @@ def test_the_items_of_the_other_shard_can_be_borrowed_and_lists_say_what_they_la
     assert "x-partial" not in ben.get("/api/items/EQ-1001/activity").headers         # this one lacks nothing
     assert [line["code"] for line in cal.get("/api/items").json()["lines"]] == ["EQ-1001"]
     monkeypatch.setattr(pool, "connection", connection)
-    shards.shards[0].ask_again_at = 0
+    shards.shards[0].breaker.again_at = 0
     answer = cal.get("/api/items")                                                  # and that list was not kept
     assert "x-partial" not in answer.headers and len(answer.json()["lines"]) == 2
 

@@ -1,14 +1,11 @@
 """Which database reads this list? Each shard has a replica that repeats it, a moment later. It never decides."""
 from collections.abc import Callable
-from time import monotonic
 
 import psycopg
 
 from database import Database, Unreachable
 from lists import Lists
 from log import note
-
-LEAVE_ALONE = 5         # seconds without a question, after one that got no answer
 
 # How far is the main database? It answers for one member, and for its whole log.
 MAIN = """
@@ -27,8 +24,6 @@ class Replica:
         self.main = lists
         self.replica = database and Lists(database, lists.clock, lists.rules)     # the same questions, another database
         self.may_lag = may_lag              # seconds
-        self.away = False
-        self.ask_again_at = 0.0
 
     def read[T](self, who: str, make: Callable[[Lists], T]) -> tuple[T, bool]:
         """The list, and whether it holds everything that was committed when we began."""
@@ -48,21 +43,14 @@ class Replica:
 
     def _how_far(self, who: str) -> dict | None:
         """What the replica has, compared with the main one at this moment. None if it does not answer."""
-        if monotonic() < self.ask_again_at:
-            return None
-        if self.away:
-            self.ask_again_at = monotonic() + LEAVE_ALONE       # one request tries, the others go on
+        if self.replica.database.breaker.resting:
+            return None                                         # and spare the main one the question
         values = {"name": f"changes of {who}"}
         [main] = self.main.database.ask(MAIN, values)           # first the main one: what it has now must be there
         try:
-            [there] = self.replica.database.ask(REPLICA, values | main)
+            return self.replica.database.ask(REPLICA, values | main)[0]
         except (Unreachable, psycopg.Error):
-            there = None
-        self.ask_again_at = 0.0 if there else monotonic() + LEAVE_ALONE
-        if self.away != (there is None):    # one line when it goes, and one when it is back
-            self.away = there is None
-            note("replica-away" if self.away else "replica-back")
-        return there
+            return None
 
     def _why_not(self, there: dict | None) -> str | None:
         """The reason not to read from the replica now, if there is one."""
