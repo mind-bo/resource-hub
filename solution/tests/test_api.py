@@ -6,6 +6,7 @@ from itertools import pairwise
 import httpx
 import pytest
 
+import events
 from api import WEB
 from helpers import saved
 from test_races import at_once
@@ -344,7 +345,7 @@ def test_twenty_browsers_at_random(app, people, eager, seed, record_property):
         assert len({loan.reservation_id for loan in desk.loans}) == len(desk.loans)     # BR-07
         times = [entry.at for entry in desk.activity]
         assert times == sorted(times)
-        assert desk.told == len(desk.activity)
+        assert [e.number for e in events.since(desk, 0, None)] == list(range(1, len(desk.activity) + 1))
         lent += len(desk.loans)
     assert lent > 0
 

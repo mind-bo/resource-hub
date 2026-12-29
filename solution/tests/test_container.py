@@ -1,7 +1,8 @@
-"""The whole product in thirteen containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000, 8025 and 5432 to 5434 free."""
+"""The whole product in seventeen containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000, 8025 and 5432 to 5434 free."""
 import hashlib
 import json
 import random
+import re
 import shutil
 import socket
 import subprocess
@@ -143,6 +144,8 @@ FAULTS = {
     "people starts again": [("restart", "people")],
     "a shard starts again": [("restart", "shard2")],
     "the workers are killed": [("kill", "worker1"), ("start", "worker1"), ("kill", "worker2", "worker1")],
+    "kafka is stopped": [("stop", "kafka")],
+    "the announcer and its readers are killed": [("kill", "announcer", "history", "notifier"), ("start", "announcer")],
     "the mail server hangs": [("pause", "mail"), 4, ("unpause", "mail")],
     "a bucket moves": [("exec", "-T", "a", "python", "/app/move_items.py", "{bucket}", "{other}")] * 3,
     "the cache is stopped": [("stop", "cache")],
@@ -457,9 +460,9 @@ def transactions() -> list[int]:
 
 
 def test_a_booking_is_one_transaction_in_one_server(product, record_property):
-    """The servers count for themselves. The workers have transactions of their own, so they are not there."""
+    """The servers count for themselves. The workers, the announcer and its readers have transactions of their own, so they are not there."""
     drills, ben = prepare([DOOR], 10), Person("Ben", [DOOR])
-    product.compose("stop", "worker1", "worker2")
+    product.compose("stop", *WORKERS, *PROGRAMS)
     Person("Ana", [DOOR]).ask("GET", "/api/activity"), time.sleep(1)
     # The demo's pickup codes 4821, 4822... are a sequence in people, and one in 33 of them is a transaction. Have that one now.
     with psycopg.connect(PEOPLE) as db:
@@ -563,6 +566,7 @@ def test_buckets_move_while_people_race_and_the_mover_is_killed(product, record_
 # --- the workers ------------------------------------------------------------------------------------------
 
 WORKERS = "worker1", "worker2"
+PROGRAMS = "announcer", "history", "notifier"
 
 
 @pytest.fixture
@@ -600,14 +604,25 @@ def until(what, seconds=60):
         time.sleep(0.2)
 
 
+def settled(product, seconds=60) -> None:
+    """Until every event is announced and read by both, and no job is due. Only then has everything come that follows from what people did."""
+    def nothing_left() -> bool:
+        if due_now() or any(n for n, in saved(SHARDS, "SELECT count(*) FROM activity WHERE event IS NOT NULL")):
+            return False
+        places = re.findall(r"([\d,]+) of ([\d,]+) events", product.compose("exec", "-T", "history", "python", "/app/topic.py", ok=False))
+        return len(places) == 2 and all(done == there for done, there in places) and due_now() == 0
+    until(nothing_left, seconds)
+
+
 def told(person) -> list[str]:
     return [line["type"] for line in person.ask("GET", "/api/notifications")[1]["lines"]][::-1]
 
 
 def test_a_reminder_comes_to_the_app_and_by_email_and_nobody_had_to_look(friday, record_property):
     product, ana, ben = friday
+    settled(product)            # the notice of today first, or the reminder of tomorrow could be written before it
     wait(ana, 27)
-    until(lambda: due_now() == 0)
+    settled(product)
     record_property("letters", "; ".join(f"{to}: {subject}" for to, subject, _ in letters()))
     record_property("Ben's notices", ", ".join(told(ben)))
     assert [(to.split("@")[0], subject) for to, subject, _ in letters()] == [
@@ -619,17 +634,17 @@ def test_a_reminder_comes_to_the_app_and_by_email_and_nobody_had_to_look(friday,
 def test_both_workers_stand_still_for_a_while_and_a_bucket_moves(friday):
     """The pickup deadline counts at once. The notice and the letters come later, each once, though the jobs are in the other shard now."""
     product, ana, ben = friday
-    until(lambda: due_now() == 0)
+    settled(product)
     before = letters()
-    product.compose("stop", *WORKERS)
-    for worker in WORKERS:                                          # they finished what they had in hand, and went by themselves
+    product.compose("stop", *WORKERS, *PROGRAMS)
+    for worker in (*WORKERS, *PROGRAMS):                            # they finished what they had in hand, and went by themselves
         assert product.docker("inspect", product.compose("ps", "-a", "-q", worker).strip(), "--format", "{{.State.ExitCode}}").strip() == "0"
     wait(ana, 28.5)                                                 # Saturday, 2:30 PM
     assert ben.ask("GET", "/api/items/EQ-1001")[1]["reservations"] == []        # it has expired, though nobody has written that down
     assert due_now() == 1 and "Reservation expired" not in told(ben) and letters() == before
     product.compose("exec", "-T", "a", "python", "/app/move_items.py", "1", "1")
     product.up()
-    until(lambda: due_now() == 0)
+    settled(product)
     new = [letter for letter in letters() if letter not in before]
     assert [(to.split("@")[0], subject) for to, subject, _ in new] == [("ana", "Reservation expired (EQ-1001)"), ("ben", "Reservation expired (EQ-1001)")]
     assert told(ben).count("Reservation expired") == 1
@@ -641,7 +656,7 @@ def test_an_email_outage_does_not_stop_borrowing(friday, fault, back, record_pro
     """The mail server is away or hangs for 20 seconds. Confirming is as quick as before, reminders come to the app, and the letters later."""
     product, ana, ben = friday
     drills, took, states = prepare([DOOR], 60), [], []
-    until(lambda: due_now() == 0)
+    settled(product)
     before = {id for *_, id in letters()}                           # Mailpit forgets them when it is stopped
     product.compose(fault, "mail")
     began = time.monotonic()
@@ -658,7 +673,7 @@ def test_an_email_outage_does_not_stop_borrowing(friday, fault, back, record_pro
     assert "tries, again in" in (said := product.compose("exec", "-T", "a", "python", "/app/jobs.py"))
     product.compose(back, "mail")
     product.compose("exec", "-T", "a", "python", "/app/jobs.py", "--again")
-    until(lambda: due_now() == 0, 120)
+    settled(product, 120)
     subjects = [subject.split(" (")[0] for _, subject, _ in letters()]
     missing = {f"{item}.N-{n}@resourcehub.example" for item, n in saved(SHARDS, "SELECT item, id FROM notifications")} - before - {id for *_, id in letters()}
     record_property("the tool said meanwhile", next(line.strip() for line in said.splitlines() if "tries, again in" in line))
@@ -683,7 +698,7 @@ def test_workers_are_killed_again_and_again_and_no_job_is_lost(friday, record_pr
     wait(ana, 0.5)                                                  # nobody collects anything
     product.compose("kill", *WORKERS)
     product.compose("start", *WORKERS)
-    until(lambda: due_now() == 0, 150)                              # a job in hand waits for the end of its lease, one minute
+    settled(product, 150)                                          # a job in hand waits for the end of its lease, one minute
     items = {n for n, in saved(SHARDS, "SELECT item_id FROM reservations WHERE state = 'Expired'")}
     assert {f"EQ-{n}" for n in items} >= set(drills)
     entries = saved(SHARDS, "SELECT item_id, record, what FROM activity WHERE who = 'product'")
@@ -697,6 +712,104 @@ def test_workers_are_killed_again_and_again_and_no_job_is_lost(friday, record_pr
     record_property("lost", len(must - set(got)))
     record_property("twice", len(got) - len(set(got)))
     assert set(got) == must
+
+
+# --- the events --------------------------------------------------------------------------------------------
+
+def rebuilt(product) -> str:
+    """The history made again from the topic, and compared with the shards, line by line."""
+    return product.compose("exec", "-T", "history", "python", "/app/rebuild_history.py")
+
+
+def each_once() -> None:
+    entries, lines = (sorted(saved(where, f"SELECT item_id, {number}, at, who, what, record FROM {table}"))
+                      for where, number, table in ((SHARDS, "id", "activity"), ([PEOPLE], "number", "history")))
+    assert entries == lines and len(entries) > 0
+    notices = saved(SHARDS, "SELECT item, record, type, member_id FROM notifications")
+    assert len(set(notices)) == len(notices)
+
+
+@pytest.mark.parametrize("fault, back", [("stop", "start"), ("pause", "unpause")])
+def test_without_kafka_everything_can_be_booked_and_the_news_come_later(friday, fault, back, record_property):
+    product, ana, ben = friday
+    drills, took = prepare([DOOR], 50), []                          # and now it is Saturday, 2 PM
+    confirmed = lambda: saved(SHARDS, "SELECT item FROM notifications WHERE type = 'Reservation confirmed' AND member_id = 'M-102'")
+    settled(product)
+    product.compose(fault, "kafka")
+    try:
+        began = time.monotonic()
+        for drill in drills:
+            start = time.monotonic()
+            assert ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[1]["state"] == "Confirmed"
+            took.append(time.monotonic() - start)
+        for _ in range(6):                                          # his own changes at once, at every copy
+            newest = ben.ask("GET", "/api/activity")[1]["lines"][0]
+            assert (newest["item"], newest["what"]) == (drills[-1], "borrowed now")
+        assert ben.ask("GET", f"/api/items/{drills[-1]}")[1]["reservations"][0]["pickup_code"]
+        assert confirmed() == [("EQ-1001",)]                        # what he booked before
+        code = ben.ask("GET", "/api/items/EQ-1001")[1]["reservations"][0]["pickup_code"]
+        assert ana.ask("POST", "/api/items/EQ-1001/reservations/R-1/handover", {"code": code, "condition": "Good"})[0] == 200
+        wait(ana, 2.5)
+        until(lambda: "Reminder: return is due soon" in told(ben))  # reminders are no events
+        time.sleep(max(0, 20 - (time.monotonic() - began)))
+        waits = sum(n for n, in saved(SHARDS, "SELECT count(*) FROM activity WHERE event IS NOT NULL"))
+        assert waits >= 50
+    finally:
+        product.compose(back, "kafka")
+    began = time.monotonic()
+    until(lambda: len(confirmed()) == 51, 120)
+    record_property("booked", len(took))
+    record_property("95% of confirmations, milliseconds", f"{sorted(took)[47] * 1000:.0f}")
+    record_property("events that waited", waits)
+    record_property("seconds until the notice", f"{time.monotonic() - began:.1f}")
+    settled(product, 120)
+    print(f"\n{fault}: 95% of confirmations took under {sorted(took)[47] * 1000:.0f} ms. {waits} events waited, and had all come after {time.monotonic() - began:.1f} s")
+    assert sorted(took)[47] < 0.5 and sorted(confirmed()) == sorted([("EQ-1001",)] + [(drill,) for drill in drills])
+    each_once()
+    print(rebuilt(product))
+    each_once()
+
+
+def test_the_announcer_its_readers_and_kafka_are_killed_again_and_again(friday, record_property):
+    """While people race and buckets move. In the end each event has one line and each person one notice of it, and the topic can make the history again."""
+    product, ana, ben = friday
+    drills, dice, kills, results = prepare([DOOR], 300), random.Random(15), 0, []
+    racing = threading.Thread(target=lambda: results.append(race([DOOR], drills)))
+    racing.start()
+    while racing.is_alive() or kills < 16:
+        victim = (*PROGRAMS, "kafka")[kills % 4]
+        product.compose("kill", victim)
+        product.compose("start", victim)
+        product.compose("exec", "-T", "a", "python", "/app/move_items.py", str(int(dice.choice(drills)[3:]) % BUCKETS), str(dice.choice([1, 2])))
+        kills += 1
+        time.sleep(dice.random())
+    racing.join()
+    [(rounds, _)] = results
+    assert winners(rounds) == {1: 300} and promised_twice(DATABASES) == set() and not_saved(DATABASES, rounds) == []
+    settled(product, 180)
+    each_once()
+    confirmed = saved(SHARDS, "SELECT item, member_id FROM notifications WHERE type = 'Reservation confirmed'")
+    assert len(confirmed) >= 2 * 300                                # the owner and the winner of every round
+    lines, original = ({tuple(row) for row in saved(where, f"SELECT item_id, {number}, at, who, what, record FROM {table}")}
+                       for where, number, table in (([PEOPLE], "number", "history"), (SHARDS, "id", "activity")))
+    record_property("kills", kills)
+    record_property("lines", len(lines))
+    record_property("different", len(lines ^ original))
+    said = rebuilt(product)
+    record_property("the tool says", said.strip().splitlines()[-1])
+    assert "all the same. 0 events are not announced yet" in said
+    each_once()
+    print(f"\n{kills} kills\n{said}{product.compose('exec', '-T', 'history', 'python', '/app/topic.py')}")
+
+
+def test_the_events_outlive_their_containers(friday):
+    product, ana, ben = friday
+    settled(product)
+    product.compose("down")
+    product.up()
+    assert "all the same" in rebuilt(product)
+    assert '"what": "approved"' in product.compose("exec", "-T", "notifier", "python", "/app/topic.py", "EQ-1001")
+    assert told(ben) == ["Reservation confirmed"]
 
 
 def test_the_cache_is_only_for_the_copies_and_keeps_nothing(product, record_property):

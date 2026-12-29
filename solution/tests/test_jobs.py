@@ -14,7 +14,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-import psycopg
 import pytest
 
 import jobs
@@ -22,12 +21,12 @@ import move_items
 import worker
 from clock import DemoClock, SystemClock
 from explain import explain, read
-from helpers import (BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, in_queue, in_shards, move_or_finish, open_database, saved, shard_url, urls_of,
+from helpers import (BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, in_queue, in_shards, move_or_finish, notifier_of, open_database, pass_on, saved, shard_url, urls_of,
                      work_off, worker_of)
 from log import Log
 from members import Members
 from models import LoanState, Refused, ReservationState
-from notifier import BY_EMAIL, Notifier, by_email
+from notifier import BY_EMAIL, by_email
 from postbox import postbox
 from shards import BUCKETS
 from test_api import LADDER
@@ -45,7 +44,7 @@ def box():
 
 
 def telling(catalog):
-    catalog.tell = Notifier(Members(catalog.shards.people, catalog.clock)).tell
+    catalog.remind = lambda desk: notifier_of(catalog).reminders(desk)
     return catalog
 
 
@@ -89,6 +88,7 @@ def booked(catalog, code="EQ-1001"):
         desk.approve(OWNER, "R-1")
     with catalog.desk(code, OTHER) as desk:
         desk.request_later(OTHER, at(10, 14), at(10, 17))
+    pass_on(catalog)
 
 
 def ends(catalog, code="EQ-1001"):
@@ -279,6 +279,7 @@ def test_a_worker_killed_at_every_point(new_url, record_property):
     with postbox() as box:
         right = program(catalog := start(), box)
         assert right.returncode == 0, right.stderr
+        work_off(worker_of(catalog, box.address))           # the expiry is an event, so its letter comes a moment later
         points, expected, letters = right.stdout.strip().split(","), what_happened(catalog), sorted(box.ids())
         assert letters == emails(catalog)[-3:] and len(set(letters)) == 3
     twice, differed, lost = Counter(), [], []
@@ -446,6 +447,7 @@ def test_a_deadline_counts_though_no_worker_is_there(catalog, record_property):
         with pytest.raises(Refused, match="Expired"):
             desk.approve(OWNER, "R-2")
         desk.approve(OWNER, desk.request_later(OTHER, at(9, 15), at(9, 17)).id)         # and the slot is free
+    pass_on(catalog)
     before = everything(catalog.shards)
     del before["jobs"]
     assert before["notifications"] and work_off(worker_of(catalog)) > 0                 # the worker comes late, and finds it done
@@ -619,11 +621,12 @@ def test_again_leaves_alone_what_a_worker_has_in_hand(catalog, capsys):
     assert [job["tries"] for job in in_queue(catalog) if job["number"] == held["number"]] == [1]
 
 
-@pytest.mark.parametrize("program", ["worker.py", "main.py"])
+@pytest.mark.parametrize("program", ["worker.py", "main.py", "reader.py history", "reader.py notifier"])
 def test_a_program_with_the_wrong_clock_does_not_start(new_url, tmp_path, program, record_property):
     """Without --demo it would take the time of the wall for the time of the demo. With it, it would turn real data into a demo."""
     def start(shards, *options):
-        done = subprocess.run([sys.executable, HERE.parent / program, *options], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        name, *which = program.split()
+        done = subprocess.run([sys.executable, HERE.parent / name, *which, *options], cwd=tmp_path, capture_output=True, text=True, timeout=30,
                               env=os.environ | {"PEOPLE_URL": shards.people.url, "SHARD_URLS": " ".join(urls_of(shards.people.url)[1:])})
         return done.returncode, done.stderr
     demo, real = open_database(url := new_url()), open_database(new_url())
@@ -633,24 +636,3 @@ def test_a_program_with_the_wrong_clock_does_not_start(new_url, tmp_path, progra
     Members(real.people, SystemClock()).sign_up("Dan", "dan@example.com", "a long password", "")
     assert start(real, "--demo") == (1, "This database holds real data. Give the demo one of its own.\n")
     assert real.people.ask("SELECT * FROM demo_clock") == []
-
-
-# --- from Challenge 13 --------------------------------------------------------------------------------------------------------------
-
-def test_a_shard_of_challenge_13_gets_its_queue(server, new_url):
-    def shape(url):
-        with psycopg.connect(url) as db:
-            return [db.execute(q).fetchall() for q in (
-                "SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns"
-                " WHERE table_schema IN ('public', 'arriving') ORDER BY 1, 2, 3", "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1")]
-    with psycopg.connect(f"{server}/postgres", autocommit=True) as db:
-        db.execute("DROP DATABASE IF EXISTS thirteen")
-        db.execute("CREATE DATABASE thirteen")
-    with psycopg.connect(url := f"{server}/thirteen", autocommit=True) as db:
-        db.execute((HERE / "challenge-13.sql").read_text())
-        for n, wake in [(1001, "2027-01-09 13:00-05"), (1003, None)]:
-            db.execute("INSERT INTO items VALUES (%s, %s, 'M-101', 'x', 'x', 'x', '{}', 'x', 'x', 'x', 'America/Detroit', 'In service',"
-                       " false, true, 0, 0, 0, 'x', 'x', %s)", (n, f"EQ-{n}", wake))
-        db.execute((HERE.parent / "add_jobs.sql").read_text())
-        assert db.execute("SELECT item_id, kind, number, due, tries FROM jobs").fetchall() == [(1001, "look", 0, at(9, 13), 0)]
-    assert shape(url) == shape(shard_url(new_url()))

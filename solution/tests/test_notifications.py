@@ -1,13 +1,15 @@
 """FR-25: who is told what, once, and the reminders."""
+import json
 import random
 import re
 
 import pytest
 
 from clock import TestClock
-from helpers import ALL_COMMANDS, BORROWER, FRIDAY_10AM, OTHER, OWNER, at, in_shards, new_desk, work_off, worker_of
+from helpers import ALL_COMMANDS, BORROWER, FRIDAY_10AM, OTHER, OWNER, at, bare_desk, in_shards, new_desk, work_off, worker_of
 from members import Members
 from models import Refused
+from events import KINDS, Event, Kind, kind_of, since
 from notifier import NOTICES, Notifier
 from test_api import LADDER, RESERVE, book, lend
 from web import SLOT, WINDOW
@@ -16,17 +18,24 @@ NOBODY = re.compile("listed|edited|paused|resumed|turned borrow now|added|remove
                     "repaired|sent to maintenance|marked missing|found|awaiting inspection|retired|reported missing|"
                     "handed over|entered a wrong pickup code|pickup code replaced|freed the rest|gave their account")
 
+NONE_OF_THE_18 = re.compile("handed over|entered a wrong pickup code|pickup code replaced|freed the rest|gave their account|awaiting inspection")
+
 
 @pytest.fixture
 def told(new_database):
-    """A desk with a notifier, without HTTP. told(member) lists what one person was told."""
-    members, notices = Members(new_database().people, TestClock(FRIDAY_10AM)), []
+    """A desk with a notifier, without HTTP. told(member) lists what one person was told. Each event goes there as text, and only once."""
+    shards = new_database()
+    members, notices, known = Members(shards.people, TestClock(FRIDAY_10AM)), [], []
     for name in ("Ana", "Ben", "Cal"):
         members.sign_up(name, name, "password", "Here")
-    desk, notifier = new_desk(), Notifier(members)
+    desk, notifier = new_desk(), Notifier(members, shards, members.clock)
 
     def types(member_id):
-        notices.extend(notifier.tell(desk))
+        for event in since(desk, len(known), None):
+            known.append(event)
+            assert (read := Event.from_json(event.to_json())) == event
+            notices.extend(notifier.notices(read))
+        notices.extend(notifier.reminders(desk))
         return [n.type for n in notices if n.member_id == member_id]
     types.desk, types.notifier = desk, notifier
     return types
@@ -77,9 +86,12 @@ def test_who_is_told(told, commands, owner, borrower):
 
 def test_everything_the_desk_writes_down_is_told_or_known_to_tell_nobody(told):
     """A new kind of activity entry cannot be forgotten."""
-    begins = [text for _, text, *_ in NOTICES]
+    begins, seen = [text for _, text, *_ in NOTICES], set()
+    rare = {0: ("borrow", "handover", "missing", "confirm-loss"), 1: ("borrow", "handover", "claim", "dispute")}     # chance seldom gets there
     for seed in range(300):
         dice, desk = random.Random(seed), new_desk()
+        for command in rare.get(seed, ()):
+            ALL_COMMANDS[command](desk)
         for _ in range(25):
             try:
                 ALL_COMMANDS[dice.choice(list(ALL_COMMANDS))](desk)
@@ -87,17 +99,40 @@ def test_everything_the_desk_writes_down_is_told_or_known_to_tell_nobody(told):
                 pass
             if dice.random() < .2:
                 desk.clock.advance(dice.choice([at(8, 11) - at(8, 10), at(10, 10) - at(8, 10)]))
-        told.notifier.tell(desk)                                # and every sentence can be made
-        for entry in desk.activity:
-            known = any(entry.what.startswith(b) for b in begins) and entry.record[1] == "-"
-            assert known != bool(NOBODY.match(entry.what)), entry
+        for event in since(desk, 0, None):
+            known = any(event.what.startswith(b) for b in begins) and event.record[1] == "-"
+            assert known != bool(NOBODY.match(event.what)), event
+            assert bool(told.notifier.notices(event)) == known              # and every sentence can be made
+            assert event.kind is not Kind.OTHER or NONE_OF_THE_18.match(event.what), event
+            seen.add(event.kind)
+    assert seen == set(Kind) and len(Kind) == 18 + 1 and set(KINDS.values()) == set(Kind) - {Kind.OTHER}
+
+
+def test_an_event_holds_no_secret(told, record_property):
+    """No pickup code, no address, no account of a dispute, and nobody's name."""
+    desk = new_desk()
+    for command in ("borrow", "handover", "claim", "dispute"):
+        ALL_COMMANDS[command](desk)
+    events = since(desk, 0, OWNER)
+    text = " ".join(event.to_json() for event in events)
+    found = [secret for secret in ("4821", "12 Example Street", "It is not here", "Ana", "Ben") if secret in text]
+    record_property("events", len(events))
+    record_property("secrets found", len(found))
+    assert found == []
+
+
+def test_an_event_may_get_new_fields_later():
+    [event] = since(bare_desk(), 0, OWNER)
+    later = json.loads(event.to_json()) | {"color": "red"}
+    later["about"]["weight"] = 3
+    assert Event.from_json(json.dumps(later)) == event
 
 
 def test_nothing_is_told_twice(told):
     after(told, "borrow", "handover", "claim", "acknowledge")
     before = len(told(OWNER))
     for _ in range(3):
-        assert told.notifier.tell(told.desk) == []
+        assert told.notifier.reminders(told.desk) == []
     assert len(told(OWNER)) == before
 
 

@@ -7,6 +7,7 @@ from time import monotonic, sleep
 from clock import Clock
 from database import ReplicaDatabase, Unreachable
 from desk import TimeRules
+from history import History
 from lists import Filters, Lists, Page, cut
 from log import note
 from members import Members
@@ -27,9 +28,9 @@ class Gathered:
 class AllLists:
     """The lists of the whole product. The routes ask here, and never one shard."""
 
-    def __init__(self, shards: Shards, members: Members, clock: Clock, replicas: list[ReplicaDatabase] = [],
+    def __init__(self, shards: Shards, members: Members, history: History, clock: Clock, replicas: list[ReplicaDatabase] = [],
                  may_lag: float = 4, rules: TimeRules = TimeRules()):
-        self.members = members
+        self.members, self.history = members, history
         self.shards = [Replica(Lists(shard, clock, rules), replica, may_lag)
                        for shard, replica in zip(shards.shards, replicas or [None] * len(shards.shards), strict=True)]
 
@@ -41,9 +42,17 @@ class AllLists:
         return cut(found.rows, lambda row: ("near" if row["area_folded"] == near else "far", row["id"])), found
 
     def activity(self, who: str, code: str | None = None, after: str | None = None) -> tuple[Page, Gathered]:
-        buckets = [item_number(code) % BUCKETS] if code else EVERY_BUCKET
-        page, found = self._newest_first(self._gather(lambda lists: lists.activity(who, code, after), who, buckets),
-                                         lambda row: (row["at"], row["item_id"], row["id"]))
+        """From the history. But if an event of this member is still on its way there, from the originals in the shards."""
+        item_id = code and item_number(code)
+        there = self.history.count(who)                 # first what has arrived, then what happened: so equal means that nothing is missing
+        caused = self._caused_by(who)
+        away = caused is None                           # then we cannot know. For one item, its own shard still can
+        if ready := there == caused if not away else there is not None and code is None:
+            page, found = self.history.page(who, item_id, after), Gathered([], True, missing=away)
+        else:
+            page, found = self._newest_first(self._gather(lambda lists: lists.activity(who, code, after), who, [item_id % BUCKETS] if code else EVERY_BUCKET),
+                                             lambda row: (row["at"], row["item_id"], row["id"]))
+        note("history", ready=ready)
         names = self.members.names({row["who"] for row in page.lines})
         return Page([row | {"name": names[row["who"]]} for row in page.lines], page.next), found
 
@@ -71,6 +80,14 @@ class AllLists:
 
     def disputes(self) -> tuple[list[str], Gathered]:
         return self._codes(Lists.disputes)
+
+    def _caused_by(self, who: str) -> int | None:
+        """How many events has this member caused, in all shards? None if one of them does not answer."""
+        try:
+            return sum(row["last"] for shard in self.shards
+                       for row in shard.main.database.ask("SELECT last FROM counters WHERE name = %s", [f"changes of {who}"]))
+        except Unreachable:
+            return None
 
     # --- how they are put together ---
 

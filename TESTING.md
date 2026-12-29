@@ -1,9 +1,9 @@
-# Testing Challenge 14: Task Queues
+# Testing Challenge 15: Event-Driven Architecture (Kafka)
 
 We tested this program, and the results are saved. You do not have to run anything again to read them.
 
 - [results/behavior.md](results/behavior.md): what was done, what was expected and what happened.
-- [results/test-report.md](results/test-report.md): every test with its result and time. 2,175 tests, all passed.
+- [results/test-report.md](results/test-report.md): every test with its result and time. 2,212 tests, all passed.
 - `results/raw/`: the output of pytest, and `run.json` with the fingerprint of the code that was tested.
 
 ## Set up once
@@ -21,7 +21,7 @@ pip install -r testing/requirements.txt
 ## Run all tests
 
 ```bash
-python testing/run.py 14
+python testing/run.py 15
 ```
 
 This takes about 1 hour on a computer with 4 processors. It tests a copy of `solution` and writes new reports to `my-results`. The saved results stay as they are. A test that fails is tried a second time, and the report says so.
@@ -34,7 +34,7 @@ python -m pytest tests/test_accounts.py
 ```
 
 ```bash
-python testing/run.py 14 --code path/to/your/program --results path/to/your/results
+python testing/run.py 15 --code path/to/your/program --results path/to/your/results
 ```
 
 Our tests call the functions of our program by name. They fit your own program only if it has the same files and functions.

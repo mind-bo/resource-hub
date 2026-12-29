@@ -374,7 +374,7 @@ def test_an_item_that_is_not_due_has_nothing_to_save(world, seed, record_propert
             if later:
                 with catalog.look(code) as desk:
                     after = rows_of(desk)
-                    assert catalog.tell(desk) == [] and rows_of(desk) == after
+                    assert catalog.remind(desk) == [] and rows_of(desk) == after
                 with catalog.shards.reading(int(code[3:])) as db:
                     saved, _ = lists_load(db, catalog, code)
                 to_save += rows_of(saved) != after

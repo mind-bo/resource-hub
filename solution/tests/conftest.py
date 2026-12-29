@@ -1,14 +1,18 @@
+import socket
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 from itertools import count
 
 import psycopg
 import pytest
+from confluent_kafka import KafkaException
 
 import web
 from helpers import close_pools, open_database, urls_of
+from topic import Topic
 from web import WINDOW, Person, demo_app, running
 
 NUMBERS = count(1)
@@ -126,6 +130,31 @@ def cache_server():
         port = subprocess.run(["docker", "port", name, "6379"], capture_output=True, text=True, check=True).stdout.split(":")[-1]
         web.REDIS = f"redis://127.0.0.1:{port.strip()}"
         yield web.REDIS
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+
+
+@pytest.fixture(scope="session")
+def kafka():
+    """One Kafka in a container for all tests that ask for it, set up as in compose.yaml. Gives its address and its name."""
+    with socket.socket() as free:                       # it must know its own address, so choose the port first
+        free.bind(("127.0.0.1", 0))
+        address = f"127.0.0.1:{free.getsockname()[1]}"
+    settings = {"NODE_ID": 1, "PROCESS_ROLES": "broker,controller", "CONTROLLER_QUORUM_VOTERS": "1@localhost:9093",
+                "LISTENERS": "PLAINTEXT://:9092,CONTROLLER://localhost:9093", "ADVERTISED_LISTENERS": f"PLAINTEXT://{address}",
+                "CONTROLLER_LISTENER_NAMES": "CONTROLLER", "LISTENER_SECURITY_PROTOCOL_MAP": "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT",
+                "OFFSETS_TOPIC_REPLICATION_FACTOR": 1, "GROUP_INITIAL_REBALANCE_DELAY_MS": 0, "AUTO_CREATE_TOPICS_ENABLE": "false",
+                "LOG_FLUSH_INTERVAL_MESSAGES": 1, "GROUP_MIN_SESSION_TIMEOUT_MS": 1000}        # the last one, so that a test need not wait 10 s for a dead reader
+    name = subprocess.run(["docker", "run", "-d", "-p", f"{address}:9092", *(word for key, value in settings.items() for word in ("-e", f"KAFKA_{key}={value}")),
+                           "apache/kafka-native:4.4.0"], capture_output=True, text=True, check=True).stdout.strip()
+    try:
+        first = Topic(address, "first")
+        first.wait_for(threading.Event())
+        while True:                                     # a moment longer, until it can say how far a group is
+            with suppress(KafkaException):
+                first.places("first")
+                break
+        yield address, name
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 

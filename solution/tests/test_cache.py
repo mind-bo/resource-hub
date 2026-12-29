@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 import api
 from cache import KEEP_FOR, Recent
 from clock import TestClock
-from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, saved
+from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, saved, pass_on
 from lists import Lists
 from main import build
 from models import Member, NotFound, Refused, overlaps
@@ -294,6 +294,8 @@ def browser(app):
     cookies = {who: sessions.start(who) for who in PEOPLE}
 
     def get(who, path, query=None):
+        if "activity" in path or "notifications" in path:       # a moment has passed since the last change
+            pass_on(app.state.catalog)
         answer = web.get(path, params=query, headers={"cookie": f"session={cookies[who]}", "authorization": "Bearer op"})
         if answer.status_code == 401:               # 14 days have passed in this test
             cookies[who] = sessions.start(who)

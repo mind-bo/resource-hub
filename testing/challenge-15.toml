@@ -1,4 +1,4 @@
-title = "Challenge 14, task queues"
+title = "Challenge 15, event-driven architecture"
 
 [groups.lists]
 files = ["test_lists.py"]
@@ -25,13 +25,109 @@ needs = ["docker", "chrome"]
 alone = true
 
 [[checks]]
+name = "The history is the original"
+test = "test_events.py::test_the_history_says_the_same_as_the_shards"
+done = "300 random steps: bookings, returns, disputes and issues of four items. Four members read all their activity and that of two items, page by page. Once from the shards, and once from the history that was made from the events."
+expected = "The same lines in the same order. Different is 0."
+
+[[checks]]
+name = "Rebuilt while people book"
+test = "test_events.py::test_the_history_is_made_again_while_people_book"
+done = "Three people booked all the time, with a real Kafka. The table was emptied three times and filled again from the topic, and once more at the end. Each time the tool compared it with the shards, line by line."
+expected = "All the same, every time."
+
+[[checks]]
+name = "Killed in the middle of a rebuild"
+test = "test_events.py::test_a_rebuild_that_was_killed_leaves_the_originals_to_read"
+done = "The table was emptied, and there the tool died. Ana read her activity. Then the tool was run again."
+expected = "She reads the same lines, from the shards. After the next run they come from the history."
+
+[[checks]]
+name = "A wrong line"
+test = "test_events.py::test_a_wrong_line_is_found"
+done = "In the shards, one line was changed by hand and one was deleted. Then the tool compared."
+expected = "It names both items, and people go on reading the originals."
+
+[[checks]]
+name = "Everything twice"
+test = "test_events.py::test_every_event_delivered_twice_changes_nothing"
+done = "After 300 random steps every event was sent once more, behind the others. Then both readers lost their place and began at the start, so each had every event four times."
+expected = "No second line, notice or letter."
+
+[[checks]]
+name = "Programs killed at every point"
+test = "test_events.py::test_killed_at_every_point"
+done = "Two bookings. Each of the three programs was killed before every statement, around every commit, before and after sending, and around saving its place. After each kill it was started again."
+expected = "The result is always the same as without a kill."
+
+[[checks]]
+name = "Programs and Kafka killed in containers"
+test = "test_container.py::test_the_announcer_its_readers_and_kafka_are_killed_again_and_again"
+done = "300 rounds with three people through the door, while buckets moved. Meanwhile the announcer, both readers and Kafka were killed in turn. At the end the lines of the history were compared with those in the shards."
+expected = "Different is 0, and nobody has a notice twice."
+
+[[checks]]
+name = "Kafka is away"
+test = "test_container.py::test_without_kafka_everything_can_be_booked_and_the_news_come_later"
+done = "The container of Kafka was stopped, or frozen, for 20 seconds. Ben borrowed 50 drills, and Ana handed one over. The seconds are counted from the moment when Kafka was started again, until he had all 50 notices."
+expected = "All 50 are booked, 95% of them in less than 500 ms, and he sees his own changes at once. A reminder comes while Kafka is away. The notices come later, each once."
+
+[[checks]]
+name = "What two people read"
+test = "test_browser.py::test_news_that_comes_a_moment_later"
+done = "In Chrome. Ana had Notifications open at 390 px, and every other screen at 1280 px. Ben asked for the drill, and the event was held back. Then it came, and later it came once more."
+expected = "At first she reads the request, and Notifications says nothing. No screen speaks of a fault. Then the open page offers Show them, and she has one notice. The second time changes nothing."
+
+[[checks]]
+name = "Your own changes"
+test = "test_events.py::test_members_see_their_own_changes_at_once_and_others_a_moment_later"
+done = "Ben borrowed Ana's drill while no event was passed on. Both asked for their activity. Then the events came."
+expected = "Ben has his line at once. Ana has it later."
+
+[[checks]]
+name = "A walk while the history catches up"
+test = "test_events.py::test_a_walk_goes_on_when_the_history_catches_up_between_two_pages"
+done = "Ana read the first page of her activity from the shards. Then the history had everything, and she read the other pages."
+expected = "No line twice, and none missing."
+
+[[checks]]
+name = "Together or not at all"
+test = "test_events.py::test_the_events_are_saved_with_the_change_or_not_at_all"
+done = "A request failed in the middle and was rolled back. Then a request and an approval went through."
+expected = "The first leaves no event. The others leave one each."
+
+[[checks]]
+name = "An event that nobody can read"
+test = "test_events.py::test_an_event_that_nobody_can_read_does_not_block_the_others"
+done = "Four odd messages were put into the topic, in front of ten good events. Two of them are not events at all."
+expected = "The log says where they are, and all ten lines behind them arrive."
+
+[[checks]]
+name = "What an event says"
+test = "test_notifications.py::test_an_event_holds_no_secret"
+done = "A drill was borrowed, handed over and brought back, and the return was disputed. Everything that the events say was searched for the pickup code, the address, the account of the dispute and the names of both people."
+expected = "None of them is found."
+
+[[checks]]
+name = "Notices made again"
+test = "test_events.py::test_notices_made_again_from_the_events_say_the_same"
+done = "Ben asked for a drill in Detroit and a saw in Chicago, and Ana approved both. All notices were taken away, and an hour later the notifier began at the start of the topic."
+expected = "The same notices, word for word. The time is that of the new notice, on the clock of the item."
+
+[[checks]]
+name = "Events of a bucket that moves"
+test = "test_events.py::test_a_bucket_moves_while_its_events_wait"
+done = "The bucket of the drill moved to the other shard before the announcer had come. Then Ben cancelled, and the announcer came."
+expected = "No event is lost, and they are in the topic in their order."
+
+[[checks]]
 name = "A job stopped halfway"
 test = "test_jobs.py::test_a_worker_killed_at_every_point"
 done = "A worker had to end a request, remind two people and send three letters. It was killed before every statement, around every commit, and before and after sending. Each time another worker finished, and the data was compared with a run that nobody disturbed."
 expected = "The data is always the same. No letter is lost, and a few come twice: a worker that dies between sending a letter and noting it leaves a job that looks undone."
 
 [[checks]]
-name = "Everything at once"
+name = "Workers die while everybody is busy"
 test = "test_jobs.py::test_everybody_at_once_and_workers_die_all_the_time"
 done = "Two real workers were killed at random and started again, while three people booked, the clock went on and buckets moved."
 expected = "Each expiry is written once, and each notice is given once. No letter is lost, and few come twice."
@@ -118,7 +214,7 @@ expected = "The note reaches the job in its new shard. No letter comes twice."
 [[checks]]
 name = "The wrong clock"
 test = "test_jobs.py::test_a_program_with_the_wrong_clock_does_not_start"
-done = "A worker and a copy were started without --demo at the databases of a demo, and with --demo at real data."
+done = "A worker, a copy and both readers were started without --demo at the databases of a demo, and with --demo at real data."
 expected = "They do not start, and the real data stays real."
 
 [[checks]]
@@ -221,7 +317,7 @@ expected = "All are answered. Whoever comes to the dead copy first waits 0.3 sec
 [[checks]]
 name = "5 seconds behind, and the new booking is there"
 test = "test_container.py::test_with_the_replica_5_seconds_behind_a_new_booking_shows_at_once"
-done = "Thirteen containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
+done = "Seventeen containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
 expected = "All six answers have the booking. The replica gets it about 5 seconds later."
 
 [[checks]]
@@ -237,16 +333,16 @@ done = "Two copies, the replicas 5 seconds behind, and a program that never comp
 expected = "The booking is missing in most answers from the replica. This shows that the checks above can fail."
 
 [[checks]]
-name = "What two people read"
+name = "Your own change, and that of somebody else"
 test = "test_browser.py::test_ben_reads_his_own_change_while_the_replica_stands_still"
-done = "In Chrome, while both replicas stood still. Ben cancelled his reservation, and then both opened Activity. Ana also opened Notifications and the page of her drill. Then the replica caught up, and she opened Activity again."
-expected = "Ben reads his change at once. Ana's Activity does not have it yet, but her notification and the page of the drill are right. Later her Activity has it too."
+done = "In Chrome, while the event was held back and both replicas stood still. Ben cancelled his reservation, and then both opened Activity. Ana also opened Notifications and the page of her drill. Then the event came, and she opened both again."
+expected = "Ben reads his change at once. Ana's Activity and her notifications do not have it yet, but on the page of the drill her slot is free. With the event, she reads it in both."
 
 [[checks]]
-name = "What ended last, from two databases"
+name = "What ended last, from two sources"
 test = "test_browser.py::test_what_ended_last_is_never_an_older_one"
-done = "Ben missed the pickup of R-1 long ago. While the replica stood still, Ana declined R-2, and Ben opened Pickup and return. Then the page got its history from one database and its past list from the other, once each way round."
-expected = "It never shows R-1 as the last one, and never a wrong time. As long as the two do not agree, it shows nothing about the past. After the replica has caught up, it shows R-2."
+done = "Ben missed the pickup of R-1 long ago. While the event was held back and the replica stood still, Ana declined R-2, and Ben opened Pickup and return. Then only the event came, and later only the replica was up to date, after a pickup that was missed."
+expected = "It never shows R-1 as the last one, and never a wrong time. As long as the two do not agree, it shows nothing about the past. When both are up to date, it shows how it ended."
 
 [[checks]]
 name = "Every kind of own change"
@@ -335,7 +431,7 @@ expected = "New within 5 seconds. This is the worst case."
 [[checks]]
 name = "Booking without the cache"
 test = "test_container.py::test_every_round_has_one_winner_whatever_happens"
-done = "400 rounds with three people through the door, once for each fault. In the middle of the race nothing happened, or people or a shard started again, or a bucket moved three times, or a replica was stopped or frozen for 4 seconds, or the cache was stopped, frozen or started again, or a copy was stopped, killed or frozen."
+done = "400 rounds with three people through the door, once for each fault. In the middle of the race nothing happened, or people or a shard started again, or a bucket moved three times, or a replica was stopped or frozen for 4 seconds, or the cache was stopped, frozen or started again, or Kafka was stopped, or the announcer and both readers were killed, or a copy was stopped, killed or frozen."
 expected = "One winner in each round, nothing promised twice, and nothing told that was not saved. Asked again counts how often a person got no answer from the door and repeated the request with the same key."
 
 [[checks]]

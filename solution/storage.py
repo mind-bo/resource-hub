@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import fields, replace
 from datetime import datetime
 from functools import cache
+from pathlib import Path
 from types import NoneType
 from typing import Any, get_args, get_type_hints
 from zoneinfo import ZoneInfo
@@ -14,6 +15,8 @@ from clock import Clock
 from desk import LendingDesk, TimeRules
 from models import (ActivityEntry, Answer, AvailabilityPeriod, ConditionCheck, FirstResult, Issue, Item,
                     Loan, NotFound, Notification, Reservation)
+
+HERE = Path(__file__).parent
 
 # The lists of a desk. Each has a table of the same name, and each field a column of the same name.
 RECORDS = {"availability": AvailabilityPeriod, "reservations": Reservation, "loans": Loan,
@@ -123,16 +126,16 @@ def insert(db: Connection, table: str, row: Row) -> None:
     db.execute(f"INSERT INTO {table} ({names}) VALUES ({', '.join(['%s'] * len(row))})", tuple(row.values()))
 
 
-def next_number(db: Connection, name: str) -> int:
+def next_number(db: Connection, name: str, step: int = 1) -> int:
     """1, 2, 3, ... The row stays locked until the commit, so whoever reads number 7 can read all before it."""
-    return db.execute("INSERT INTO counters VALUES (%s, 1) ON CONFLICT (name) DO UPDATE SET last = counters.last + 1"
-                      " RETURNING last", (name,)).fetchone()["last"]
+    return db.execute("INSERT INTO counters VALUES (%s, %s) ON CONFLICT (name) DO UPDATE SET last = counters.last + excluded.last"
+                      " RETURNING last", (name, step)).fetchone()["last"]
 
 
-def count_change(db: Connection, who: str) -> None:
-    """One more change of this member in this shard. The number reaches the replica together with the change, see replica.py.
+def count_events(db: Connection, who: str, count: int) -> None:
+    """This member caused so many more events in this shard. The number reaches the replica together with the change, see replica.py.
     It comes after the item in every transaction, so nobody waits in a circle."""
-    next_number(db, f"changes of {who}")
+    next_number(db, f"changes of {who}", count)
 
 
 def add_notifications(db: Connection, item_id: int, notices: list[Notification]) -> list[Notification]:

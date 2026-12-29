@@ -13,6 +13,7 @@ from catalog import Catalog
 from clock import Clock, DemoClock, SystemClock
 from database import Database, ReplicaDatabase, ShardDatabase, Unreachable
 from gather import AllLists
+from history import History
 from limit import Limit
 from log import Log
 from members import Members
@@ -83,7 +84,8 @@ def clock_of(people: Database, demo: bool) -> Clock:
 def make_catalog(shards: Shards, clock: Clock, new_code: Callable[[], str], shared: Shared) -> tuple[Catalog, Members, Recent]:
     """What the copies and the workers have in common."""
     members, recent = Members(shards.people, clock), Recent(shared, clock)
-    return Catalog(shards, clock, new_code, tell=Notifier(members).tell, changed=recent.item_changed), members, recent
+    remind = Notifier(members, shards, clock).reminders
+    return Catalog(shards, clock, new_code, remind=remind, changed=recent.item_changed), members, recent
 
 
 def build(shards: Shards, clock: Clock, new_code: Callable[[], str], operator_key: str,
@@ -97,7 +99,7 @@ def build(shards: Shards, clock: Clock, new_code: Callable[[], str], operator_ke
     if isinstance(clock, DemoClock):
         with people.alone():                    # three copies start together, and one of them adds the people
             accounts = add_demo(catalog, members)
-    lists = AllLists(shards, members, clock, [ReplicaDatabase(url, name=f"replica {n}") for n, url in enumerate(replica_urls, start=1)], may_lag)
+    lists = AllLists(shards, members, History(people), clock, [ReplicaDatabase(url, name=f"replica {n}") for n, url in enumerate(replica_urls, start=1)], may_lag)
     app = make_app(catalog, members, Sessions(people, clock), Notifications(shards),
                    lists, recent, Limit(shared, most_requests), operator_key, accounts, log)
     app.state.catalog, app.state.members, app.state.recent, app.state.lists = catalog, members, recent, lists

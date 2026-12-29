@@ -15,7 +15,7 @@ import httpx
 import uvicorn
 
 from clock import DemoClock
-from helpers import FRIDAY_10AM, open_database, urls_of
+from helpers import FRIDAY_10AM, open_database, pass_on, urls_of
 from log import Log
 from main import DEMO_PASSWORD, build, demo_codes
 
@@ -91,6 +91,8 @@ class Person:
             assert answer.status_code == 200, answer.text
 
     def get(self, path, **query):
+        if path == "/api/notifications" and (app := APPS.get(self.address)):       # a moment has passed since the last change
+            pass_on(app.state.catalog)
         return self.web.get(path, params=query)
 
     def send(self, method, path, body=None, key=None):

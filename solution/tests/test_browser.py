@@ -1,4 +1,5 @@
 """The real pages in a real browser, one browser context per person."""
+import json
 import os
 import re
 import subprocess
@@ -14,14 +15,15 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 import explain
-from helpers import open_database, urls_of, work_off, worker_of
+from events import Event
+from helpers import in_shards, notifier_of, open_database, pass_on, urls_of, work_off, worker_of
 from lists import Lists
 from main import DEMO_PASSWORD
 from postbox import postbox
 from test_api import book
 from test_replica import replicas_of
 from twice import prepare, promised_twice
-from web import SLOT, WINDOW, Person, demo_app, programs, running
+from web import APPS, SLOT, WINDOW, Person, demo_app, programs, running
 
 PHONE, DESKTOP = {"width": 390, "height": 844}, {"width": 1280, "height": 900}
 NASTY = '<img src=x onerror="document.title=\'hacked\'"> <b>drill</b>'
@@ -40,7 +42,8 @@ def chrome():
 def open_browser(chrome, address):
     """A browser of one person's own: other cookies, and if asked another time zone and size.
 
-    at is another server than the usual one. prepare gets the page before it opens anything."""
+    at is another server than the usual one. prepare gets the page before it opens anything.
+    Whoever comes has the news of all that happened before. What happens later is told when the test calls pass_on."""
     contexts = []
 
     def open_one(name=None, at=address, prepare=lambda page: None, **settings):
@@ -51,6 +54,8 @@ def open_browser(chrome, address):
         page.on("pageerror", lambda error: page.problems.append(str(error)))
         page.on("console", lambda message: "Content Security Policy" in message.text and page.problems.append(message.text))
         prepare(page)
+        if app := APPS.get(at):
+            pass_on(app.state.catalog)
         page.goto("/")
         if name:
             page.get_by_label("Email").first.fill(f"{name}@example.com")
@@ -136,6 +141,8 @@ def test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers(open_browser, a
     choose(ben, "Saturday, January 9", "14:00", "17:00")
     press(ben, "Send request")
     says(ben, "R-1 is Pending")
+    a_moment_later = lambda: pass_on(app.state.catalog)         # what the announcer and the notifier do
+    a_moment_later()
     shot(ben, "loan-1-request-sent-phone")
 
     visit(ana, "Incoming requests")
@@ -143,6 +150,7 @@ def test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers(open_browser, a
     shot(ana, "loan-2-request-waits-desktop")
     press(ana, "Approve")
     says(ana, "R-1 is Confirmed")
+    a_moment_later()
 
     for _ in range(28):                                         # to 2 PM on Saturday
         ana.request.post("/api/demo/wait", data={"minutes": 60})
@@ -174,6 +182,7 @@ def test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers(open_browser, a
     ana.get_by_label("charger").uncheck()
     fill(ana, "Hand over", code=code, condition="Good")         # Ben reads it to Ana in person
     says(ana, "Handed over. Ben has it now. EQ-1001 is On loan.")
+    a_moment_later()
     expect(ana.get_by_role("heading", name="With Ben until Sat, Jan 9, 2027, 5:00 PM")).to_be_visible()
     expect(ana.locator(".head .chip")).to_have_text("Active")
     expect(ana.get_by_role("heading", name="Loan L-1")).to_be_visible()
@@ -189,11 +198,13 @@ def test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers(open_browser, a
     expect(ben.locator(".head .chip")).to_have_text("Overdue")
     press(ben, "It is back")
     says(ben, "EQ-1001 is On loan")
+    a_moment_later()
     ana.reload()
     expect(ana.get_by_role("heading", name="Is it back?")).to_be_visible()
     shot(ana, "loan-6-is-it-back-desktop")
     press(ana, "Acknowledge the return")
     says(ana, "EQ-1001 is Awaiting inspection")
+    a_moment_later()
     shot(ana, "loan-7-inspect-desktop")
     fill(ana, "Pass: release it", condition="Clean")
     says(ana, "Passed. EQ-1001 is In service and ready.")
@@ -871,6 +882,7 @@ def test_a_refused_check_of_a_time_is_no_red_message(open_browser, limited, reco
     page.on("request", lambda request: request.method == "POST" and keys.append(request.headers["idempotency-key"]))
     assert Person(address, "ben@example.com").post("/api/items/EQ-1002/windows", WINDOW).status_code == 200
     assert ana.post("/api/items/EQ-1002/reservations", SLOT).status_code == 200          # so that Ben has something unread
+    pass_on(app.state.catalog)
     page.reload()
     count = page.locator("#menu .count")
     expect(count).to_have_text("1")
@@ -1052,7 +1064,7 @@ def test_a_failure_shows_its_id_and_the_tool_explains_it(open_browser, app, reco
     ben.goto("/#/item/EQ-9999")
     expect(ben.get_by_text("There is no item EQ-9999. Request")).to_be_visible()
     assert "There is no item EQ-9999." in explained(ben)
-    app.state.catalog.tell = lambda desk: 1 / 0
+    app.state.catalog.remind = lambda desk: 1 / 0
     ben.goto("/#/reserve/EQ-1001")
     choose(ben, "Saturday, January 9", "14:00", "17:00")
     press(ben, "Send request")
@@ -1157,7 +1169,7 @@ def test_a_number_ends_every_other_no_too(open_browser, people):
     assert page.problems == []
 
 
-def test_how_often_each_screen_asks(open_browser, people, record_property):
+def test_how_often_each_screen_asks(open_browser, app, people, record_property):
     """The speed targets hold only if a screen asks for little. The demo's own clock is not counted."""
     ana, ben, cal = people
     list_items(ana, 25)
@@ -1229,6 +1241,7 @@ def test_how_often_each_screen_asks(open_browser, people, record_property):
     now("the demo bar", "GET borrowing")
     for r in ("R-1", "R-2"):
         assert ana.post(f"/api/items/EQ-1001/reservations/{r}/decline").status_code == 200
+    pass_on(app.state.catalog)
     show(page, "notifications")
     now("Notifications, with news", "GET notifications")
     unread = page.locator("[data-unread]")
@@ -1553,9 +1566,11 @@ def lines_of(page, title="Log") -> list[str]:
 
 
 def test_ben_reads_his_own_change_while_the_replica_stands_still(open_browser, new_url, replica, record_property):
-    """The replica may be as old as it likes, so only the number of his changes protects Ben. Ana learns of it where she has to act."""
+    """The events are held back, and the replica may be as old as it likes, so only the number of his changes protects Ben.
+    Ana learns of it at once where she has to act, and with the event where she only reads."""
     url = new_url()
-    with running(demo_app(url, replica_urls=replicas_of(replica, url), may_lag=1000)) as address:
+    app = demo_app(url, replica_urls=replicas_of(replica, url), may_lag=1000)
+    with running(app) as address:
         api = Person(address, "ana@example.com")
         api.post("/api/items/EQ-1001/windows", WINDOW)
         assert Person(address, "ben@example.com").post("/api/items/EQ-1001/reservations", SLOT).status_code == 200
@@ -1575,25 +1590,28 @@ def test_ben_reads_his_own_change_while_the_replica_stands_still(open_browser, n
         ended = ben.locator("section").filter(has=ben.get_by_role("heading", name="Past lending and borrowing")).locator("li")
         expect(ended).to_have_count(1)                                          # and the reservation is among the past ones
 
-        newest = lines_of(ana)[0]                                               # she did nothing since, so the replica answers her
+        newest = lines_of(ana)[0]                                               # she did nothing since, so the history answers her
         record_property("Ana's newest line", newest)
         assert newest == "Ana approved EQ-1001 · R-1"
         show(ana, "notifications")
-        expect(ana.locator("main li").first).to_contain_text("Reservation cancelled")
+        expect(ana.locator("main li").first).to_contain_text("Reservation requested")
+        expect(ana.locator("main")).not_to_contain_text("Reservation cancelled")
         show(ana, "manage/EQ-1001")
         expect(ana.locator("main")).not_to_contain_text("R-1")                  # her drill is free again, and she sees it
         assert api.item()["reservations"] == []
 
-        replica.resume()
-        replica.catch_up()
+        assert pass_on(app.state.catalog) == 1                                  # the replica still stands: no news comes from there any more
         newest = lines_of(ana)[0]
         record_property("Ana's newest line later", newest)
         assert newest == "Ben cancelled EQ-1001 · R-1"
+        show(ana, "notifications")
+        expect(ana.locator("main li").first).to_contain_text("Reservation cancelled")
+        replica.resume()
         assert ana.problems == ben.problems == []
 
 
 def test_what_ended_last_is_never_an_older_one(open_browser, new_url, replica, record_property):
-    """Pickup and return asks for the history and for the past list, and each may come from another database."""
+    """Pickup and return asks for the history and for the past list. The one is made from the events, the other may come from the replica."""
     url, at, none = new_url(), "/api/items/EQ-1001", "You have no reservation or loan of this item."
     app = demo_app(url, replica_urls=replicas_of(replica, url), may_lag=1000)
     with running(app) as address:
@@ -1611,39 +1629,34 @@ def test_what_ended_last_is_never_an_older_one(open_browser, new_url, replica, r
         replica.pause()
         assert ana.post(at + "/reservations/R-2/decline").status_code == 200
 
-        show(page, "pickup/EQ-1001")
-        expect(page.get_by_text(none)).to_be_visible()                          # both are old: the last line there is his request
-        assert "R-1" not in page.locator("main").inner_text()
-        record_property("while the replica stands still Ben reads", page.locator("main .msg").inner_text())
-
-        def before_the_past_list(act):
-            page.route("**/api/past", lambda route: (act(), route.continue_()))
-            page.reload()
+        def nothing_past(open_it=page.reload):
+            open_it()
             expect(page.get_by_text(none)).to_be_visible()
             assert "R-1" not in page.locator("main").inner_text()
-            page.unroute("**/api/past")
             return page.locator("main .msg").inner_text()
 
-        for shard in app.state.lists.shards:
-            shard.may_lag = 0                                           # so the main one reads the history
-        said = before_the_past_list(lambda: [setattr(shard, "may_lag", 1000) for shard in app.state.lists.shards])
-        record_property("with a new history and an old past list", said)
+        said = nothing_past(lambda: show(page, "pickup/EQ-1001"))               # both are old: the last line there is his request
+        record_property("while both are behind Ben reads", said)
+        pass_on(app.state.catalog)
+        assert ben.get(at + "/activity").json()["lines"][0]["what"] == "declined"
+        record_property("with a new history and an old past list", nothing_past())
 
         replica.resume()
         replica.catch_up()
         page.reload()
         expect(page.locator(".box.strong h2")).to_have_text("Declined")
         expect(page.locator("aside")).to_contain_text("Reservation R-2")
-        record_property("after it has caught up", page.locator(".box.strong h2").inner_text())
+        record_property("after both have caught up", page.locator(".box.strong h2").inner_text())
 
         assert ben.post(at + "/reservations", later).json()["id"] == "R-3"
         assert ana.post(at + "/reservations/R-3/approve").json()["state"] == "Confirmed"
-        replica.catch_up()
-        replica.pause()
-        ana.wait(68 * 60)                                                       # nobody came, and the product saves it
+        pass_on(app.state.catalog)
+        ana.wait(68 * 60)                                                       # nobody came. A worker saves it, and the event is held back
         assert ana.item()["reservations"] == []
-        said = before_the_past_list(lambda: (replica.resume(), replica.catch_up()))     # not "It was not collected by" and a wrong time
-        record_property("with an old history and a new past list", said)
+        replica.catch_up()
+        assert ben.get("/api/past").json()["lines"][0]["id"] == "R-3" and ben.get(at + "/activity").json()["lines"][0]["what"] == "approved"
+        record_property("with an old history and a new past list", nothing_past())          # not "It was not collected by" and a wrong time
+        pass_on(app.state.catalog)
         page.reload()
         expect(page.locator(".box.strong")).to_contain_text("It was not collected by Tue, Jan 12, 2027, 10:30 AM.")
         assert page.problems == []
@@ -2461,7 +2474,7 @@ def test_an_older_ending_is_not_shown_as_the_last(open_browser, people):
     assert len(asked) == 1
 
 
-def test_an_open_list_says_that_more_has_arrived(open_browser, people):
+def test_an_open_list_says_that_more_has_arrived(open_browser, app, people):
     ana, ben, cal = people
     ben.post("/api/items/EQ-1001/reservations", SLOT)
     page = open_browser("ana", prepare=lambda page: page.clock.install())
@@ -2469,6 +2482,7 @@ def test_an_open_list_says_that_more_has_arrived(open_browser, people):
     rows, offer = page.locator(".list > li"), page.get_by_role("button", name="Show them")
     expect(rows).to_have_count(1)
     ben.post("/api/items/EQ-1001/reservations/R-1/withdraw")
+    pass_on(app.state.catalog)
     page.clock.run_for(10_000)
     expect(offer).to_be_visible()
     expect(page.locator("#to-notifications")).to_have_text("Notifications 2 unread")
@@ -2487,15 +2501,67 @@ def test_an_open_list_says_that_more_has_arrived(open_browser, people):
     assert page.problems == []
 
 
+def test_news_that_comes_a_moment_later(open_browser, app, people, record_property):
+    """Ben asks while the event is held back. Ana sees the request where she has to act, and the notice when it has come, once. No screen speaks of a fault."""
+    ana, ben, cal = people
+    clock = lambda page: page.clock.install()
+    page, other = open_browser("ana", viewport=PHONE, prepare=clock), open_browser("ana", viewport=DESKTOP, prepare=clock)
+    show(page, "notifications")
+    rows, offer, menu = page.locator(ROWS), page.get_by_role("button", name="Show them"), page.locator("#menu")
+    expect(page.get_by_role("heading", name="No notifications yet")).to_be_visible()
+
+    def the_page_asks_again():
+        with page.expect_response("**/api/notifications") as answer:
+            page.clock.run_for(10_000)
+        assert answer.value.status == 200
+        page.wait_for_timeout(100)
+
+    assert ben.post("/api/items/EQ-1001/reservations", SLOT).status_code == 200
+    the_page_asks_again()
+    expect(offer).to_have_count(0)
+    expect(menu).to_have_text("Menu")
+    record_property("her notices before", rows.count())
+    for screen in SCREENS:
+        show(other, screen)
+        assert other.locator("#message").inner_text() == other.locator("#partial").inner_text() == "", screen
+        assert not re.search("did not load|No answer|went wrong", other.locator("main").inner_text()), screen
+    show(other, "requests")
+    expect(other.get_by_role("heading", name="Ben")).to_be_visible()
+    record_property("Ana's requests", other.locator(ROWS).count())
+
+    happened = [Event.from_json(json.dumps(row["event"])) for row in in_shards(app.state.catalog, "SELECT event FROM activity WHERE event IS NOT NULL")]
+    assert [event.what for event in happened] == ["requested"] and pass_on(app.state.catalog) == 1
+    the_page_asks_again()
+    expect(offer).to_be_visible()
+    expect(menu).to_have_text("Menu 1 unread")
+    assert rows.count() == 0                                    # nothing moves under the reader
+    offer.click()
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("Ben asks for Cordless power drill (EQ-1001)")
+    expect(rows).to_contain_text("Fri, Jan 8, 2027, 10:00 AM")
+    record_property("her notices after", rows.count())
+
+    notifier_of(app.state.catalog).tell(happened)               # the same event comes once more
+    the_page_asks_again()
+    expect(offer).to_have_count(0)
+    expect(menu).to_have_text("Menu 1 unread")
+    page.reload()
+    expect(rows).to_have_count(1)
+    record_property("after the second time", rows.count())
+    assert page.problems == other.problems == []
+
+
 def test_a_reminder_arrives_while_the_list_is_open(open_browser, app, people, record_property):
     """The button only moves the clock. Here the worker finds the reminder after the page was drawn, and the page offers it by itself."""
     ana, ben, cal = people
     book(ana, ben)
+    pass_on(app.state.catalog)                                  # the news of today come today
     ana.wait(26 * 60)                                           # Saturday, noon. Ben collects the drill at 2 PM
     page, stopped = open_browser("ben", viewport=PHONE), threading.Event()
     show(page, "notifications")
     rows, offer = page.locator(ROWS), page.get_by_role("button", name="Show them")
     expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("Fri, Jan 8, 2027, 10:00 AM")
     sentence = page.locator(".head p").inner_text()
     record_property("Ben reads", sentence)
     assert sentence == "Times are on the clock of each item. Reminders and important updates also go to ben@example.com."

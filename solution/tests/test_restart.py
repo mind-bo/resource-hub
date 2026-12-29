@@ -178,7 +178,7 @@ def test_a_worker_goes_on_when_one_item_fails(new_database, tmp_path, record_pro
     for code in catalog.codes():
         with catalog.desk(code) as desk:
             desk.request_later(BORROWER, at(9, 14), at(9, 17))
-    tell, seen = catalog.tell, []
+    tell, seen = catalog.remind, []
 
     def fail_on_the_second(desk):
         if desk.item.display_code == "EQ-1002":
@@ -186,11 +186,11 @@ def test_a_worker_goes_on_when_one_item_fails(new_database, tmp_path, record_pro
         if desk.item.display_code == "EQ-1003":
             seen.append(1)
         return tell(desk)
-    catalog.tell = fail_on_the_second
+    catalog.remind = fail_on_the_second
     catalog.clock.advance(timedelta(days=2))
     work_off(worker_of(catalog, log=(log := Log(tmp_path / "x.log"))))
     assert seen == [1]
-    assert [(job["item_id"], job["error"]) for job in in_queue(catalog)] == [(1002, "ZeroDivisionError")]
+    assert [(job["item_id"], job["error"]) for job in in_queue(catalog) if job["kind"] == "look"] == [(1002, "ZeroDivisionError")]
     lines = list(read(log.path))
     broken = next(n for n, line in enumerate(lines) if line["event"] == "failed")
     assert lines[broken]["error"] == "ZeroDivisionError"

@@ -2,15 +2,17 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+from psycopg import Connection
 from psycopg.errors import ExclusionViolation
 
+import events
 import jobs
 import storage
 from clock import Clock
 from desk import LendingDesk, TimeRules
 from log import mark, note, note_failure
 from models import Item, NotFound, Notification, NotUnderstood, Refused
-from notifier import by_email
+from notifier import give
 from shards import ALONE, Shards
 from storage import item_number
 
@@ -22,13 +24,13 @@ class Catalog:
 
     def __init__(self, shards: Shards, clock: Clock, new_code: Callable[[], str],
                  rules: TimeRules = TimeRules(),
-                 tell: Callable[[LendingDesk], list[Notification]] = lambda desk: [],
+                 remind: Callable[[LendingDesk], list[Notification]] = lambda desk: [],
                  changed: Callable[[str], None] = lambda code: None):
         self.shards = shards
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
-        self.tell = tell                    # makes the notifications of one item, see Notifier
+        self.remind = remind                # makes the reminders of one item, see Notifier
         self.changed = changed              # called after a commit that changed an item, see Recent
         self.listing = threading.Lock()     # one listing at a time in this copy, so that few connections wait for the next
 
@@ -65,8 +67,7 @@ class Catalog:
             if item_id < last["last"]:
                 return False
             item = Item(display_code=f"EQ-{item_id}", owner_id=actor, **details)
-            storage.save(db, item_id, {}, storage.rows_of(LendingDesk(item, self.clock, self.new_code, self.rules)))
-            storage.count_change(db, actor)
+            self._save(db, item_id, {}, LendingDesk(item, self.clock, self.new_code, self.rules), 0, actor)
             note("decided", record=item.display_code, state=item.state)
         return True
 
@@ -95,24 +96,29 @@ class Catalog:
             with self.shards.writing(item_number(display_code)) as db:
                 desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules, to_change=True)
                 note("loaded", item=display_code, locked=True)
-                before, wake_at = storage.rows_of(desk), desk.wake_at
+                before, wake_at, known = storage.rows_of(desk), desk.wake_at, len(desk.activity)
                 opened = desk.apply_deadlines()
                 yield desk
-                notices = self.tell(desk)
+                reminders = self.remind(desk)
                 desk.wake_at = desk.next_moment(after=opened)
-                after = storage.rows_of(desk)
-                storage.save(db, item_id, before, after)
-                if who and after != before:
-                    storage.count_change(db, who)
-                for notice in storage.add_notifications(db, item_id, notices):
-                    if by_email(notice):
-                        jobs.email(db, item_id, notice.id, notice.sent_at)
+                after = self._save(db, item_id, before, desk, known, who)
+                give(db, item_id, reminders)
                 if desk.wake_at != wake_at:
                     jobs.look_at(db, item_id, desk.wake_at)
         except ExclusionViolation:          # the second guard. Nobody comes here while the lock does its work
             raise Refused("The slot is taken for part of that time.") from None
         if after != before:                 # the commit is done, and nobody has been answered yet
             self.changed(display_code)
+
+    def _save(self, db: Connection, item_id: int, before: storage.Rows, desk: LendingDesk, known: int, who: str | None) -> storage.Rows:
+        """The change and its events, in one commit. An event waits in the row of its activity entry until the announcer has sent it."""
+        after, new = storage.rows_of(desk), events.since(desk, known, who)
+        for event in new:
+            after["activity", event.number]["event"] = event.to_json()
+        storage.save(db, item_id, before, after)
+        if who and new:
+            storage.count_events(db, who, len(new))
+        return after
 
     @contextmanager
     def look(self, display_code: str) -> Iterator[LendingDesk]:

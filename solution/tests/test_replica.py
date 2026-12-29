@@ -15,6 +15,7 @@ import lists
 from clock import TestClock
 from explain import explain, read, summary
 from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes, in_shards, open_database, urls_of
+from history import History
 from log import Log, tracing
 from main import build
 from models import Member
@@ -63,11 +64,17 @@ def two(new_url, replica):
     def make(kind=Replica, may_lag=EVER, count=2, **more):
         url = new_url()
         apps = [demo_app(url, replica_urls=replicas_of(replica, url), may_lag=may_lag, **more) for _ in range(count)]
+        from_the_shards(apps[0])
         for app in apps:
             become(app, kind)
         replica.catch_up()
         return apps
     yield make
+
+
+def from_the_shards(app):
+    """As if the history were being made again: until it is there, activity comes from the shards and their replicas. See test_events.py for the rest."""
+    History(app.state.catalog.shards.people).clear()
 
 
 def names(person, path="/api/items") -> list[str]:
@@ -267,6 +274,7 @@ def world(new_database, replica):
         app = build(shards, TestClock(FRIDAY_10AM), counted_codes(4821), "op", cache_url=cache_of(shards.people.url), most_requests=MANY,
                     replica_urls=replicas_of(replica, shards.people.url), may_lag=EVER)
         become(app, kind)
+        from_the_shards(app)
         catalog = app.state.catalog
         for _ in range(items):
             with catalog.desk(catalog.list_item(OWNER, **DRILL), OWNER) as desk:

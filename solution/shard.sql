@@ -7,7 +7,7 @@ CREATE TABLE buckets (                          -- the buckets that this shard h
     moving_to  INTEGER                          -- the shard that it was given to, until that one has it. NULL: it is ours
 );
 
-CREATE TABLE counters (                         -- how many changes each member made in this shard, see replica.py
+CREATE TABLE counters (                         -- how many events each member caused in this shard, see replica.py and gather.py
     name  TEXT PRIMARY KEY,
     last  INTEGER NOT NULL
 );
@@ -30,7 +30,7 @@ CREATE TABLE items (
     borrow_now       BOOLEAN NOT NULL,
     windows_added    INTEGER NOT NULL,          -- so that W-3 is never used twice
     blocks_added     INTEGER NOT NULL,
-    told             INTEGER NOT NULL,          -- how many activity entries people were told about
+    told             INTEGER NOT NULL,          -- the last event that people were told about, see notifier.py
     name_folded      TEXT NOT NULL,             -- without capitals, for searching
     area_folded      TEXT NOT NULL
 );
@@ -126,8 +126,10 @@ CREATE TABLE activity (
     who      TEXT NOT NULL,
     what     TEXT NOT NULL,
     record   TEXT NOT NULL,
+    event    JSON,                              -- the same for others, see events.py. It waits here until Kafka has it. Then NULL
     PRIMARY KEY (item_id, id)
 );
+CREATE INDEX activity_waiting ON activity (item_id, id) WHERE event IS NOT NULL;        -- small, for few wait
 
 CREATE TABLE first_results (
     item_id  INTEGER NOT NULL REFERENCES items,

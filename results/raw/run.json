@@ -1,43 +1,43 @@
 {
  "groups": {
   "browser": {
-   "began": "2026-12-28 21:54 UTC",
+   "began": "2026-12-28 22:53 UTC",
    "files": [
     "test_browser.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "6495b04e0238"
+   "code": "e3caa5f3a9b6"
   },
   "races": {
-   "began": "2026-12-28 21:54 UTC",
+   "began": "2026-12-28 22:53 UTC",
    "files": [
     "test_races.py",
     "test_replica.py",
     "test_shards.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "6495b04e0238"
+   "code": "e3caa5f3a9b6"
   },
   "cache": {
-   "began": "2026-12-28 21:54 UTC",
+   "began": "2026-12-28 22:53 UTC",
    "files": [
     "test_cache.py",
     "test_failures.py",
     "test_move_items.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "6495b04e0238"
+   "code": "e3caa5f3a9b6"
   },
   "lists": {
-   "began": "2026-12-28 21:54 UTC",
+   "began": "2026-12-28 22:53 UTC",
    "files": [
     "test_lists.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "6495b04e0238"
+   "code": "e3caa5f3a9b6"
   },
   "rest": {
-   "began": "2026-12-28 22:09 UTC",
+   "began": "2026-12-28 23:07 UTC",
    "files": [
     "test_accounts.py",
     "test_api.py",
@@ -45,6 +45,7 @@
     "test_catalog.py",
     "test_deadlines.py",
     "test_desk.py",
+    "test_events.py",
     "test_exceptions.py",
     "test_explain.py",
     "test_guards.py",
@@ -62,22 +63,22 @@
     "test_twice.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "6495b04e0238"
+   "code": "e3caa5f3a9b6"
   },
   "container": {
-   "began": "2026-12-28 22:24 UTC",
+   "began": "2026-12-28 23:27 UTC",
    "files": [
     "test_container.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "6495b04e0238"
+   "code": "e3caa5f3a9b6"
   }
  },
  "runs": [
   [
-   "6495b04e0238",
-   "2026-12-28 21:54 UTC, lists, races, cache, browser, rest, container: 2,175 passed"
+   "e3caa5f3a9b6",
+   "2026-12-28 22:53 UTC, lists, races, cache, browser, rest, container: 2,212 passed"
   ]
  ],
- "code": "6495b04e0238"
+ "code": "e3caa5f3a9b6"
 }

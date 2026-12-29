@@ -12,7 +12,7 @@ import pytest
 import move_items
 from database import Unreachable
 from gather import AllLists
-from helpers import (BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, in_shards, open_database, saved, shard_url,
+from helpers import (BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, in_shards, lists_of, open_database, saved, shard_url,
                      urls_of)
 from lists import Filters
 from log import Log, tracing
@@ -143,7 +143,7 @@ def test_a_shard_that_gave_everything_away_can_be_switched_off(new_url):
     for code in a.codes():
         with a.desk(code) as desk:
             desk.borrow_now(BORROWER, at(8, 12))
-    lists = AllLists(a.shards, Members(a.shards.people, a.clock), a.clock)
+    lists = lists_of(a)
     page, found = lists.search(BORROWER, Filters(), "")
     assert len(page.lines) == 6 and not found.missing
 

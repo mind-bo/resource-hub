@@ -51,7 +51,7 @@ services:
     build: .
     image: resourcehub
     command: ["--demo", "--name", "a"]
-    environment:
+    environment: &addresses
       PEOPLE_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@people/resourcehub
       SHARD_URLS: >-                            # shard 1, then shard 2. A new one goes to the end
         postgresql://resourcehub:${DB_PASSWORD:-demo}@shard1/resourcehub
@@ -95,6 +95,45 @@ services:
     environment: { MP_MAX_MESSAGES: 5000 }
     ports: ["127.0.0.1:8025:8025"]              # read the letters here
 
+  kafka:                                        # keeps every event for good. No booking knows it
+    image: apache/kafka-native:4.4.0
+    user: root                                  # or it could not write into its volume
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller    # one server does everything. A real one would be three
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://localhost:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092          # the address that it tells its clients
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"  # or a wrong name would make a topic with one partition
+      KAFKA_LOG_FLUSH_INTERVAL_MESSAGES: 1      # an answer means: it is on the disk
+      KAFKA_LOG_DIRS: /var/lib/kafka
+    volumes: ["kafka-data:/var/lib/kafka"]
+
+  announcer:                                    # takes the events from the shards to Kafka
+    <<: *copy
+    entrypoint: ["python", "/app/announcer.py"]
+    command: []
+    environment: &with-kafka { <<: *addresses, KAFKA_URL: "kafka:9092" }
+    healthcheck: { disable: true }
+
+  history:                                      # reads them, and writes the activity history
+    <<: *copy
+    entrypoint: ["python", "/app/reader.py", "history", "--demo"]
+    command: []
+    environment: *with-kafka
+    healthcheck: { disable: true }
+
+  notifier:                                     # reads them too, and tells people
+    <<: *copy
+    entrypoint: ["python", "/app/reader.py", "notifier", "--demo"]
+    command: []
+    environment: *with-kafka
+    healthcheck: { disable: true }
+
   door:
     image: nginx:1.29-alpine
     ports: ["127.0.0.1:8000:8000"]              # the one address for people
@@ -110,4 +149,5 @@ volumes:
   shard2-data:
   replica1-data:
   replica2-data:
+  kafka-data:
   logs:

@@ -1,4 +1,5 @@
 import time
+from contextlib import suppress
 from datetime import datetime, timedelta
 from itertools import count
 from zoneinfo import ZoneInfo
@@ -78,6 +79,14 @@ def change_all(shards, *statements) -> None:
                 db.execute(statement)
 
 
+def lists_of(catalog, *more, kind=None, **options):
+    from gather import AllLists
+    from history import History
+    from members import Members
+    people = catalog.shards.people
+    return (kind or AllLists)(catalog.shards, Members(people, catalog.clock), History(people), catalog.clock, *more, **options)
+
+
 def worker_of(catalog, mail="127.0.0.1:1", **options):
     """A worker at this copy's databases. With the usual address, nobody takes its letters."""
     from members import Members
@@ -86,11 +95,37 @@ def worker_of(catalog, mail="127.0.0.1:1", **options):
 
 
 def work_off(worker) -> int:
-    """Until nothing is due now. What failed waits for its next try, so this ends."""
+    """Until nothing is due now, and what happened is told. What failed waits for its next try, so this ends."""
     rounds = 0
-    while worker.work():
+    while worker.work() or pass_on(worker.catalog):
         rounds += 1
     return rounds
+
+
+def notifier_of(catalog):
+    from members import Members
+    from notifier import Notifier
+    return Notifier(Members(catalog.shards.people, catalog.clock), catalog.shards, catalog.clock)
+
+
+def pass_on(catalog) -> int:
+    """What the announcer and both readers do a moment later, without Kafka between them. See test_events.py for the real ones."""
+    from announcer import SENT, WAITING
+    from database import Unreachable
+    from events import Event
+    from history import History
+    count = 0
+    for shard in catalog.shards.shards:
+        with suppress(Unreachable):
+            while rows := shard.ask(WAITING, [500]):
+                events = [Event.from_json(row["event"]) for row in rows]
+                History(catalog.shards.people).add(events), notifier_of(catalog).tell(events)
+                with shard.writing() as db:
+                    noted = db.execute(SENT, {"items": [row["item_id"] for row in rows], "numbers": [row["id"] for row in rows]}).rowcount
+                count += noted
+                if not noted:                       # a bucket is just moving
+                    break
+    return count
 
 
 def in_queue(catalog) -> list[dict]:

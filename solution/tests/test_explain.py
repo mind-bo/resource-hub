@@ -146,7 +146,7 @@ def test_an_unexpected_error_in_the_middle_of_a_command(app_people, monkeypatch,
 
     def broken(desk):
         raise KeyError(desk.item.pickup_address)            # the message holds something private
-    monkeypatch.setattr(app.state.catalog, "tell", broken)
+    monkeypatch.setattr(app.state.catalog, "remind", broken)
     answer = ben.post(RESERVE, SLOT, key="k")
     said = why(app, answer)
     record_property("rows before", str(before))
@@ -210,14 +210,14 @@ def test_an_item_that_somebody_else_holds(new_url, tmp_path, record_property):
 
 def slowly(app, monkeypatch, seconds):
     """Every command holds its item for a while."""
-    tell = app.state.catalog.tell
+    tell = app.state.catalog.remind
     started = threading.Event()
 
     def slow(desk):
         started.set()
         time.sleep(seconds)
         return tell(desk)
-    monkeypatch.setattr(app.state.catalog, "tell", slow)
+    monkeypatch.setattr(app.state.catalog, "remind", slow)
     return started
 
 
@@ -367,7 +367,7 @@ def test_what_people_write_never_reaches_the_log(new_url, tmp_path, capfd, recor
 
         def broken(desk):
             raise ValueError(f"SECRET {desk.item}")
-        app.state.catalog.tell = broken
+        app.state.catalog.remind = broken
         assert ask(ana, "POST", "/api/items/EQ-1001/steps/pause").status_code == 500
         cookies = [value for person in (ana, ben, stranger) for value in person.web.cookies.values()]
     assert len(cookies) == 3 and len({a.status_code for a in answers}) >= 7

@@ -17,9 +17,9 @@ import lists
 import move_items
 from database import ReplicaDatabase, Unreachable
 from gather import AllLists
-from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, move_or_finish, open_database, saved, shard_url, three_of_a_bucket, urls_of
+from helpers import (BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, lists_of, move_or_finish, notifier_of, open_database, pass_on, saved, shard_url,
+                     three_of_a_bucket, urls_of)
 from lists import Filters
-from members import Members
 from models import Refused
 from shards import BUCKETS
 from test_lists import something_happens
@@ -33,8 +33,7 @@ BUCKET = 1001 % BUCKETS
 def lived_in(url, items=130, seed=1):
     """Many items with a history of every kind: bucket 1 has EQ-1001, EQ-2001 and EQ-3001."""
     catalog, dice = three_of_a_bucket(open_database(url), items), random.Random(seed)
-    from notifier import Notifier
-    catalog.tell = Notifier(Members(catalog.shards.people, catalog.clock)).tell
+    catalog.remind = lambda desk: notifier_of(catalog).reminders(desk)
     ours, codes = ["EQ-1001", "EQ-2001", "EQ-3001"], catalog.codes
     catalog.codes = lambda: ours                                        # so that these have most of the history
     for n in range(300):
@@ -46,6 +45,9 @@ def lived_in(url, items=130, seed=1):
             for key in "ab":
                 desk.once(BORROWER, key, "asked", lambda: __import__("models").Answer(200, "{}"))
     catalog.codes = codes
+    pass_on(catalog)
+    for _ in range(10):                                                  # and some events still wait
+        something_happens(catalog, dice)
     return catalog
 
 
@@ -161,7 +163,7 @@ def test_moves_under_load_lose_nothing_and_do_nothing_twice(new_url, record_prop
     copies = [three_of_a_bucket(open_database(url)), catalog_later(url, FRIDAY_10AM)]
     codes, done, booked, longest = ["EQ-1001", "EQ-1002", "EQ-2001", "EQ-2002", "EQ-3001", "EQ-3002"], threading.Event(), [], [0.0]
     said, problems, count = Counter(), [], len(copies[0].codes())
-    readers = [AllLists(c.shards, Members(c.shards.people, c.clock), c.clock) for c in copies]
+    readers = [lists_of(c) for c in copies]
 
     def book(who):
         dice, n = random.Random(who), 0
@@ -242,7 +244,7 @@ class Careless(AllLists):
 def walk_during_moves(new_url, kind):
     """How many answers of 300 lacked an item or had one twice, while the bucket went to and fro?"""
     catalog = catalog_on(open_database(url := new_url()), 6)
-    everyone, wrong, done = kind(catalog.shards, Members(catalog.shards.people, catalog.clock), catalog.clock), 0, threading.Event()
+    everyone, wrong, done = lists_of(catalog, kind=kind), 0, threading.Event()
     mover = open_database(url)
 
     def go():
@@ -274,8 +276,7 @@ def test_no_list_lacks_an_item_or_has_it_twice_during_a_move(new_url, record_pro
 def test_a_replica_that_has_not_heard_of_the_move(new_url, replica):
     """The replica of shard 2 still shows the drill, the one of shard 1 does not have it yet, or both have it. Nobody sees it twice."""
     catalog = catalog_on(open_database(url := new_url()), 4)
-    names = Members(catalog.shards.people, catalog.clock)
-    everyone = AllLists(catalog.shards, names, catalog.clock, [ReplicaDatabase(replica.of(one), name="r") for one in urls_of(url)[1:]], may_lag=1000)
+    everyone = lists_of(catalog, [ReplicaDatabase(replica.of(one), name="r") for one in urls_of(url)[1:]], may_lag=1000)
     ids = lambda who: [row["id"] for row in everyone.search(who, Filters(), "")[0].lines]
     replica.catch_up()
     replica.pause()

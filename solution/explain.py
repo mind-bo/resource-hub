@@ -89,6 +89,20 @@ def step(line: dict) -> str:
             return "a worker took the job: " + (f"look at {item}" if kind == "look" else f"email N-{number} of {item}") + f", try {tries}"
         case {"event": "sent"}:
             return "the mail server has the letter"
+        case {"event": "history", "ready": ready}:
+            return "the history had every event of this member" if ready else "an event of this member is still on its way to the history, so ask the shards"
+        case {"event": "announced", "database": database, "events": count}:
+            return f"sent {count} event{'s' * (count != 1)} of {database} to Kafka, and noted that they are out"
+        case {"event": "built", "events": count, "new": new}:
+            return f"the history has {count} more event{'s' * (count != 1)}, {new} of them new"
+        case {"event": "told", "item": item, "number": number, "new": new}:
+            return f"event {number} of {item}: " + ("its people are told" if new else "they knew that already")
+        case {"event": "not-understood", "partition": partition, "offset": offset}:
+            return f"nobody can read the event at partition {partition}, offset {offset}, so go on without it"
+        case {"event": "skipped", "item": item, "number": number}:
+            return f"event {number} of {item} could not be used, so go on without it"
+        case {"event": "place-not-saved", "error": error}:
+            return f"Kafka did not note how far we are ({error}), so these events will come again"
         case {"event": "answered", "status": status, "gone": gone}:
             return f"answered {status}" + (", but nobody was there any more" if gone else "")
     return line["event"]
@@ -103,6 +117,9 @@ def in_short(lines: list[dict], log: list[dict]) -> list[str]:
         return [f"The job failed: {by['failed']['error']}. It is tried again later, see python jobs.py." if "failed" in by else
                 "The job is done." if "saved" in by else
                 "It has no end here. The worker stopped, is still busy, or found that another one has the job."]
+    if by.keys() & {"announced", "built", "told", "not-understood", "skipped"}:
+        return ["Some events were left out, see above." if by.keys() & {"not-understood", "skipped"} else
+                "It failed on the way and went on after a pause." if "failed" in by else "These events are done."]
     end, wrote = by.get("answered"), by.get("saved", {}).get("rows", 0)
     said = []
     if failed := by.get("failed"):
