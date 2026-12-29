@@ -1,7 +1,7 @@
 """QR-03 and QR-04: are 95% of searches under 300 ms and 95% of confirmations under 500 ms?
 Lets many people search and book at a running product with a large catalog, see move.py. The database changes.
 
-python check.py [--at http://127.0.0.1:8000] [--people 100] [--seconds 60] [--pause 2]"""
+python check.py [--at http://127.0.0.1:8000] [--people 100] [--seconds 60] [--pause 2] [--popular 10]"""
 import argparse
 import http.client
 import json
@@ -122,6 +122,42 @@ def use(address: str, people: int, seconds: float, pause: float, owners: dict[st
     return took, answers
 
 
+def look(address: str, people: int, seconds: float, pause: float, change_every: float) -> tuple[dict, Counter]:
+    """What a cache is good at: everybody looks at the same six things, and now and then an item changes."""
+    took, answers, over = defaultdict(list), Counter(), time.monotonic() + seconds
+    day = date.today() + timedelta(days=200)
+    paths = ["/api/items", "/api/items?name=tent", "/api/items?name=drill", "/api/items?available_now=true",
+             "/api/items/EQ-1001", f"/api/items?start={day}T10:00&end={day}T15:00"]
+
+    def ask(who: Browser, what: str, *request) -> None:
+        start = time.perf_counter()
+        status, _ = who.send(*request)
+        took[what].append((time.perf_counter() - start) * 1000)
+        answers[what, status] += 1
+
+    def visitor(member: str) -> None:
+        me = Browser(address, member)
+        time.sleep(random.random() * pause)
+        while time.monotonic() < over:
+            path = random.choice(paths)
+            ask(me, path.replace(str(day), ""), "GET", path)
+            time.sleep(random.uniform(0.5, 1.5) * pause)
+
+    def borrower() -> None:
+        me = Browser(address, "M-999")
+        while time.monotonic() < over:
+            ask(me, "(a change)", "POST", f"/api/items/EQ-{random.randint(2000, 50_000)}/reservations", {
+                "kind": "Book for later", "start": f"{day - timedelta(days=190)}T09:00", "end": f"{day - timedelta(days=190)}T10:00"})
+            time.sleep(change_every)
+
+    threads = [threading.Thread(target=visitor, args=[f"M-{1000 + n}"]) for n in range(people)] + [threading.Thread(target=borrower)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return took, answers
+
+
 def main() -> None:
     options = argparse.ArgumentParser()
     options.add_argument("--at", default="http://127.0.0.1:8000", help="the door")
@@ -129,6 +165,7 @@ def main() -> None:
     options.add_argument("--seconds", type=float, default=60)
     options.add_argument("--pause", type=float, default=2, help="seconds a person reads before the next click; 0 for none")
     options.add_argument("--screens", action="store_true", help="also ask for everything that our pages ask for around it")
+    options.add_argument("--popular", type=float, metavar="SECONDS", help="everybody looks at the same few things, and an item changes this often")
     given = options.parse_args()
     random.seed(8)
     database = Database(os.environ.get("DATABASE_URL", DATABASE_URL))
@@ -139,16 +176,23 @@ def main() -> None:
             storage.insert(db, "sessions", {"token_hash": hash_token(row["id"]), "member_id": row["id"],
                                             "ends_at": SystemClock().now() + SESSION_LENGTH})
     database.pool.close()
-    took, answers = use(given.at, given.people, given.seconds, given.pause, owners, given.screens)
+    took, answers = look(given.at, given.people, given.seconds, given.pause, given.popular) if given.popular else \
+        use(given.at, given.people, given.seconds, given.pause, owners, given.screens)
     count = sum(answers.values())
     print(f"{given.people} people{', whole screens' * given.screens}, {given.pause:g} s between two clicks, {given.seconds:g} s:"
           f" {count:,} requests, {count / given.seconds:.0f} a second. Answers with 5xx: "
           f"{sum(n for (_, status), n in answers.items() if status >= 500)}")
+    if hasty := sum(n for (_, status), n in answers.items() if status == 429):
+        print(f"{hasty:,} were refused as too fast. Start the copies with REQUEST_LIMIT=1000000 to measure.")
     print(f"{'milliseconds':<30}{'count':>7}{'average':>9}{'median':>8}{'95%':>8}{'worst':>8}")
 
     def show(what: str, times: list[float]) -> None:
         print(f"{what:<30}{len(times):>7,}{sum(times) / len(times):>9.1f}{faster_than(times, 0.5):>8.1f}"
               f"{faster_than(times, 0.95):>8.1f}{max(times):>8.1f}")
+    if given.popular:
+        for what in took:
+            show(f"  {what}", took[what])
+        return
     for what in [*SEARCHES, "item page", "(request for later)", *CONFIRMATIONS, *AROUND[:len(AROUND) * given.screens]]:
         show(f"  {what}", took[what])
     for name, kinds, target in [("QR-03, every search", SEARCHES, 300), ("QR-04, every confirmation", CONFIRMATIONS, 500)]:

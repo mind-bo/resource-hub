@@ -34,7 +34,6 @@ def world(new_database):
                                    ("M-104", "Dee", AREAS[0]), ("M-105", "Eli", AREAS[0])]:
                 insert(db, "members", to_row(Member(id, name, f"{id}@example.com", area, "no:password")))
         app = build(database, TestClock(start), counted_codes(4821), "op")
-        app.state.recent.searches.get = lambda key, make: make()        # not about the cache: test_cache.py is
         dice, catalog = random.Random(items), app.state.catalog
         for n in range(items):
             list_one(catalog, dice)

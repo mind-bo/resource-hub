@@ -41,6 +41,10 @@ def step(line: dict) -> str:
             return f"checked the password for {who or 'an email without an account'}: {'right' if right else 'wrong'}"
         case {"event": "cache", "kept": kept}:
             return "found a kept answer in the cache" if kept else "no kept answer, so ask the database"
+        case {"event": "cache-away", "error": error}:
+            return f"Redis did not answer ({error}), so go on without it"
+        case {"event": "cache-back"}:
+            return "Redis answers again"
         case {"event": "searched", "lines": lines}:
             return f"the database found {lines} lines"
         case {"event": "began"}:
@@ -154,6 +158,8 @@ def summary(log: list[dict]) -> str:
                     f"{sum(line['status'] >= 500 for line in lines):>6,}{sum(times) / len(times):>9,.1f}"
                     f"{faster_than(times, 0.5):>8,.1f}{faster_than(times, 0.95):>8,.1f}"
                     + (f"  {target}: {'met' if faster_than(times, 0.95) < target else 'MISSED'}" if target else ""))
+    if looked := [line["kept"] for line in log if line["event"] == "cache"]:
+        text += ["", f"Found in the cache: {sum(looked):,} of {len(looked):,}, so {len(looked) - sum(looked):,} times the database was asked"]
     for title, some in [("The slowest", sorted(ended, key=lambda end: -end[1]["ms"])[:5]),
                         ("The last that broke", [end for end in ended if end[1]["status"] >= 500][-5:])]:
         text += ["", f"{title}:"] + [f"  {line['id']}  {line['status']} {line['ms']:>9,.1f} ms  {what}" for what, line in some]

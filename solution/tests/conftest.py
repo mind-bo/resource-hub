@@ -7,6 +7,7 @@ from itertools import count
 import psycopg
 import pytest
 
+import web
 from database import Database
 from helpers import close_pools, open_database
 from web import WINDOW, Person, demo_app, running
@@ -39,6 +40,19 @@ def server():
             time.sleep(0.1)
         Database(f"{address}/resourcehub").pool.close()         # makes the tables, once
         yield address
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cache_server():
+    """One Redis in a container for all tests. Each test uses a numbered part of its own, see cache_of."""
+    name = subprocess.run(["docker", "run", "-d", "--rm", "-p", "127.0.0.1::6379", "redis:8-alpine", "redis-server",
+                           "--save", "", "--databases", "5000"], capture_output=True, text=True, check=True).stdout.strip()
+    try:
+        port = subprocess.run(["docker", "port", name, "6379"], capture_output=True, text=True, check=True).stdout.split(":")[-1]
+        web.REDIS = f"redis://127.0.0.1:{port.strip()}"
+        yield web.REDIS
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 

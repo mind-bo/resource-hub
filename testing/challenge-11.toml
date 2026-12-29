@@ -1,4 +1,4 @@
-title = "Challenge 10, central Postgres"
+title = "Challenge 11, distributed cache"
 
 [groups.browser]
 files = ["test_browser.py"]
@@ -12,6 +12,10 @@ needs = ["docker"]
 files = ["test_races.py", "test_api.py", "test_same_request.py"]
 needs = ["docker"]
 
+[groups.cache]
+files = ["test_cache.py", "test_shared.py", "test_limit.py", "test_failures.py"]
+needs = ["docker"]
+
 [groups.rest]
 needs = ["docker"]
 
@@ -19,6 +23,176 @@ needs = ["docker"]
 files = ["test_container.py"]
 needs = ["docker", "chrome"]
 alone = true
+
+[[checks]]
+name = "All copies show a change"
+test = "test_container.py::test_all_copies_show_a_change_at_once"
+done = "Ben renamed his item. Cal asked 12 times through the door, so all three copies answered. Once with the cache, once after it was stopped, and once while it was frozen."
+expected = "12 new names each time."
+
+[[checks]]
+name = "The same between two copies"
+test = "test_failures.py::test_another_copy_shows_a_change_at_once"
+done = "Ana renamed her drill 50 times at one copy, and after each answer Cal read the name at the other one. In Challenge 10 he read the old name for 5 seconds."
+expected = "No old name."
+
+[[checks]]
+name = "A change that the cache missed"
+test = "test_container.py::test_a_change_that_the_cache_missed_shows_within_5_seconds"
+done = "The cache was frozen during the commit and woken up afterwards, three times."
+expected = "The new name is there within 5 seconds. 0.0 means that the first answers were new already."
+
+[[checks]]
+name = "A copy that cannot reach the cache"
+test = "test_shared.py::test_a_change_at_a_copy_that_cannot_reach_redis_shows_elsewhere_within_5_seconds"
+done = "One copy had no way to Redis, so it could not tell anybody. Ana renamed her drill there, and Cal asked at the two others until he read the new name."
+expected = "New within 5 seconds. This is the worst case."
+
+[[checks]]
+name = "Booking without the cache"
+test = "test_container.py::test_every_round_has_one_winner_whatever_happens"
+done = "400 rounds with three people through the door, eight times. In the middle of the race nothing happened, or the cache was stopped, frozen for 4 seconds or started again, or a copy was stopped, killed or frozen, or the database started again."
+expected = "One winner in each round, nothing promised twice, and nothing told that was not saved. Asked again counts how often a person got no answer from the door and repeated the request with the same key."
+
+[[checks]]
+name = "A whole loan without Redis"
+test = "test_shared.py::test_a_whole_loan_without_redis"
+done = "Request, approval, handover, return and inspection, once with a Redis that is not there and once with one that takes every connection and never answers."
+expected = "The loan is Returned both times."
+
+[[checks]]
+name = "Quick while it hangs"
+test = "test_shared.py::test_confirming_stays_quick_while_redis_hangs"
+done = "60 approvals while Redis took every connection and never answered."
+expected = "The slowest takes less than 500 milliseconds."
+
+[[checks]]
+name = "300 changes and readers at two copies"
+test = "test_cache.py::test_no_reader_at_any_copy_gets_an_answer_from_before_a_finished_change"
+done = "An owner numbered 300 changes. Four people read all the time, two at each of two copies."
+expected = "Nobody who asked after a change was answered reads an older number."
+
+[[checks]]
+name = "The same with one key and a delete"
+test = "test_cache.py::test_that_test_notices_an_old_answer_put_back"
+done = "The same with the usual way: one key without a version, which a change removes."
+expected = "Somebody reads an older number. This shows that the test above can fail."
+
+[[checks]]
+name = "The slow reader"
+test = "test_cache.py::test_a_slow_reader_cannot_put_an_old_answer_back"
+done = "Ben read the database. Then a commit came at another copy, and only then did Ben's copy keep what it had read."
+expected = "The next reader gets the new page. With one key that a change removes, he gets the old one."
+
+[[checks]]
+name = "Nothing private"
+test = "test_cache.py::test_every_cached_answer_was_true_less_than_4_seconds_ago"
+done = "4 runs of 250 random steps. After each step six people looked, and each answer was compared with what is saved. Then everything in Redis was searched for addresses, codes, borrowers and accounts."
+expected = "Every answer was true less than 4 seconds ago, and no private word is found."
+
+[[checks]]
+name = "Starting without the cache"
+test = "test_container.py::test_the_product_starts_without_the_cache_and_finds_it_later"
+done = "The cache was stopped, and all copies were started again. Cal used the product. Then the cache came back."
+expected = "It works without the cache, and later there are pages in it."
+
+[[checks]]
+name = "Only for the copies"
+test = "test_container.py::test_the_cache_is_only_for_the_copies_and_keeps_nothing"
+done = "The cache was started again, and its port was tried from this machine."
+expected = "It is empty after the restart, and nobody outside reaches it."
+
+[[checks]]
+name = "The limit over all copies"
+test = "test_limit.py::test_a_person_has_one_limit_at_all_copies"
+done = "Two copies that allow 20 requests in 10 seconds. Ben asked 24 times, in turn at both. Then Cal asked, and Ben waited as he was told."
+expected = "20 answers and 4 times later. Cal is not held up, and after the wait Ben is not either."
+
+[[checks]]
+name = "100 at one moment"
+test = "test_limit.py::test_100_at_the_same_moment_count_as_100"
+done = "A limit of 30 at three copies, and 100 requests of one person at the same moment."
+expected = "30 are allowed."
+
+[[checks]]
+name = "The key is still open"
+test = "test_limit.py::test_a_request_that_was_refused_like_this_is_still_open"
+done = "Ben's request came too fast. He sent it again later with the same key, twice."
+expected = "It is done once."
+
+[[checks]]
+name = "Too fast after a lost answer"
+test = "test_browser.py::test_too_fast_after_a_lost_answer_keeps_the_key_for_the_next_press"
+done = "In Chrome, the first answer was lost and the second try was refused as too fast. Ben pressed the button again and touched nothing else."
+expected = "The message is yellow, the times still stand in their fields, and the next press sends the same key. There is one reservation."
+
+[[checks]]
+name = "Too fast, at every place"
+test = "test_browser.py::test_every_place_says_too_fast_in_yellow"
+done = "The real limit of 100, in Chrome at 390 and 1280 px. Whenever Ana had used up her requests, she pressed Approve, sent a form, pressed Show more, searched, opened a screen and loaded the page anew. After the seconds in the sentence she did the same again. A person without an account did it with the sign-in form, and then typed a wrong password six times."
+expected = "The server's sentence in yellow at each place. What was typed and the lines of the list stay, the second press works with the same key, and nobody is signed out. Too many wrong passwords are a no, and red."
+
+[[checks]]
+name = "A saved change, and a screen that is too fast"
+test = "test_browser.py::test_a_change_that_was_saved_is_said_even_if_the_next_screen_is_too_fast"
+done = "Ana had one request left, and pressed Paused."
+expected = "The message says that it is saved. Only the screen below says too fast, and Try again shows it later."
+pictures = ["screen-too-fast-phone"]
+
+[[checks]]
+name = "A reload that is too fast"
+test = "test_browser.py::test_a_reload_that_is_too_fast_does_not_sign_out"
+done = "Ben had no request left and loaded the page anew. He pressed Try again at once, and once more after the seconds in the sentence."
+expected = "No sign-in form. The early press does not make the wait longer, and the later one shows his screen."
+
+[[checks]]
+name = "Another way on after a reload without an answer"
+test = "test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out"
+done = "Ben loaded the page anew, and the question who he is got no answer. Then he pressed \"ResourceHub\" at the top, and not \"Try again\"."
+expected = "The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in."
+
+[[checks]]
+name = "What the page asks by itself"
+test = "test_browser.py::test_a_refused_check_of_a_time_is_no_red_message"
+done = "Ben had no request left and chose two times. The page asked if they are free, and for the count, and got neither. Then he pressed Send request, and once more after the seconds in the sentence."
+expected = "No message at the top before he presses anything, and the old count stays. Then yellow, and at last one reservation."
+pictures = ["too-fast-phone"]
+
+[[checks]]
+name = "An account that was made"
+test = "test_browser.py::test_an_account_that_was_made_is_said_as_made"
+done = "Dee had one request left and pressed Create account, which needs two."
+expected = "She reads that her account is made, and signs in later."
+
+[[checks]]
+name = "An account after wrong sign-ins"
+test = "test_browser.py::test_an_account_is_said_as_made_also_after_five_wrong_sign_ins"
+done = "Eli tried to sign in five times before he had an account. Then he created one."
+expected = "He reads that his account is made, and that signing in has to wait."
+
+[[checks]]
+name = "An account, and no answer after it"
+test = "test_browser.py::test_an_account_is_said_as_made_also_without_an_answer_to_the_sign_in"
+done = "Eli created an account, and the request that signs him in was lost on the way. Then he used the form Sign in."
+expected = "He reads that his account is made and that he has to sign in, and signing in works."
+
+[[checks]]
+name = "A quick person"
+test = "test_browser.py::test_a_person_who_works_quickly_stays_inside_the_limit"
+done = "In Chrome, within 10 seconds: every screen twice, a search with two pages, 12 arrow keys in a time, four presses in the bar of the demo, and one request."
+expected = "Fewer than 100 requests, and none refused."
+
+[[checks]]
+name = "From outside, and with a made-up address"
+test = "test_container.py::test_too_many_requests_and_a_made_up_address_does_not_help"
+done = "130 requests through the door without an account, each with another X-Real-IP that the sender had written. Then app.js was asked for 130 times."
+expected = "100 are answered with 401 and 30 with 429. The files of the page do not count."
+
+[[checks]]
+name = "No Redis, no limit"
+test = "test_limit.py::test_without_redis_there_is_no_limit"
+done = "50 requests with a limit of 5, and nobody at the address of Redis."
+expected = "All 50 are answered."
 
 [[checks]]
 name = "The test of Challenge 9, turned round"
@@ -29,15 +203,8 @@ expected = "One winner in every round. No drill is promised twice, nobody was to
 [[checks]]
 name = "What two people read"
 test = "test_browser.py::test_two_people_at_two_copies_and_one_gets_it"
-done = "In Chrome, Ben at copy a and Cal at copy b pressed Borrow now for the same drill in the same moment. Ana opened that drill at all three copies. The number on the screen of the one who was refused went to explain.py, with all three logs. The pictures show a second drill, for which Cal asked after Ben."
+done = "In Chrome, Ben at copy a and Cal at copy b pressed Borrow now for the same drill in the same moment. Ana opened that drill at all three copies. The number on the screen of the one who was refused went to explain.py, with all three logs."
 expected = "One is confirmed, and the other reads that the slot is taken, and whether there is a later time. Ana reads the same name at a, b and c. The tool names the copy and the reason."
-pictures = ["ben-has-it-phone", "cal-is-refused-phone"]
-
-[[checks]]
-name = "A copy stops in the middle of booking"
-test = "test_container.py::test_every_round_has_one_winner_whatever_happens"
-done = "400 rounds with three people through the door, five times. In the middle of the race nothing happened, or b was stopped, killed or frozen for 4 seconds, or the database started again."
-expected = "One winner in each round, nothing promised twice, and nothing told that was not saved. Asked again counts how often a person got no answer from the door and repeated the request with the same key."
 
 [[checks]]
 name = "A copy dies with the lock"
@@ -97,7 +264,7 @@ pictures = ["still-waiting-phone", "page-failed-phone"]
 [[checks]]
 name = "A restart"
 test = "test_container.py::test_the_data_outlives_every_container_but_not_the_volume"
-done = "Ana listed an item. All five containers were killed, removed and started again. Then everything was started again after down, and after down -v."
+done = "Ana listed an item. All six containers were killed, removed and started again. Then everything was started again after down, and after down -v."
 expected = "There, there, and gone."
 
 [[checks]]
@@ -209,12 +376,6 @@ done = "An item was listed with each of three time zone names. Two of them are o
 expected = "200 for each."
 
 [[checks]]
-name = "Another copy shows an old page"
-test = "test_failures.py::test_another_copy_may_show_the_old_page_for_five_seconds"
-done = "Ana changed the name of her drill at copy a. Cal had the page at copy b."
-expected = "Cal reads the old name for up to 5 seconds, as the page says. The old page decides nothing."
-
-[[checks]]
 name = "From the number to the reason"
 test = "test_browser.py::test_a_failure_shows_its_id_and_the_tool_explains_it"
 done = "Ben asked for a time that is not offered. Then the program broke while he asked again. Each time the number was read from his screen and given to the tool, together with the log and nothing else."
@@ -231,12 +392,6 @@ name = "A page that failed"
 test = "test_browser.py::test_a_failed_page_can_be_tried_again"
 done = "On a phone, the connection was cut and Ben opened My borrowing. He pressed Try again, first without the connection and then with it."
 expected = "The page says that it did not load, with a number and the button Try again. In the end his list is there, and the message is gone."
-
-[[checks]]
-name = "Another way on after a reload without an answer"
-test = "test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out"
-done = "Ben loaded the page anew, and the question who he is got no answer. Then he pressed \"ResourceHub\" at the top, and not \"Try again\"."
-expected = "The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in."
 
 [[checks]]
 name = "A request that the network lost"
@@ -449,12 +604,6 @@ done = "Cal's result showed the drill. Ben took it until noon, Cal searched agai
 expected = "Cal still sees EQ-1001, but he is refused, and the next free time begins at 12:30."
 
 [[checks]]
-name = "Compared with no cache"
-test = "test_cache.py::test_every_cached_answer_was_true_less_than_5_seconds_ago"
-done = "250 random steps, four times over. After each step six random readers asked the program with the cache, and their answers were compared with those of a program without one. The text of everything kept was searched for private words."
-expected = "Every answer was true less than 5 seconds ago. No private word is kept."
-
-[[checks]]
 name = "Nothing private"
 test = "test_cache.py::test_no_private_field_reaches_another_member"
 done = "Ana, who owns the drill, and Ben, who reserved it, opened its page. Then a stranger opened the same page."
@@ -467,18 +616,6 @@ done = "The same steps, with a program that keeps the owner's page for everybody
 expected = "Private words are found. This shows that the test above can fail."
 
 [[checks]]
-name = "300 changes, 4 readers"
-test = "test_cache.py::test_no_reader_gets_an_answer_from_before_a_finished_change"
-done = "The owner saved 300 numbered changes while four people read the item and a search, over HTTP."
-expected = "Nobody who asks after a change was answered reads a smaller number."
-
-[[checks]]
-name = "The same with old answers put back"
-test = "test_cache.py::test_that_test_notices_an_old_answer_put_back"
-done = "The same, with a cache that does not look at the count of changes."
-expected = "More than 0 old answers. This shows that the test above can fail."
-
-[[checks]]
 name = "Changes show at once"
 test = "test_cache.py::test_changes_show_at_once"
 done = "With a clock that stands still, a reservation was confirmed and cancelled, Ana changed her name, and she listed a new item. Cal looked after each."
@@ -487,13 +624,13 @@ expected = "He sees each of them at once."
 [[checks]]
 name = "Free on a kept page"
 test = "test_cache.py::test_a_free_item_is_called_free_on_a_page_from_the_cache"
-done = "Ben opened the drill at 10:00:57. At 10:01:01 Cal got the kept page, and asked whether the drill is free from the minute that the page works out, and from the one that it would work out without its 10 seconds."
+done = "Ben opened the drill at 10:00:58. At 10:01:01 Cal got the kept page, and asked whether the drill is free from the minute that the page works out, and from the one that it would work out without its 10 seconds."
 expected = "Free from 10:02. Without the 10 seconds a free drill is called not free."
 
 [[checks]]
 name = "Borrow now on a kept page"
 test = "test_browser.py::test_borrow_now_on_a_page_from_the_cache"
-done = "The same in Chrome. Cal opened Borrow now on a page that was made 4 seconds before, filled in the return time and pressed the button."
+done = "The same in Chrome. Cal opened Borrow now on a page that was made 3 seconds before, filled in the return time and pressed the button."
 expected = "The page asks from 10:02, says that the time is free, and the reservation is confirmed."
 
 [[checks]]

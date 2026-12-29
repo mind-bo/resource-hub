@@ -49,6 +49,14 @@ class TooManyTries(Refused):
     """Too many wrong sign-ins for one email."""
 
 
+class TooOften(Refused):
+    """More requests than one person makes."""
+
+    def __init__(self, wait: int):
+        super().__init__(f"That was too fast. Try again in {wait} second{'s' * (wait != 1)}.")
+        self.wait = wait
+
+
 class NotUnderstood(Refused):
     """The request makes no sense as it stands, whatever the state of the item."""
 

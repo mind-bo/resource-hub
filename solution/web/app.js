@@ -4,8 +4,14 @@ import { month, longDay, plus, dayParts, dayWord, bar, legend } from "./calendar
 
 // --- talking to the server -------------------------------------------------------------
 
+// early: the server names the seconds to wait. That means "later", and not "no". Too many wrong passwords are a 429 too, but a no.
 class Refusal extends Error {
-  constructor(answer, status) { super(answer.refused ?? answer.detail); this.nextFree = answer.next_free; this.status = status; }
+  constructor(answer, response) {
+    super(answer.refused ?? answer.detail);
+    this.nextFree = answer.next_free;
+    this.status = response.status;
+    this.early = response.headers.has("Retry-After");
+  }
 }
 
 async function call(method, path, body, key) {
@@ -22,7 +28,7 @@ async function once(id, method, path, body, key) {
   if (response.status >= 500) throw new Error("The server did not decide.");
   const answer = response.status === 204 ? null : await response.json();
   if (response.status === 401 && me) { me = null; go("explore", "You are signed out.", "info", answer.refused, withId({ request: id })); }
-  if (!response.ok) throw new Refusal(answer, response.status);
+  if (!response.ok) throw new Refusal(answer, response);
   for (const one of [answer].flat()) if (one?.now) one.came = Date.now();      // so that nowAt can add the time since then
   return answer;
 }
@@ -41,7 +47,7 @@ async function change(method, path, body) {
       unanswered.delete(asked);                 // yes: this intention is finished
       return answer;
     } catch (problem) {
-      if (problem instanceof Refusal) unanswered.delete(asked);         // no is an answer too
+      if (problem instanceof Refusal && !problem.early) unanswered.delete(asked);       // no is an answer too, "later" is not
       if (problem instanceof Refusal || wait > 2000) throw problem;
       await new Promise(done => setTimeout(done, wait));                // no answer: same key again
     }
@@ -171,7 +177,7 @@ async function attempt(work, no = "Not done.") {
   const slow = setTimeout(() => waiting = say("Still waiting for an answer.", "info"), 3000);
   try { await work(); }
   catch (problem) {
-    if (problem instanceof Refusal) say(problem.no ?? no, "bad", problem.message, withId(problem));
+    if (problem instanceof Refusal) say(problem.no ?? no, problem.early ? "warn" : "bad", problem.message, withId(problem));
     else if (problem.no) say(problem.no, "warn", "No answer came. Sign in with your email and your password.", withId(problem));
     else say("No answer.", "warn", "Your request may have arrived. Press again: it will not be done twice.", withId(problem));
   } finally { clearTimeout(slow); }
@@ -208,7 +214,7 @@ async function pages(path, values, line, nothing, box = el("ul", { class: "list"
       goOn = (await load()).rows[0] ?? box.lastElementChild;                   // the reader goes on at the first new line
       wrong.replaceChildren();                  // not before: without the message the page is shorter, and it would jump
     } catch (problem) {
-      wrong.replaceChildren(msg("bad", "More lines could not be loaded.",
+      wrong.replaceChildren(msg(problem.early ? "warn" : "bad", "More lines could not be loaded.",
         problem instanceof Refusal ? problem.message : 'Press "Show more" to try again.', withId(problem)));
     }
     more.disabled = false;
@@ -351,7 +357,7 @@ function freeOrNot(code, period, use) {
       const { free, next_free } = await get(`/api/items/${code}/free?` + new URLSearchParams(start ? { start, end } : { end }));
       show = () => free ? place.replaceChildren(msg("ok", "Free for this whole time.")) : tell(next_free);
     } catch (problem) {
-      show = () => place.replaceChildren(p(problem instanceof Refusal ? problem.message
+      show = () => place.replaceChildren(p(problem instanceof Refusal && !problem.early ? problem.message
         : "We could not check this time. You can send the request all the same.", withId(problem)));
     }
     if (turn === asked) show();                 // not if a newer time was chosen in the meantime
@@ -1032,10 +1038,10 @@ function arrive() {
   draw(true);
 }
 
-// A screen that did not come. After a refusal such as "There is no item EQ-9999." trying again does not help.
-const failed = (problem, again) => problem instanceof Refusal
+// A screen that did not come. After a refusal such as "There is no item EQ-9999." trying again does not help, but after "too fast" it does.
+const failed = (problem, again) => problem instanceof Refusal && !problem.early
   ? [head("This page did not load."), msg("bad", "", p(problem.message, withId(problem))), link("explore", "Explore", "btn")]
-  : [head("This page did not load."), msg("warn", "", p("No answer. Try again.", withId(problem))), el("button", { class: "btn", onclick: again }, "Try again")];
+  : [head("This page did not load."), msg("warn", "", p(problem.early ? problem.message : "No answer. Try again.", withId(problem))), el("button", { class: "btn", onclick: again }, "Try again")];
 
 // The last list of Explore, for the way back from an item: its elements, how far it was scrolled, and what had the focus.
 // The browser keeps a note with each step of its history. mark is the note of the step that this list belongs to.

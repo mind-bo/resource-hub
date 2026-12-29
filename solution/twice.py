@@ -50,6 +50,9 @@ class Person:
                 answer = refusal
             except (OSError, HTTPException):
                 answer = None
+            if answer and "Retry-After" in answer.headers:             # we ask more than a person would. Wait as we are told
+                time.sleep(int(answer.headers["Retry-After"]))
+                continue
             if answer and answer.status < 500:
                 with answer:
                     self.cookie = answer.headers.get("Set-Cookie", self.cookie).split(";")[0]

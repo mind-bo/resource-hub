@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -658,6 +659,329 @@ def test_a_lost_answer_is_asked_for_again_with_the_same_key(open_browser, people
     assert len(ana.item()["reservations"]) == 1
 
 
+def test_too_fast_after_a_lost_answer_keeps_the_key_for_the_next_press(open_browser, people, record_property):
+    """The request was saved, its answer got lost, and the second try came too soon. "Later" is not "no"."""
+    ana, ben, cal = people
+    page, keys = open_browser("ben"), []
+
+    def lose_then_refuse(route):
+        keys.append(route.request.headers["idempotency-key"])
+        if len(keys) == 1:
+            route.fetch()
+            route.abort()
+        elif len(keys) == 2:
+            route.fulfill(status=429, headers={"Retry-After": "7"}, json={"refused": "That was too fast. Try again in 7 seconds."})
+        else:
+            route.continue_()
+    page.route("**/api/items/EQ-1001/reservations", lose_then_refuse)
+    page.goto("/#/reserve/EQ-1001")
+    choose(page, "Saturday, January 9", "14:00", "17:00")
+    press(page, "Send request")
+    says(page, "That was too fast. Try again in 7 seconds.")
+    record_property("Ben reads", words(page))
+    expect(page.locator("#message .msg")).to_have_class("msg warn")
+    form = page.locator("form").filter(has=page.get_by_role("button", name="Send request"))
+    assert [form.locator(f"[name={name}]").input_value() for name in ("start", "end")] == ["14:00", "17:00"]
+    press(page, "Send request")                                 # without touching anything else
+    says(page, "R-1 is Pending")
+    record_property("tries", len(keys))
+    record_property("different keys", len(set(keys)))
+    record_property("reservations", len(ana.item()["reservations"]))
+    assert len(keys) == 3 and len(set(keys)) == 1
+    assert len(ana.item()["reservations"]) == 1
+
+
+# --- the limit of requests: 100 of one person in 10 seconds, as the product has it -----------------------
+
+TOO_FAST = r"That was too fast\. Try again in \d+ seconds?\. Request [0-9a-f]{16}$"
+CALLED = {"ana": "M-101", "ben": "M-102", "cal": "M-103"}
+
+
+@pytest.fixture
+def limited(new_url):
+    """The program with its real limit, and the drill open on Saturday."""
+    app = demo_app(new_url(), most_requests=100)
+    with running(app) as address:
+        ana = Person(address, "ana@example.com")
+        assert ana.post("/api/items/EQ-1001/windows", WINDOW).status_code == 200
+        yield app, address, ana
+
+
+def leave(page, app, who, number):
+    """This person asks until so many requests are left. In a window that is still new, so that there is time to look at the page."""
+    key, redis = f"asked:{CALLED.get(who, who)}", app.state.recent.shared.redis
+    while redis.exists(key) and (number == 100 or redis.pttl(key) < 8000):
+        page.wait_for_timeout(50)
+    while int(redis.get(key) or 0) < 100 - number:
+        page.request.get("/api/me")
+    return lambda: int(redis.get(key) or 0)
+
+
+def no_count(page):
+    """The count beside "Notifications" is asked for every 10 seconds. It must not come between two steps of a test."""
+    page.route("**/api/notifications", lambda route: route.abort())
+
+
+def wait_as_told(page, place="#message"):
+    """As long as the sentence on the screen says."""
+    seconds = int(re.search(r"Try again in (\d+)", page.locator(place).inner_text())[1])
+    page.wait_for_timeout(seconds * 1000)
+    return seconds
+
+
+def screen_says_too_fast(page):
+    expect(page.locator("main")).to_have_text(re.compile(f"^This page did not load\\.{TOO_FAST[:-1]}Try again$"))
+    expect(page.locator("main .msg")).to_have_class("msg warn")
+
+
+@pytest.mark.parametrize("size", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_every_place_says_too_fast_in_yellow(open_browser, limited, size, record_property):
+    """A press, a form, a screen, "Show more", a reload, and signing in. Nothing that was typed is lost."""
+    app, address, ana = limited
+    list_items(ana, 25)
+    ben = Person(address, "ben@example.com")
+    ben.post("/api/items/EQ-1001/reservations", SLOT)
+    page, keys = open_browser("ana", at=address, viewport=size, prepare=no_count), []
+    page.on("request", lambda request: "idempotency-key" in request.headers and keys.append((request.url, request.headers["idempotency-key"])))
+    message = page.locator("#message .msg")
+
+    show(page, "requests")
+    leave(page, app, "ana", 0)
+    press(page, "Approve")
+    says(page, f"^Not approved. {TOO_FAST}")
+    expect(message).to_have_class("msg warn")
+    expect(page.get_by_role("heading", name="Ben")).to_be_visible()                     # the screen stays
+    record_property("a press", words(page))
+    wait_as_told(page)
+    press(page, "Approve")
+    says(page, "R-1 is Confirmed")
+
+    show(page, "manage/EQ-1001")
+    leave(page, app, "ana", 0)
+    fill(page, "Add window", start="2027-01-16T09:00", end="2027-01-16T18:00")
+    says(page, f"^Not added. {TOO_FAST}")
+    expect(message).to_have_class("msg warn")
+    form = page.locator("form").filter(has=page.get_by_role("button", name="Add window"))
+    assert [form.locator(f"[name={name}]").input_value() for name in ("start", "end")] == ["2027-01-16T09:00", "2027-01-16T18:00"]
+    record_property("a form", words(page))
+    wait_as_told(page)
+    press(page, "Add window")
+    says(page, "Added. The window is open.")
+    assert [sum(url.endswith(end) for url, _ in keys) for end in ("approve", "windows")] == [2, 2]
+    assert len({key for _, key in keys}) == 2                   # the second press of each sends the same key
+
+    show(page, "explore")
+    leave(page, app, "ana", 0)
+    press(page, "Show more")
+    beside = page.locator("main [role=alert]")
+    expect(beside).to_have_text(re.compile(f"^More lines could not be loaded. {TOO_FAST}"))
+    expect(beside.locator(".msg")).to_have_class("msg warn")
+    expect(page.locator(ROWS)).to_have_count(20)
+    record_property("Show more", beside.inner_text().replace("\n", " "))
+    page.locator(".search summary").click() if size == PHONE else None
+    fill(page, "Search", name="tent")
+    says(page, f"^Not searched. {TOO_FAST}")
+    expect(page.locator(ROWS)).to_have_count(20)                # the list from before
+    expect(page.locator("form [name=name]").first).to_have_value("tent")
+    wait_as_told(page)
+    press(page, "Show more")                                    # the page after the first 20, and none is there twice
+    expect(page.locator(ROWS)).to_have_count(27)
+    assert len(set(codes_on(page))) == 27
+
+    leave(page, app, "ana", 0)
+    show(page, "borrowing")
+    screen_says_too_fast(page)
+    record_property("a screen", page.locator("main").inner_text().replace("\n", " "))
+    page.reload()
+    screen_says_too_fast(page)
+    assert page.get_by_label("Password").count() == 0
+    wait_as_told(page, "main")
+    press(page, "Try again")
+    expect(page.get_by_role("heading", name="My borrowing")).to_be_visible()
+
+    stranger = open_browser(at=address, viewport=size)
+    leave(stranger, app, "127.0.0.1", 0)
+    fill(stranger, "Sign in", email="ana@example.com", password="wrong password")
+    says(stranger, f"^Not signed in. {TOO_FAST}")
+    expect(stranger.locator("#message .msg")).to_have_class("msg warn")
+    expect(stranger.get_by_label("Email").first).to_have_value("ana@example.com")
+    record_property("signing in", words(stranger))
+    wait_as_told(stranger)
+    for _ in range(6):
+        press(stranger, "Sign in")
+        expect(stranger.get_by_role("button", name="Sign in")).to_be_enabled()
+    says(stranger, "^Not signed in. Too many wrong sign-ins. Try again in 15 minutes. Request")
+    expect(stranger.locator("#message .msg")).to_have_class("msg bad")                  # this one is a no
+    record_property("too many wrong tries", words(stranger))
+    assert page.problems == stranger.problems == []
+
+
+def test_a_change_that_was_saved_is_said_even_if_the_next_screen_is_too_fast(open_browser, limited, record_property):
+    app, address, ana = limited
+    page = open_browser("ana", at=address, viewport=PHONE, prepare=no_count)
+    show(page, "manage/EQ-1001")
+    leave(page, app, "ana", 1)
+    page.get_by_label("Paused").check()
+    says(page, "^Saved. Paused: on.$")
+    expect(page.locator("#message .msg")).to_have_class("msg ok")
+    screen_says_too_fast(page)
+    record_property("the message", words(page))
+    record_property("the screen", page.locator("main").inner_text().replace("\n", " "))
+    shot(page, "screen-too-fast-phone")
+    wait_as_told(page, "main")
+    press(page, "Try again")
+    expect(page.get_by_label("Paused")).to_be_checked()
+    record_property("after Try again", page.locator("h1").inner_text() + ", Paused is " + ("on" if ana.item()["paused"] else "off"))
+    assert ana.item()["paused"] and page.problems == []
+
+
+def test_a_reload_that_is_too_fast_does_not_sign_out(open_browser, limited, record_property):
+    """And a press that comes too early costs nothing: the end of the wait does not move."""
+    app, address, ana = limited
+    page = open_browser("ben", at=address, viewport=PHONE, prepare=no_count)
+    show(page, "borrowing")
+    asked = leave(page, app, "ben", 0)
+    page.reload()
+    screen_says_too_fast(page)
+    assert page.get_by_label("Password").count() == 0
+    record_property("the screen", page.locator("main").inner_text().replace("\n", " "))
+    left, before = app.state.recent.shared.redis.pttl("asked:M-102"), asked()
+    press(page, "Try again")
+    page.wait_for_timeout(300)
+    screen_says_too_fast(page)
+    assert asked() > before and app.state.recent.shared.redis.pttl("asked:M-102") <= left - 300
+    wait_as_told(page, "main")
+    press(page, "Try again")
+    expect(page.get_by_role("heading", name="My borrowing")).to_be_visible()
+    expect(page.locator("#nav")).to_be_attached()
+    record_property("after Try again", page.locator("h1").inner_text())
+    assert page.problems == []
+
+
+def test_a_refused_check_of_a_time_is_no_red_message(open_browser, limited, record_property):
+    """The page asks by itself if a time is free, and for the count. Nobody pressed anything, so nobody is told off."""
+    app, address, ana = limited
+    page, answers, keys = open_browser("ben", at=address, viewport=PHONE, prepare=lambda page: page.clock.install()), [], []
+    page.on("response", lambda response: answers.append((response.url.split("/api/")[-1].split("?")[0], response.status)))
+    page.on("request", lambda request: request.method == "POST" and keys.append(request.headers["idempotency-key"]))
+    assert Person(address, "ben@example.com").post("/api/items/EQ-1002/windows", WINDOW).status_code == 200
+    assert ana.post("/api/items/EQ-1002/reservations", SLOT).status_code == 200          # so that Ben has something unread
+    page.reload()
+    count = page.locator("#menu .count")
+    expect(count).to_have_text("1")
+    show(page, "reserve/EQ-1001")
+    page.get_by_role("button", name="Next month").wait_for()
+    leave(page, app, "ben", 0)
+    choose(page, "Saturday, January 9", "14:00", "17:00")
+    expect(page.get_by_text(re.compile("^We could not check this time. You can send the request all the same."))).to_be_visible()
+    record_property("beside the times", page.locator("form [role=status]").first.inner_text())
+    page.clock.run_for(10_000)                                  # now the page asks for the count too
+    page.wait_for_timeout(300)
+    assert ("items/EQ-1001/free", 429) in answers and ("notifications", 429) in answers
+    assert page.locator("#message").inner_text() == ""
+    expect(count).to_have_text("1")
+    send = page.get_by_role("button", name="Send request")
+    expect(send).to_be_enabled()
+    send.click()
+    says(page, f"^Not sent. {TOO_FAST}")
+    expect(page.locator("#message .msg")).to_have_class("msg warn")
+    record_property("after a press that is too early", words(page))
+    page.evaluate("scrollTo(0, 0)")
+    shot(page, "too-fast-phone")
+    wait_as_told(page)
+    send.click()
+    says(page, "R-1 is Pending")
+    record_property("after the next press", words(page))
+    record_property("different keys", len(set(keys)))
+    record_property("reservations", len(ana.item()["reservations"]))
+    assert len(keys) == 2 and len(set(keys)) == 1 and len(ana.item()["reservations"]) == 1
+    assert page.problems == []
+
+
+def test_an_account_that_was_made_is_said_as_made(open_browser, limited, record_property):
+    """Two requests: the account, and then signing in. The second one is too fast."""
+    app, address, _ = limited
+    page = open_browser(at=address, viewport=PHONE)
+    leave(page, app, "127.0.0.1", 1)
+    fill(page, "Create account", name="Dee", email="dee@example.com", password="a long password", general_area="Ann Arbor, MI")
+    says(page, f"^Your account is made, but you are not signed in. {TOO_FAST}")
+    expect(page.locator("#message .msg")).to_have_class("msg warn")
+    record_property("Dee reads", words(page))
+    wait_as_told(page)
+    fill(page, "Sign in", email="dee@example.com", password="a long password")
+    expect(page.get_by_role("heading", name="Explore")).to_be_visible()
+    assert page.problems == []
+
+
+def test_an_account_is_said_as_made_also_after_five_wrong_sign_ins(open_browser, people, record_property):
+    """Eli tried to sign in before he had an account. Now signing in has to wait, but the account is there."""
+    page = open_browser(viewport=PHONE)
+    for _ in range(5):
+        fill(page, "Sign in", email="eli@example.com", password="a long password")
+        says(page, "The email or the password is not right.")
+        expect(page.get_by_role("button", name="Sign in")).to_be_enabled()
+    fill(page, "Create account", name="Eli", email="eli@example.com", password="a long password", general_area="Ann Arbor, MI")
+    says(page, "^Your account is made, but you are not signed in. Too many wrong sign-ins. Try again in 15 minutes.")
+    expect(page.locator("#message .msg")).to_have_class("msg bad")
+    record_property("Eli reads", words(page))
+    assert page.problems == []
+
+
+def test_an_account_is_said_as_made_also_without_an_answer_to_the_sign_in(open_browser, record_property):
+    """A second press on "Create account" would only say that the email has an account. So the page names the way that works."""
+    page = open_browser(viewport=PHONE)
+    page.route("**/api/session", lambda route: route.abort())
+    fill(page, "Create account", name="Eli", email="eli@example.com", password="a long password", general_area="Ann Arbor, MI")
+    says(page, "^Your account is made, but you are not signed in. No answer came. Sign in with your email and your password.")
+    expect(page.locator("#message .msg")).to_have_class("msg warn")
+    record_property("Eli reads", words(page))
+    page.unroute("**/api/session")
+    fill(page, "Sign in", email="eli@example.com", password="a long password")
+    expect(page.get_by_role("heading", name="Explore")).to_be_visible()
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("size", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_person_who_works_quickly_stays_inside_the_limit(open_browser, limited, size, record_property):
+    """All that in one window of 10 seconds. If this fails, a screen asks for more than it should."""
+    app, address, ana = limited
+    list_items(ana, 25)
+    page, answers = open_browser("ben", at=address, viewport=size), []
+    page.on("response", lambda response: "/api/" in response.url and answers.append(response.status))
+    page.on("requestfailed", lambda request: answers.append(f"{request.url} failed"))
+    asked = leave(page, app, "ben", 100)                        # a new window
+    began = time.monotonic()
+    for screen in ["explore", *SCREENS[1:], "explore", *SCREENS[1:]]:
+        show(page, screen)
+        assert page.get_by_role("heading", name="This page did not load.").count() == 0, screen
+    show(page, "explore")
+    page.locator(".search summary").click() if size == PHONE else None
+    fill(page, "Search", name="tent")
+    expect(page.locator(ROWS).first).to_contain_text("tent")    # the list from before has 20 lines too, but begins with the drill
+    expect(page.locator(ROWS)).to_have_count(20)
+    press(page, "Show more")
+    expect(page.locator(ROWS)).to_have_count(26)
+    show(page, "reserve/EQ-1001")
+    choose(page, "Saturday, January 9", "10:00", "11:00")
+    expect(page.get_by_text("Free for this whole time.")).to_be_visible()
+    page.get_by_label("Return time").first.focus()
+    with page.expect_response("**/free?*"):
+        for key in ["ArrowUp"] * 6 + ["ArrowDown"] * 6:
+            page.keyboard.press(key)
+    for _ in range(4):
+        with page.expect_response("**/api/borrowing" if "borrowing" in page.url else "**/api/items/EQ-1001"):
+            press(page, "+10 minutes")
+    choose(page, "Saturday, January 9", "10:00", "12:00")
+    press(page, "Send request")
+    says(page, "R-1 is Pending")
+    seconds, requests = time.monotonic() - began, asked()
+    record_property("requests", requests)
+    record_property("refused", answers.count(429))
+    record_property("seconds", f"{seconds:.1f}")
+    assert seconds < 10 and 60 < requests < 100 and set(answers) <= {200, 304}
+    assert page.problems == []
+
+
 def test_the_loser_can_take_the_next_free_time_with_one_press(open_browser, people, record_property):
     ana, ben, cal = people
     ben.post("/api/items/EQ-1001/reservations", {"kind": "Book for later", "start": "2027-01-09T14:00", "end": "2027-01-09T17:00"})
@@ -677,32 +1001,6 @@ def test_the_loser_can_take_the_next_free_time_with_one_press(open_browser, peop
     says(page, "R-2 is Pending")
     record_property("R-2 begins at", ana.item()["reservations"][1]["start"])
     assert ana.item()["reservations"][1]["start"].startswith("2027-01-09T17:30")
-
-
-def test_an_account_is_said_as_made_also_after_five_wrong_sign_ins(open_browser):
-    """Eli tried to sign in before he had an account. Now signing in has to wait, but the account is there."""
-    page = open_browser(viewport=PHONE)
-    for _ in range(5):
-        fill(page, "Sign in", email="eli@example.com", password="a long password")
-        says(page, "The email or the password is not right.")
-        expect(page.get_by_role("button", name="Sign in")).to_be_enabled()
-    fill(page, "Create account", name="Eli", email="eli@example.com", password="a long password", general_area="Ann Arbor, MI")
-    says(page, "^Your account is made, but you are not signed in. Too many wrong sign-ins. Try again in 15 minutes.")
-    expect(page.locator("#message .msg")).to_have_class("msg bad")
-    assert page.problems == []
-
-
-def test_an_account_is_said_as_made_also_without_an_answer_to_the_sign_in(open_browser):
-    """A second press on "Create account" would only say that the email has an account. So the page names the way that works."""
-    page = open_browser(viewport=PHONE)
-    page.route("**/api/session", lambda route: route.abort())
-    fill(page, "Create account", name="Eli", email="eli@example.com", password="a long password", general_area="Ann Arbor, MI")
-    says(page, "^Your account is made, but you are not signed in. No answer came. Sign in with your email and your password.")
-    expect(page.locator("#message .msg")).to_have_class("msg warn")
-    page.unroute("**/api/session")
-    fill(page, "Sign in", email="eli@example.com", password="a long password")
-    expect(page.get_by_role("heading", name="Explore")).to_be_visible()
-    assert page.problems == []
 
 
 def test_signing_up_listing_and_signing_out(open_browser):
@@ -1092,7 +1390,7 @@ def test_borrow_now_from_the_page(app, address, open_browser, minutes):
 
 
 def test_borrow_now_on_a_page_from_the_cache(app, address, open_browser, record_property):
-    """The answer that Cal's page is drawn from was made 4 seconds ago, and a new minute has begun since."""
+    """The answer that Cal's page is drawn from was made 3 seconds ago, and a new minute has begun since."""
     clock = app.state.catalog.clock
     ana, ben = Person(address, "ana@example.com"), Person(address, "ben@example.com")
     ana.post("/api/items/EQ-1001/windows", {"start": "2027-01-08T08:00", "end": "2027-01-09T18:00"})
@@ -1100,10 +1398,12 @@ def test_borrow_now_on_a_page_from_the_cache(app, address, open_browser, record_
     page = open_browser("cal", prepare=without_demo)
     asked = []
     page.on("request", lambda request: "/free" in request.url and asked.append(request.url))
-    clock.advance(timedelta(seconds=57))
+    clock.advance(timedelta(seconds=58))
     ben.item()                                                  # kept now, and Cal gets the same
-    clock.advance(timedelta(seconds=4))
-    page.goto("/#/reserve/EQ-1001/now")
+    clock.advance(timedelta(seconds=3))
+    with page.expect_response("**/api/items/EQ-1001") as got:
+        page.goto("/#/reserve/EQ-1001/now")
+    assert got.value.json()["now"] == "2027-01-08T10:00:58-05:00"
     form = page.locator("form").filter(has=page.get_by_role("button", name="Borrow now"))
     form.locator("[name=day]").fill("2027-01-09")
     form.locator("[name=end]").fill("12:00")
@@ -1169,16 +1469,14 @@ def test_two_people_at_two_copies_and_one_gets_it(open_browser, new_url, tmp_pat
         assert f"Request {number} at copy{people.index(loser) + 1}, " in said
         assert "The product said no: The slot is taken for part of that time." in said
 
-        # Once more, and Cal asks after Ben. No race, so Ben has this one in every picture. Whether he also has the first one, nobody can say.
+        # Once more, and Cal asks after Ben.
         for page in people:
             now_form(page, second, "15:00")
         press(ben, "Borrow now")
         says(ben, "^Confirmed. The item is held for you. R-1 is Confirmed.")
-        shot(ben, "ben-has-it-phone")
         press(cal, "Borrow now")                                # his page still says that it is free
         says(cal, "^Not borrowed. The slot is taken for part of that time.")
         expect(cal.get_by_role("button", name="Use Sat, Jan 9, 2027, 3:30 PM to 4:30 PM")).to_be_visible()
-        shot(cal, "cal-is-refused-phone")
         ana_reads(second, "Ben")
         assert promised_twice(url) == set()
         assert [page.problems for page in (*people, *anas)] == [[]] * 5

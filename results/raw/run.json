@@ -1,35 +1,44 @@
 {
  "groups": {
-  "browser": {
-   "began": "2026-12-28 23:57 UTC",
+  "cache": {
+   "began": "2026-12-29 00:03 UTC",
    "files": [
-    "test_browser.py"
+    "test_cache.py",
+    "test_shared.py",
+    "test_limit.py",
+    "test_failures.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "efcef9b1fe64"
+   "code": "01f8f164acc4"
   },
   "races": {
-   "began": "2026-12-28 23:57 UTC",
+   "began": "2026-12-29 00:03 UTC",
    "files": [
     "test_races.py",
     "test_api.py",
     "test_same_request.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "efcef9b1fe64"
+   "code": "01f8f164acc4"
+  },
+  "browser": {
+   "began": "2026-12-29 00:03 UTC",
+   "files": [
+    "test_browser.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "01f8f164acc4"
   },
   "rest": {
-   "began": "2026-12-28 23:57 UTC",
+   "began": "2026-12-29 00:12 UTC",
    "files": [
     "test_accounts.py",
-    "test_cache.py",
     "test_calendar.py",
     "test_catalog.py",
     "test_deadlines.py",
     "test_desk.py",
     "test_exceptions.py",
     "test_explain.py",
-    "test_failures.py",
     "test_guards.py",
     "test_issues.py",
     "test_log.py",
@@ -42,30 +51,30 @@
     "test_twice.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "efcef9b1fe64"
+   "code": "01f8f164acc4"
   },
   "lists": {
-   "began": "2026-12-28 23:57 UTC",
+   "began": "2026-12-29 00:03 UTC",
    "files": [
     "test_lists.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "efcef9b1fe64"
+   "code": "01f8f164acc4"
   },
   "container": {
-   "began": "2026-12-29 00:17 UTC",
+   "began": "2026-12-29 00:21 UTC",
    "files": [
     "test_container.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "efcef9b1fe64"
+   "code": "01f8f164acc4"
   }
  },
  "runs": [
   [
-   "efcef9b1fe64",
-   "2026-12-28 23:57 UTC, browser, lists, races, rest, container: 2,026 passed"
+   "01f8f164acc4",
+   "2026-12-29 00:03 UTC, browser, lists, races, cache, rest, container: 2,071 passed"
   ]
  ],
- "code": "efcef9b1fe64"
+ "code": "01f8f164acc4"
 }

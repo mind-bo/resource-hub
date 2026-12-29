@@ -307,21 +307,18 @@ def test_pickup_codes_of_the_demo_are_unique_across_copies(new_url):
     assert sorted(codes) == [str(4821 + n) for n in range(300)]
 
 
-def test_another_copy_may_show_the_old_page_for_five_seconds(new_url, record_property):
-    """The price of a cache in each copy. It never decides anything."""
+def test_another_copy_shows_a_change_at_once(new_url, record_property):
+    """In Challenge 10 this took 5 seconds."""
     url = new_url()
     with running(demo_app(url)) as a, running(demo_app(url)) as b:
         ana, cal = Browser(a, "ana@example.com"), Browser(b, "cal@example.com")
-        assert cal.item()["name"] == "Cordless power drill"
-        began = time.monotonic()
-        assert ana.send("PATCH", "/api/items/EQ-1001", {"name": "Hammer drill"}).status_code == 200
-        assert ana.item()["name"] == "Hammer drill"             # at once, at the copy that changed it
-        assert cal.item()["name"] == "Cordless power drill"
-        while cal.item()["name"] == "Cordless power drill":
-            time.sleep(0.02)
-        old = time.monotonic() - began
-        record_property("old for seconds", f"{old:.1f}")
-        assert 4 < old < 5.5
+        old = 0
+        for n in range(50):
+            assert ana.send("PATCH", "/api/items/EQ-1001", {"name": f"Drill {n}"}).status_code == 200
+            old += cal.item()["name"] != f"Drill {n}"
+        record_property("changes", 50)
+        record_property("old names at the other copy", old)
+        assert old == 0
 
 
 def test_the_sweep_survives_a_database_that_is_away(new_url, tmp_path):

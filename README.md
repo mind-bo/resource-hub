@@ -1,46 +1,51 @@
-# Challenge 10 — Central Postgres
+# Challenge 11 — Distributed Cache (Redis)
 
-**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,026 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
+**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,071 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
 
-**Other branches:** Before this: `challenge-09-5-containerization`. Next: `challenge-11-redis-cache`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
+**Other branches:** Before this: `challenge-10-central-postgres`. Next: `challenge-12-read-replicas`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
 
 Run every command on this page in the folder `solution`.
 
 ## Problem
 
-Challenge 9 ran two copies of the program, each with its own file. Ben and Cal asked for the same drill, and both were told "Confirmed". Neither copy made a mistake. Each checked its own file, and its own file said that the drill was free. Challenge 9.5 put the copies into containers, and the double booking came along.
+Challenge 10 gave three copies one truth. But each copy still has its own `Recent`, the small cache of Challenge 6, and `Recent` hears only of the commits of its own copy.
 
-The check asks "is there any other reservation for this time?" Only a place that holds **all** reservations of the item can answer that. So the files have to go, and all copies must ask one shared database.
+Ana renames her drill. Her request goes to copy a, which saves the new name and forgets the old page. Copies b and c know nothing about it. They showed the old name for 5.0 more seconds. Cal clicks three times, the door sends him to a, b and a, and he reads new, old, new.
 
-Sharing alone is not enough. If two copies read the same rows at the same moment, both see a free drill, and we are back at the race of Challenge 3, now between machines. So the database must also make them take turns, and it must be the last to say no.
+Nobody is booked wrongly, because a cache never decides. But a cache in each copy has three faults that grow with every copy we add:
+
+- **They disagree.** One change, and three answers to the same question.
+- **They repeat work.** Three copies make the same page three times.
+- **They cannot count together.** If each copy let a person ask 100 times, the person could ask 300 times. So far nothing limits this at all.
+
+The cure is the step we took with the files in Challenge 10. What each copy kept for itself moves to one place that all of them ask.
 
 ## Product
 
-A member sees one address, `http://127.0.0.1:8000`, whichever copy answers. No rule, route or screen changes, and all commands of Challenge 8 work as before. Whoever runs the product gets these:
+A member sees no new screen. A change by anybody shows at once, whichever copy answers. The one new sentence is "That was too fast. Try again in 7 seconds.", and a person who only clicks hardly ever reads it. The page says it in yellow, and keeps what you typed.
+
+Whoever runs the product gets these. All other commands stay as they were:
 
 | Command | What it does |
 |---|---|
-| `docker compose up --build` | starts the database, three copies and the door |
-| `docker compose stop b`, `docker compose start b` | takes one copy away, and brings it back. Nobody has to notice |
-| `docker compose up -d db`, then `python main.py --demo` | one copy without a container, against the same database |
-| `python twice.py [--rounds 100] [--at ADDRESS ...]` | the race of Challenge 9, now with three people |
-| `python explain.py *.log [ID]` | what happened to a request, whichever copy had it |
-| `python move.py FILE` | moves one file of Challenge 8 into an empty database |
-| `python check.py [--people 200] [--screens]` | measures searches and confirmations of the running product |
+| `docker compose up --build` | starts six containers now: `cache` is new |
+| `docker compose exec cache redis-cli` | look into the cache |
+| `docker compose stop cache`, `start cache` | take it away and bring it back. Booking goes on |
+| `REQUEST_LIMIT=1000000 docker compose up -d` | another limit, for the scripts that measure. The usual is 100 |
+| `python check.py --popular 10` | many people look at the same few things, and an item changes every 10 seconds |
 
 ### The strict rules
 
-1. **One item is decided by one copy at a time,** and it decides by the newest saved rows.
-2. **The database itself refuses two overlapping promises,** whoever writes them, and however.
-3. **Commit first, answer after.** "Confirmed" is said only when Postgres has saved it (BR-12).
-4. **Without the database, nothing is confirmed.** The answer is 503: "ResourceHub cannot reach its data. Try again: nothing is done twice." The request key makes that sentence true (BR-11).
-5. **Any copy may stop at any moment.** What it had not committed never happened, and its locks are gone.
+1. **The cache never decides (BR-14).** Reserving, approving and handing over read the database, as before.
+2. **Commit, then a new version, then the answer.** Whoever asks after a change was answered sees it, at every copy.
+3. **No kept answer is found when it is more than 4 seconds old,** also if the cache never heard of the change.
+4. **Only what a stranger may see is kept.** Owners, and everybody who ever asked for an item, get its page from the database.
+5. **Without the cache everything works,** and more questions reach the database.
+6. **One person may ask 100 times in 10 seconds,** counted over all copies. More gets 429, a sentence, and the header `Retry-After` with the seconds to wait. Before sign-in, the address counts. Without the cache there is no limit.
 
 ### What this delivers
 
-BR-04 and BR-14 across several copies, and QR-01 (no double bookings) checked again. BR-04 is the one that Challenge 9 broke. It delivers the exception row "Part of the product stops or is cut off: carries on without breaking a rule". No new FR.
-
-The PRD lets Release 1 go live after this challenge. What still stands between this page and the public is in What's Missing.
+The first half of QR-05 (a change shows in search in under 5 seconds; Challenge 17 has the other half), QR-06 for the cache (borrowing still works when it is down), and BR-14 with a shared cache. No new FR and no new exception row. It completes milestone M4.
 
 ## Programming
 
@@ -48,465 +53,443 @@ The thinking order stays the same: **run-time first** (data, process, infrastruc
 
 ### Run-time — What's Actually Happening
 
-![Ben and Cal send a request to borrow EQ-1001, each with a request key, to one address, 127.0.0.1:8000. There nginx, the door, gives each request to the next of three identical containers a, b and c. If a copy gives no answer, the door asks another copy with the same key. Each copy has a pool of at most 10 connections to one container db, which runs Postgres and keeps its data in the volume db-data. In the table items, the row EQ-1001 is locked by Ben's transaction: guard one. The table reservations holds R-1, Ben, Confirmed, 2 PM to 5 PM, and refuses any overlap: guard two. Ben reads 200, R-1 is Confirmed. Cal waited at the row and reads 409, the slot is taken. The drill is promised once.](./diagram.png)
+![Ana sends a PATCH that renames EQ-1001 to Hammer drill, and Cal asks for the page of EQ-1001 a moment later. Both go through the door, nginx, which now also tells the copies the address of the visitor. Copy a commits and then writes a new version. Copy c finds the page of that version. Every copy talks to two containers. The container db runs Postgres, the one truth, with the items, reservations, sessions and request keys: only what stands there decides who gets a slot. The new container cache runs Redis. It holds version:EQ-1001 with the value 365f, the page under page:EQ-1001:365f for at most 4 seconds, an old page under d0b5 where nobody looks, and asked:M-103, the number of Cal's requests in 10 seconds. It has no volume and at most 100 MB. All copies show a change at once, and without the cache every answer comes from the database.](./diagram.png)
 
 Each container stands for a machine. Everything runs on your own computer, and separate machines were not tested. The inside of a copy is as shown in Challenge 8.
 
-**Why does one shared place cure Challenge 9?** There, no lock could help, because the copies had nothing in common. Now there is something that every decision about EQ-1001 must touch, whichever copy makes it: the row of EQ-1001 in the table `items`. We let everybody take hold of that row first.
-
-![Two rows on a time axis. Copy a: Ben's transaction selects EQ-1001 for update and has the row, finds no reservation at that time, writes R-1, commits, and Ben reads Confirmed. Copy c: Cal's transaction asks for the same row, waits a few milliseconds, gets it when Ben's transaction commits, reads only now, finds R-1, and Cal reads that the slot is taken. Below left, the second guard: an INSERT by hand that overlaps R-1 meets the constraint one_promise_at_a_time and cannot commit. Below right: the lock gives Cal a good answer, and the constraint makes sure that no mistake of ours can save two promises. Both were tested alone.](./concept.png)
-
 #### Data
 
-The tables are those of Challenge 5 and 7. Four things change.
+**Redis** is a server that holds a dictionary in memory. A program sends "set this key" or "get that key" over the network, and any key can have an end, after which it is gone. We keep three kinds of text in it:
 
-1. **Real types.** SQLite kept times as text. Postgres has a type for a moment (`TIMESTAMPTZ`), for true and false, and for a list of texts. It compares moments as moments, whatever zone they were written in.
-2. **A rule in the table.** `reservations` now has a constraint that knows BR-04.
-3. **Counters.** A small table holds the last number given out, for items, for members and for each member's notifications.
-4. **What each process kept for itself.** Wrong sign-ins move into a table, or three copies would allow three times five tries. The demo's clock and its pickup codes are shared too, so two people no longer get the same code, as they did in Challenge 9.
+| Key | Value | Ends after |
+|---|---|---|
+| `version:EQ-1001`, and `version:searches` for all searches together | a random word, new at each change | 60 seconds |
+| `page:EQ-1001:365f...` and `search:["drill", ...]:365f...` | the answer as JSON, with the moment we began to read it | 4 seconds |
+| `asked:M-103` | how often Cal asked | 10 seconds |
 
-`Recent` stays in the memory of each copy, and that has a price, as you will see.
+Nothing here is worth saving. The pages can be made again, and a lost count lets somebody ask a little more. So Redis gets no volume and writes nothing to a disk, and 100 MB are enough. When they are full, it throws out what was not used for longest. If you ever feel the need to back up a cache, something is in it that belongs in the database.
 
-**Text has an order, and databases disagree about it.** SQLite sorts by bytes, so "Z" comes before "a". Our Postgres sorts like an English dictionary, where "a" comes first. A page of a list goes on after "the last one you saw", so asking and sorting must use one order. Our lists go by numbers and moments, which are safe, except the past list, which also uses IDs such as `R-1`. There we write `COLLATE "C"`, which means "by bytes, as before".
+**Why JSON?** Python has `pickle`, which stores any object. But reading a pickle can run code that somebody put into it. What comes from a shared place is data and must never be code. JSON can also be read by you, with `redis-cli`.
 
-**Numbers that are given out late.** Challenge 7 warned us. Postgres offers a **sequence**: ask it, and you get the next number at once. But it gives numbers before the commit. Copy a takes 7, copy b takes 8 and commits first. Someone reads up to 8, and 7 appears later, behind their back. A row in `counters` is changed *inside* the transaction and stays locked until the commit, so **numbers appear in their own order**. The price is that listings wait for each other for a moment. Listing is rare, so we pay it. Notifications have the same trap ("read up to N-12"), and get a counter per member. Pickup codes of the demo have no order that matters, so a sequence is right for them.
+**What stays in Postgres?** Wrong sign-ins do. They protect passwords, so they must also count when Redis is down. The limit on requests only protects our own speed.
 
 #### Process
 
-Ben borrows EQ-1001 now, until 5 PM. Cal does the same through another copy.
+Four things can happen. The copy is always the one who asks. Redis and Postgres do not know about each other.
 
-1. **The door** gives Ben's request to copy a, and Cal's to copy c.
-2. **Borrow a connection.** Each copy keeps a **pool** of open connections, because opening one takes longer than most questions. A thread takes one, uses it for one transaction and gives it back.
-3. **Begin, and lock the row.** `SELECT ... FROM items WHERE display_code = 'EQ-1001' FOR UPDATE`. Ben's transaction now holds this **row lock**. Cal's transaction asks the same and waits *in the database*. People who want other items decide at the same time.
-4. **Load and decide.** The desk is made from its rows and decides as it has since Challenge 0. It does not know that anything changed.
-5. **Save and commit.** The changed rows are written. At `COMMIT`, Postgres checks the constraint, puts everything on the disk, and lets go of the row.
-6. **Answer.** Only now does Ben read "Confirmed".
-7. **Cal's turn.** His `SELECT` returns. He loads the reservations *now*, sees R-1, and his desk refuses with the usual sentence.
+**A hit.** Cal opens the page of EQ-1001, and somebody did so a moment ago.
 
-**Why does Cal see Ben's row, though his transaction began before Ben's commit?** The answer is the **isolation level**, which says what a transaction sees of others. Under READ COMMITTED, the default, every statement sees whatever was committed when *that statement* started. Our first statement waits for the lock, and all others come after it. Nobody can change this item while we hold the row, so nothing we read can become old before we commit.
-
-**`reading()` is different.** It takes no lock, and loads a desk with several questions. Under READ COMMITTED, a commit could land between two of them, and the page would show a loan without its reservation. So it uses REPEATABLE READ: all questions see one **snapshot**, the state at the first of them. It waits for nobody, and what it shows may be a moment old. That is fine, because it never decides (BR-14).
-
-**The second guard.** The lock works as long as every change goes through `catalog.desk`. A script, an import, or a line of ours next year may forget it. So the table has the rule itself:
-
-```sql
-    -- BR-04: no two Confirmed or Fulfilled reservations of one item may block the same moment. Asked at the commit.
-    CONSTRAINT one_promise_at_a_time EXCLUDE USING gist (item_id WITH =, tstzrange("start", blocked_until) WITH &&)
-        WHERE (state IN ('Confirmed', 'Fulfilled')) DEFERRABLE INITIALLY DEFERRED
+```
+Cal ──► door ──► copy c ── what is version:EQ-1001? ──────► Redis:    365f
+                        ── is there page:EQ-1001:365f? ───► Redis:    {"name": "Hammer drill", ...}
+Cal ◄───────────────────   the page                         Postgres: not asked for it
 ```
 
-This is an **exclusion constraint**. Read it as: no two rows may have the same `item_id` and periods that overlap (`&&`), if both are Confirmed or Fulfilled. The period ends at `blocked_until`, so the 30 minutes of buffer count.
+**A miss.** Nobody was here in the last 4 seconds, or the drill has changed.
 
-Each guard has its own work. The lock gives the *good answer*: "taken", with the next free time. The constraint gives the *certainty*. We took each away and tested the other. Without the constraint, the lock alone gives one winner in every round. Without the lock, nobody is promised twice either, but some people get an error in place of an answer. (Often two copies then also choose the same `R-1`, and the primary key stops them even earlier.)
+```
+Cal ──► door ──► copy c ── what is version:EQ-1001? ──────► Redis:    365f
+                        ── is there page:EQ-1001:365f? ───► Redis:    no
+                        ── load the desk to look at ──────► Postgres: the rows
+                        ── keep it under ...:365f ────────► Redis:    ok, for 4 seconds
+Cal ◄───────────────────   the page
+```
 
-**What happens when a part stops**
+**A change.** Ana renames her drill.
 
-| What we did while people were booking | What happened |
-|---|---|
-| `stop b` (polite) | b finishes what it has begun. The door goes to a and c |
-| `kill b` while it held the lock and had saved nothing | Postgres sees the connection end, undoes the transaction and frees the row. Cal got his answer in less than half a second |
-| froze a copy (`SIGSTOP`) while it held the lock | its connection stays open, so nobody can know. After 2 seconds without a word, Postgres ends that transaction. Cal waited 1.6 seconds and got the drill. The frozen copy woke up, tried to save, and could not |
-| froze a copy between the questions with which it loads the desk | here the first limit does not help, see `database.py` below. After 8 seconds, Postgres ends any transaction. Cal was told "try again" twice, and then got the drill |
-| `restart db` | copies answer 503 while it is away. Their pools then open new connections. No copy needs a restart, and nothing confirmed was lost |
-| cut the line exactly at `COMMIT` | see below |
+```
+Ana ──► door ──► copy a ── lock, load, decide, COMMIT ────► Postgres: saved
+                        ── version:EQ-1001  = 9ab0  ──────► Redis:    ok
+                           version:searches = 9ab0
+Ana ◄───────────────────   200, and only now
+```
 
-**The one question without an answer.** A copy sends `COMMIT`, and the line breaks. Did Postgres hear it? The copy **cannot know**. Saying "Confirmed" may be a lie, and so may "not saved". So it says 503, and the log says "unsure". The request key settles it: whoever sends the same request with the same key to any copy gets the first result if it was saved, and is decided for the first time if it was not. We cut the line before and after Postgres heard it. Both times Ben ended with exactly one reservation.
+Ana's copy removes nothing. It changes the word that everybody asks for first. From then on all readers look for `page:EQ-1001:9ab0`. The page under `365f` is still there, but **nobody looks there any more**, and it ends by itself. The searches share one version, because the drill may enter or leave any of them.
+
+**Redis stopped.** The first request notices, and the others do not even try.
+
+```
+Cal ──► door ──► copy c ── what is version:EQ-1001? ──✗      Redis:    away, or silent for 0.1 s
+                        ── load the desk to look at ──────► Postgres: the rows
+Cal ◄───────────────────   the page, always the newest
+```
+
+**Why not simply delete the old page?** That is the usual way, and it has a gap you know from Challenge 6: the slow reader. There, the cache counted changes, and a thread did not keep what it had read before one. A copy cannot see the counter of another copy. So the count moves into the key:
+
+![A time axis with three copies and Redis in between. Copy b: Dee opens the page, reads version d0b5, reads Cordless drill from Postgres, and is slow. Meanwhile copy a commits Hammer drill, writes the new version 365f to Redis, and only then answers Ana. Now Dee's copy keeps what it read, under the version it asked for before reading, d0b5: the old page is back in Redis, in a place that nobody asks for. Copy c: Cal opens the page after that, reads version 365f, finds no page there, reads Hammer drill from Postgres and keeps it under 365f. Below: if the new version never reaches Redis, the old page is found until 4 seconds after we began to read it, so the worst case is under 5 seconds. If Redis stops or hangs, a copy waits 0.1 seconds at most, asks the database, and leaves Redis alone for a second. Booking goes on.](./concept.png)
+
+The order is the whole trick. **Ask for the version first, and read the database second.** Then a page under version 365f was read after 365f was written, and 365f was written after the commit. So it cannot be older than that commit. We also built the usual way, with one key that a change deletes, and ran the same test: it showed old pages after the change.
+
+**Why a random word and not 1, 2, 3?** Redis may throw out a version when it is full, or lose all of them at a restart. A count would begin at 1 again, and perhaps find a page that was kept under 1 before. A random word never comes back.
+
+**What if the new version never arrives?** Copy a may die between the commit and the message to Redis, or its line may be cut. Then nobody else hears of the change, and the old page is found until it ends. This is what the 4 seconds are for. They count from the moment *before* we read the database, not from the moment we keep the page. The PRD allows 5, and the rest is for the way to the reader. With one copy cut off from Redis, the others showed the old name for 4.0 seconds.
+
+**Counting requests.** Every request adds one to the number under the asker's name. The first one also sets the end, 10 seconds later. This is called a **fixed window**, and it is not exact: somebody can ask 100 times just before the end and 100 times just after it. That is fine for a limit that should stop a program that runs wild, and not a person.
+
+A refusal like this says "later", not "no". The desk never saw the request, so its key is not used up, and the same request can come again.
 
 #### Infrastructure
 
 ```
-        ┌───────────────────────────────────────────────────────────────────────────┐
-        │                        Your Machine + OS + Docker                         │
-        │              ┌─ network ───────────────────────────────────────────────┐  │
-        │              │ ┌────────┐     ┌──────────────────┐                     │  │
-  Ben   │  127.0.0.1   │ │  door  │  ┌─►│ container a      │◄─┐  ┌────────────┐  │  │
-   O  ◄─┼──► :8000 ────┼►│ nginx  │  │  └──────────────────┘  │  │ db         │  │  │
-  /|\   │              │ │        │  │  ┌──────────────────┐  │  │ Postgres   │  │  │
-        │              │ │ to the │──┼─►│ container b      │◄─┼─►│            │  │  │
-  Cal   │              │ │ next   │  │  └──────────────────┘  │  │ one truth  │  │  │
-   O  ◄─┼──► :8000 ────┼►│ living │  │  ┌──────────────────┐  │  │ two guards │  │  │
-  /|\   │              │ │ copy   │  └─►│ container c      │◄─┘  └─────┬──────┘  │  │
-        │              │ └────────┘     └────────┬─────────┘           │         │  │
-        │              └─────────────────────────┼─────────────────────┼─────────┘  │
-        │                         volume logs: a.log, b.log, c.log     volume       │
-        │                                                              db-data      │
-        └───────────────────────────────────────────────────────────────────────────┘
+        ┌─────────────────────────────────────────────────────────────────────────┐
+        │                       Your Machine + OS + Docker                        │
+        │            ┌─ network ───────────────────────────────────────────────┐  │
+        │            │ ┌────────┐     ┌─────────────┐      ┌────────────────┐  │  │
+  Ana   │ 127.0.0.1  │ │  door  │  ┌─►│ container a │◄──┬─►│ db   Postgres  │  │  │
+   O  ◄─┼─► :8000 ───┼►│ nginx  │  │  └─────────────┘   │  │ the one truth  ├──┼──┼─► volume
+  /|\   │            │ │        │  │  ┌─────────────┐   │  └────────────────┘  │  │   db-data
+        │            │ │ to the │──┼─►│ container b │◄──┤                      │  │
+  Cal   │            │ │ next   │  │  └─────────────┘   │  ┌────────────────┐  │  │
+   O  ◄─┼─► :8000 ───┼►│ living │  │  ┌─────────────┐   │  │ cache  Redis   │  │  │
+  /|\   │            │ │ copy   │  └─►│ container c │◄──┴─►│ may be old,    │  │  │   no volume
+        │            │ └────────┘     └─────────────┘      │ may be away    │  │  │
+        │            │                                     └────────────────┘  │  │
+        │            └─────────────────────────────────────────────────────────┘  │
+        └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Infrastructure** grows most: a database server, a third copy, a door. **Data** moves, and gains a constraint and counters. **Process** hardly grows: the steps are the old ones, and the place to wait moved from our program into the database. The lock `turn` of Challenge 5 is gone. It was one queue for the whole file. "Each item is decided on its own" is true again.
-
-**The door is a choice made here.** The architecture shows "App copies, several identical" and no door. But three addresses are no product, and only now can any copy answer any request.
+**Infrastructure** grows by one server. **Data** moves out of the copies: they now keep nothing that another copy would need. **Process** grows by a few questions to Redis per request. The desk, the rules and the two guards of Challenge 10 do not change.
 
 ### Compile-Time — How to Implement It
 
-The run-time asks for a schema with a rule in it, a `Database` over a pool, a lock where the desk is loaded, a few numbers and counts in tables, and two files for Compose and nginx. `desk.py`, `models.py`, `notifier.py` and everything in `web/` stay exactly as they were.
+The run-time asks for one class that talks to Redis and never fails, a `Recent` with versions in place of a dictionary, and a small limit. `desk.py`, `database.py`, `storage.py` and `lists.py` stay as they are.
 
-Two packages join `requirements.txt`: **`psycopg`**, which speaks to Postgres, and `psycopg_pool`. We pin 3.3.11 and 3.3.4. Placeholders are now `%s` and `%(name)s` instead of `?` and `:name`.
+One package joins `requirements.txt`: **`redis`**, the client, pinned at 8.2.1.
 
-#### `database.py`: the same shape, another floor
-
-SQLite leaves the product completely. Two storages would mean two sets of queries, and tests that prove the wrong one. `writing()` and `reading()` keep their names, so most callers do not change.
+#### `shared.py`: the only place that knows Redis can fail
 
 ```python
-class Database:
-    def __init__(self, url: str, patience: float = 3, size: int = 10, longest: int = 8):
-        """longest: seconds for one transaction. 0 is for a tool that needs its time."""
-        self.url = url
-        self.threads = threading.local()
-        with self.alone() as db:                    # three copies may start at the same moment
-            if db.execute("SELECT to_regclass('items')").fetchone()[0] is None:
-                db.execute(SCHEMA.read_text())      # several statements in one call are one transaction
-        limit = f"{patience * 1000:.0f}"            # milliseconds
-        self.pool = ConnectionPool(
-            url, connection_class=Counting, min_size=1, max_size=size, timeout=patience, reconnect_timeout=patience,
-            open=True, check=ConnectionPool.check_connection,       # is this one still alive? Ask before using it
-            kwargs={"autocommit": True, "row_factory": dict_row, "connect_timeout": 3, "tcp_user_timeout": limit,
-                    "options": f"-c timezone=UTC -c lock_timeout={limit} -c idle_in_transaction_session_timeout=2000"
-                               f" -c transaction_timeout={longest}s"        # also for a copy that froze in the middle of its questions
-                               " -c jit=off -c random_page_cost=1.1"})  # for short questions, and a disk without a moving arm
+class Shared:
+    def __init__(self, url: str, patience: float = 0.1):
+        self.redis = redis.Redis.from_url(
+            url, decode_responses=True, socket_connect_timeout=patience, socket_timeout=patience,
+            retry=Retry(NoBackoff(), 0))        # the usual is 5 seconds for each try, and more than one try
+        self.away = False
+        self.ask_again_at = 0.0
+
+    def ask(self, question: Callable[[redis.Redis], Any]) -> Any:
+        """The answer of Redis, or None if there is none. Never an error."""
+        if monotonic() < self.ask_again_at:
+            return None
+        try:
+            answer = question(self.redis)
+        except redis.RedisError as error:
+            self.ask_again_at = monotonic() + LEAVE_ALONE
+            if not self.away:                   # one line when it goes, and one when it is back
+                self.away = True
+                note("cache-away", error=type(error).__name__)
+            return None
+        ...
+        return answer
 ```
 
 Things worth noticing:
 
-1. **`alone()` solves the start.** Three copies start on one empty database. All find no tables, and all want to make them. Challenge 9.5 saw the same with the demo's people. `alone()` opens a connection and takes an **advisory lock**, a lock on a number we chose, which has no meaning for Postgres. One copy at a time sets up, and the next finds it done. If a copy dies there, its connection ends and the lock goes with it. The same lock stands around `add_demo`.
-2. **How many connections?** FastAPI runs up to 40 threads per copy, and the pool holds 10 connections, so sometimes a thread waits. That is fine, since a transaction takes a few milliseconds. Three copies make 30 connections, and Postgres allows 100 by default. The rest is for tools and for the moment when copies are replaced. If each copy opened 40, three copies would exceed the limit.
-3. **A thread never takes a second connection while it has one.** Otherwise ten threads could each hold one and wait for another, for ever. `connection()` hands the same one to nested calls.
-4. **Every wait has an end, and the ends are in order.** A frozen transaction ends after 2 seconds, a lock is awaited for 3, the door waits 5 for a copy, and the browser 10 for the door. So whoever waits further out lives long enough to hear the answer from further in.
-5. **One freeze needs a limit of its own.** `load` below sends many questions at once. If a copy freezes in the middle of them, Postgres believes that more are coming, and does not count this as silence. The lock would stay for as long as the copy sleeps. So `transaction_timeout` ends *every* transaction after 8 seconds. That is longer than anybody waits, so Cal hears "try again" meanwhile, but it is not for ever.
-6. **`check`** asks each connection whether it is alive before it is used. After a restart of the database, the dead ones are thrown away quietly.
-7. **`jit=off`:** Postgres can compile a query before running it. For questions of a few milliseconds this took longer than the question.
+1. **`None` means "I do not know".** A miss and a broken Redis look the same to the caller, and both lead to the database. So no other file needs a `try`.
+2. **Look at the time limits of a library before you trust it.** This one waits 5 seconds by default and then tries again. With that, a frozen Redis would hold every request longer than the door waits for a copy. A cache that is slower than the database is of no use, so 0.1 seconds is plenty.
+3. **`ask_again_at` is one line with a large effect.** Without it, every request would pay 0.1 seconds, several times, for as long as Redis hangs. With it, a copy tries about once a second, and all other requests go straight to the database. This is a very small form of the circuit breaker of Challenge 16.
+4. One client serves all threads. It keeps a pool of connections by itself.
+
+#### `cache.py`: `Recent`, now with versions
 
 ```python
-            try:
-                with db.transaction():              # BEGIN, and at the end COMMIT or ROLLBACK
-                    note("began")
-                    yield db
-                    committing = True
-                    note("committing")
-            except BaseException as error:
-                note("unsure" if committing and isinstance(error, OperationalError) else "undone")
-                raise
-            note("saved", rows=db.written - before)
+    def _get(self, about: str, key: str, make: Callable[[], Any]) -> Any:
+        """The answer kept for this version. If there is none, make it and keep it."""
+        version = self._version(about)              # before anything is read from the database
+        if version is None:                         # no Redis: work as if there had never been one
+            note("cache", kept=False)
+            return make()
+        key = f"{key}:{version}"
+        if found := self._find(key):
+            note("cache", kept=True)
+            return found[0]
+        with self.turns[hash(key) % len(self.turns)]:
+            found = self._find(key)                 # someone else may have made it while we waited
+            ...
+            made_at, since = self.clock.now(), monotonic()
+            answer = make()                         # reads the database, and takes its time
+            left = KEEP_FOR.total_seconds() - (monotonic() - since)
+            if left > 0:
+                kept = json.dumps({"made_at": made_at.isoformat(), "answer": answer})
+                self.shared.ask(lambda redis: redis.set(key, kept, px=int(left * 1000) or 1))
+            return answer
+
+    def _version(self, about: str) -> str | None:
+        """What stands there now. If nothing does, a new random value, the same for everybody who asks."""
+        new = secrets.token_hex(8)
+        return self.shared.ask(lambda redis: redis.set(f"version:{about}", new, nx=True, get=True, ex=KEEP_VERSION_FOR) or new)
 ```
 
-A broken connection becomes our own exception `Unreachable`, and one handler in `api.py` turns it into the 503 of rule 4.
+1. **`nx=True, get=True`** is one command: "set this if nothing is there, and tell me what was there". Two copies that find no version at the same moment get the same one. With a `GET` and then a `SET`, each could choose its own.
+2. **`px=left`:** the time that reading took is already spent. A page that took a second to make is kept for 3.
+3. **`made_at` is still needed,** although Redis has a clock. In the demo, `wait 24h` moves the product's clock by a day while Redis counts one second. An entry must be young by both.
+4. **One at a time, per copy.** If 40 people miss the same page together, one thread makes it and the others of that copy wait, as in Challenge 6. So three copies make it at most three times. A lock in Redis could make it once, but then somebody must decide what happens when its holder dies. Two spare searches are cheaper.
+5. **It is a replacement, not a second layer.** A dictionary in front of Redis would save the trip over the network, and bring back copies that disagree.
 
-#### `storage.py` and `catalog.py`: the first guard is two words
+A change writes both versions in one message:
 
 ```python
-def load(db: Connection, code: str, clock: Clock, new_code: Callable[[], str], rules: TimeRules,
-         to_change: bool = False) -> tuple[LendingDesk, int]:
-    """The desk of one item, as it was saved, and the ID of the item. To change it, wait until nobody else does."""
-    item = db.execute(f"SELECT * FROM items WHERE display_code = %s {'FOR UPDATE' if to_change else ''}", (code,)).fetchone()
-    ...
-    with db.pipeline():                     # send every question at once, and then read the answers
-        found = {table: db.execute(f"SELECT * FROM {table} WHERE item_id = %s", (item["id"],))
-                 for table in (*RECORDS, "first_results", "reminders_sent")}
+        def renew(redis):
+            with redis.pipeline() as all_at_once:
+                for name in (*codes, "searches"):
+                    all_at_once.set(f"version:{name}", new, ex=KEEP_VERSION_FOR)
+                all_at_once.execute()
+        self.shared.ask(renew)
 ```
 
-`catalog.desk` calls it with `to_change=True`, `catalog.look` without. The **pipeline** matters because the database is no longer in our process. Every question is now a trip over the network, so eight questions should make one trip.
+`Catalog` calls it where it called `Recent` before, after the commit. A page also shows the owner's name, so a changed profile renews all items of that owner.
+
+#### `limit.py`: count, and refuse
 
 ```python
+    def count(self, who: str) -> None:
+        """One more request of this member or address. Refuses if there were too many. Without Redis there is no limit."""
+        def add_one(redis):
+            with redis.pipeline() as all_at_once:
+                all_at_once.incr(f"asked:{who}")
+                all_at_once.expire(f"asked:{who}", WINDOW, nx=True)     # nx: only the first request starts the window
+                all_at_once.pttl(f"asked:{who}")
+                return all_at_once.execute()
+
+        counted = self.shared.ask(add_one)
+        if counted and counted[0] > self.most:
+            raise TooOften(wait=max(1, math.ceil(counted[2] / 1000)))
+```
+
+1. **`INCR` adds one inside Redis** and returns the new number. Redis runs one command after the other, so two copies cannot both read 99 and write 100. "Read, add, write" would be the race of Challenge 3 again.
+2. **Without Redis, everybody may ask.** The other way round, a broken cache would lock every member out, and the helper would do more harm than what it protects us from. For a password the choice is the other way, and that count is in Postgres.
+3. **Why 100?** A choice made here. One screen asks once or twice, so even fifty screens in ten seconds are allowed, and a loop meets it in a second. In our test, a person opens every screen twice, searches and books within 10 seconds, and is still below it. The door may send one request to a second copy, which then counts twice. That is no problem at this distance.
+
+In `api.py` one function runs before every route:
+
+```python
+    def counted(request: Request, session: Annotated[str | None, Cookie()] = None) -> str | None:
+        """Who asks? Every request counts, for the member, or before sign-in for the address it comes from."""
         try:
-            with self.database.writing() as db:
-                desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules, to_change=True)
-                ...
-                yield desk
-                ...
-                storage.save(db, item_id, before, after)
-                storage.add_notifications(db, notices)
-        except ExclusionViolation:          # the second guard. Nobody comes here while the lock does its work
-            raise Refused("The slot is taken for part of that time.") from None
+            who = sessions.member(session)
+        except NotSignedIn:
+            who = None
+        limit.count(who or visitor(request))
+        return who
 ```
 
-1. **`DEFERRABLE INITIALLY DEFERRED` keeps `save` simple.** One save can expire R-1 and confirm R-2 for the same time. If the constraint looked at each statement, R-2 would be refused when it is written first. Deferred, it looks once, at the commit, when all rows are in place. The alternative is to write in the right order, which is one more thing to forget.
-2. **Every wait for two locks needs an order.** One change can tell two members, and so lock two counters. If one transaction takes Ana's and then Ben's, and another the other way round, both wait for ever. Postgres notices such a **deadlock** after a second and ends one. We avoid it: `add_notifications` sorts by member, and it comes last, after the item, so two items of one owner wait for each other only at the very end.
+`visitor` is the function of Challenge 10: the address that the door writes into the header. A made-up cookie does not help, because it belongs to no member, so the address counts. The files of the screens are not counted.
 
-#### Numbers in the order of their commits
-
-```python
-def next_number(db: Connection, name: str) -> int:
-    """1, 2, 3, ... The row stays locked until the commit, so whoever reads number 7 can read all before it."""
-    return db.execute("INSERT INTO counters VALUES (%s, 1) ON CONFLICT (name) DO UPDATE SET last = counters.last + 1"
-                      " RETURNING last", (name,)).fetchone()["last"]
-```
-
-#### `members.py`, `clock.py`, `sweep.py`: what three copies must share
-
-`sign_in` counts the try in the table `sign_in_tries`, for the email and the address that the visitor comes from, under a row lock, *before* it checks the password. Five guesses are five, whichever copies they go to. Behind the door, every request seems to come from the door, so `visitor` in `api.py` reads the header `X-Real-IP`, which the door writes. `notifications.py` puts each time on the clock of its item again, because Postgres gives us moments in UTC. `DemoClock` keeps its time in one row and reads it every time, so `wait` at one copy moves all.
-
-**The sweep runs in every copy, and nothing had to change for that.** It opens each due item with `catalog.desk`. The first copy does the work, and the others wait for the row and find it done. A reminder is sent once, because "sent" is a row in the same transaction. Choosing one copy as the leader would save a few questions, and would need a plan for when the leader dies.
-
-#### `door.conf`: one address
-
-**nginx** is a web server that can also pass requests on. That is all we use it for.
+**Who is at the door?** A copy sees only the door's address, so all strangers would share one count. The door now passes the address on, with one line in `door.conf`:
 
 ```nginx
-upstream copies {
-    zone copies 64k;                            # what the door knows about each copy
-    resolver 127.0.0.11 valid=2s;               # Docker's own list of names: ask again, because addresses change
-    server a:8000 resolve fail_timeout=3s;      # after a failure, ask only the others for 3 seconds. The usual 10 are
-    server b:8000 resolve fail_timeout=3s;      # too long: replace all three quickly, and nobody is left to ask
-    server c:8000 resolve fail_timeout=3s;
-}
-
-server {
-    listen 8000;
-    proxy_set_header Host $http_host;           # the address that the browser used. Our check of Origin compares it
-    proxy_connect_timeout 300ms;                # they are close. Whoever is slower than this is gone
-    proxy_read_timeout 5s;                      # a browser waits 10, so there is time to ask a second copy
-
-    location / {
-        proxy_pass http://copies;
-        proxy_next_upstream error timeout;      # not after a 503: the database is away, and mostly for all
-        error_page 502 = @again;
-    }
-
-    location /api/items {                       # every change under this address carries a request key
-        proxy_pass http://copies;
-        proxy_next_upstream error timeout non_idempotent;
-        error_page 502 = @again;
-    }
-
-    # If the list of names changes while a request waits for a dead copy, nginx gives that request up and says "no live
-    # upstreams", although two are there. So a question begins once more. A change does not: perhaps it was done, and only
-    # the page knows whether it has a key to ask again with.
-    location @again {
-        if ($request_method != GET) { return 502; }
-        proxy_pass http://copies;
-        proxy_next_upstream error timeout;
-    }
-}
+    proxy_set_header X-Real-IP $remote_addr;    # who is at the door? Whatever the visitor wrote there is replaced
 ```
 
-1. **Which requests may be sent twice?** If a copy gives no answer, nginx asks the next one. But it does not do that with a POST or PATCH that was already sent, because the first copy may have done the work. nginx is right to be careful. We know more: under `/api/items`, a request with the same key is never done twice. `non_idempotent` tells it so. Signing in and signing up have no key, and stay as they are.
-2. **The door looks nowhere.** It does not check copies in advance. It learns that one is gone when a request fails. It asks the next one, and leaves the failed one out for 3 seconds. A copy that hangs is the most expensive: it takes the connection and says nothing, so whoever tries it waits 5 seconds. In our test this was one request in a hundred. With the usual 10 seconds fewer people would meet it, but then the door has nobody left when all three copies are replaced quickly.
-3. **A 503 is an answer.** It means that the copy cannot reach the database, and mostly that is so for every copy. In our first version the door asked the next copy after a 503 too, and left out each one that had said it. Soon nobody was left, and whoever loaded the page anew read "502 Bad Gateway" from nginx in place of our own page, although the files of the page need no database. This has a price. If only *one* copy is cut off from the database, the door goes on asking it, and about a third of the questions get the 503. No rule is broken. A press is repeated by the page and soon meets a healthy copy, but a screen can say "This page did not load." until you press "Try again".
-4. **A question begins once more.** If a copy disappears in the very moment when a request goes to it, nginx can give this one up with "502 Bad Gateway", although two copies are alive. Its own log says why:
+Anybody can write such a header. We may believe it only because nobody reaches a copy except through the door, and the door overwrites it. On your own computer, all browsers come from Docker's address, so strangers still share one count there.
 
-   ```
-   upstream timed out (110: Operation timed out) while connecting to upstream, ... upstream: "http://172.18.0.4:8000/"
-   no live upstreams while connecting to upstream, ... upstream: "http://copies/"
-   ```
+In `app.js`, a refusal now knows if it was only too early:
 
-   The request went to the dead copy, and the door waited its 0.3 seconds. In the same moment Docker's list of names lost the dead copy, and nginx got a new list. A request that began with the old list may not go on with the new one. The next one would work, so `error_page 502 = @again;` lets the same one begin once more. We killed a copy 30 times and asked six questions right after each kill. Without this part, 4 of the 30 kills ended in a 502. With it, all 180 questions were answered, although the log had the second line twice. It is for questions only. A change may have been done already, and only the page knows whether it has a key to ask again with. After a press it has one, since Challenge 4.
-5. **The door is one, and so is the database.** If either stops, the product stops. Rules are kept, but service is not.
+```js
+    this.early = response.headers.has("Retry-After");
+```
 
-#### `compose.yaml`: five services
+The header is there exactly when the server says how long to wait. The number 429 alone would not do, because "Too many wrong sign-ins" is a 429 too, and that one is a real no. With `early`, these conditions change:
+
+1. **`change` keeps the request key.** A refusal like this ends nothing, so the next press sends the same key. Otherwise a request whose answer was lost could be made twice.
+2. **`attempt` and `pages` say it in yellow, not in red.** Nothing is wrong, it is only early. The form keeps what you typed, and "Show more" keeps its lines.
+3. **`failed` offers "Try again"** for a screen that did not come. After any other refusal, asking again would not help.
+4. **The check of a time on Reserve says "We could not check this time."** The page asked for it by itself, so nobody is told that he was too fast.
+
+There is no countdown, and the page never tries again by itself. A page that repeats by itself is what the limit is there for. A press that comes too early costs nothing, because `nx=True` leaves the end of the window where it is.
+
+**A change and the screen after it are two requests.** If only the second one is refused, the change is saved. Then the message says "Saved.", and only the screen below it says "This page did not load. That was too fast." In the same way, a page that is loaded anew too fast shows this and not the sign-in form, because only a 401 means that nobody is signed in. And whoever creates an account needs two requests as well: one makes the account, and one signs in. If the second is refused, or its answer is lost, the page says that the account is made.
+
+#### `compose.yaml`: one more service
 
 ```yaml
-  db:
-    image: postgres:18-alpine
-    environment:
-      POSTGRES_USER: resourcehub
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-demo}   # from your shell or .env. It counts when the volume is new
-    ports: ["127.0.0.1:5432:5432"]              # only for tools on this machine. The copies do not need it
-    volumes: ["db-data:/var/lib/postgresql"]
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "resourcehub", "-h", "127.0.0.1"]
-      ...
-  a: &copy
-    build: .
-    image: resourcehub
-    command: ["--demo", "--name", "a"]
-    environment:
-      DATABASE_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@db/resourcehub
-      OPERATOR_KEY:                             # passed on, if it is set
-    volumes: ["logs:/data"]
-    depends_on: { db: { condition: service_healthy } }
-  b:
-    <<: *copy
-    command: ["--demo", "--name", "b"]
+  cache:                                        # nobody waits for it, and nobody needs it to start
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--maxmemory", "100mb", "--maxmemory-policy", "allkeys-lru"]
 ```
 
-Copy `c` looks like `b`, and `door` publishes port 8000. `db` in the address is a name in the network, as Challenge 9.5 promised. From version 18 on, the volume belongs at `/var/lib/postgresql`. Older guides say `.../data`, and that no longer works. For the real product, remove `--demo` and set `OPERATOR_KEY` in `.env`. All copies then have the same key.
+The copies get `CACHE_URL: redis://cache:6379`, `REQUEST_LIMIT: ${REQUEST_LIMIT:-100}` and this line:
 
-#### Tools: what stays, what goes
+```yaml
+    dns: ["127.0.0.1"]                          # no names from outside, so a stopped service is unknown at once
+```
 
-| Tool of an earlier challenge | Now |
-|---|---|
-| `twice.py` | three people and three copies. Its judge asks the database, not the answers |
-| `explain.py` | reads several logs, and names the copy. New steps: `began`, `committing`, `unsure`. `turn` is gone |
-| `check.py` | works through HTTP against the running product |
-| `broken.py` | new: a `Database` without the lock, or a slow one that can be stopped at the worst moment |
-| `move.py` | new, see below |
-| `fill.py`, `browse.py` | removed. Fill the large file with Challenge 8, and bring it over with `move.py` |
-| `schema_2.sql` and the upgrade steps | removed. The database starts with one `schema.sql`, and old files come in through `move.py` |
-| `crash.py`, `walk.py`, and the test that kills the program at each statement | removed. They proved that *our use of a file* survives a crash. Postgres does that part now. In their place we kill, freeze and cut off copies |
-
-**`move.py`** reads a file of Challenge 7 to 9 and copies every table in one transaction with `COPY`, one long message in place of a million INSERTs. It compares the number of rows per table, sets the counters, and refuses a database that is not empty. It needs minutes for a large file, so it opens the database with `longest=0`, which means no limit.
-
-You can bring over only **one** of the two files of Challenge 9. We tried to add the promises of the second by hand, and the constraint refused every one. That is right, and it cures nothing: Ben and Cal were both told "Confirmed", and no program can decide whom to disappoint. Two truths are easy to make and hard to join.
+1. **There is no `depends_on: cache`.** A product that cannot start without its cache depends on it.
+2. **No port is published.** Whoever can write into the cache can change what people see.
+3. **`dns` closes a hole that no time limit covers.** When a container stops, its *name* is gone too. Docker then asks the name server of your network who `cache` is, and Python waits for that before any of our 0.1 seconds begins. With a good network this took 4 milliseconds. With a name server that does not answer, it took 4 seconds. Our copies need no outside names, so we tell Docker to ask nobody. Then it took 4 milliseconds every time.
 
 ### Build order
 
-1. Copy `challenge-9.5-lending-desk` to `challenge-10-lending-desk`. Write the service `db`, start it with `docker compose up -d db`, and open it with `docker compose exec db psql -U resourcehub`.
-2. Write `schema.sql`. Insert two overlapping reservations by hand and watch the constraint refuse. This needs no Python.
-3. Write `Database` with the pool. Port `storage.py`, `catalog.py`, then the others. Bring the old tests back to green with one copy.
-4. Leave out `FOR UPDATE`, race three copies, and read the errors. Put it back.
-5. Add `alone()`, and start three programs on an empty database until you believe it.
-6. Write the door and the other services. Turn the test of Challenge 9 round.
-7. Break things: stop, kill, freeze, cut off, restart. Then write `move.py`.
+1. Copy `challenge-10-lending-desk` to `challenge-11-lending-desk`. Add the service `cache`, start it, and play with `SET`, `GET`, `TTL` and `INCR` in `redis-cli`.
+2. Write `Shared`. Test it against a port where nobody listens, and against a socket that never answers.
+3. Write `Recent` first the usual way, one key and a delete. Write the test with the slow reader and watch it fail.
+4. Put the version into the key. The test passes. Bring the tests of Challenge 6 back to green.
+5. Turn the test of Challenge 10 round: another copy shows a change at once. Then cut one copy off from Redis, and measure 4 seconds.
+6. Write the limit, the door's header, and `REQUEST_LIMIT`.
+7. Stop, freeze and restart the cache while people race for drills.
 
 ## Run It
 
-You need Docker, and the packages of `requirements.txt` for the scripts that run outside. If a server of your own already uses port 5432 or 8000, change the number in `compose.yaml` (for 5432 also in `DATABASE_URL`). Start everything:
-
 ```
 $ docker compose up --build -d --wait
-$ docker compose ps
-NAME                 IMAGE                COMMAND                  SERVICE   CREATED         STATUS                   PORTS
-resourcehub-a-1      resourcehub          "python /app/main.py…"   a         5 seconds ago   Up 3 seconds (healthy)
-resourcehub-b-1      resourcehub          "python /app/main.py…"   b         5 seconds ago   Up 3 seconds (healthy)
-resourcehub-c-1      resourcehub          "python /app/main.py…"   c         5 seconds ago   Up 3 seconds (healthy)
-resourcehub-db-1     postgres:18-alpine   "docker-entrypoint.s…"   db        5 seconds ago   Up 5 seconds (healthy)   127.0.0.1:5432->5432/tcp
-resourcehub-door-1   nginx:1.29-alpine    "/docker-entrypoint.…"   door      5 seconds ago   Up Less than a second    80/tcp, 127.0.0.1:8000->8000/tcp
 ```
 
-Open `http://127.0.0.1:8000` and sign in as Ana. You cannot see which copy answers you, and that is the point. Now the race of Challenge 9, with a third person, Dan. Kill a copy in a second terminal as soon as it says "Go":
+This took 6.5 seconds here, with the images of Postgres, Redis, nginx and Python already there. Open `http://127.0.0.1:8000` in two browsers, and sign in as Ana and as Cal. Then watch every question that Redis gets:
 
 ```
-$ python twice.py --rounds 1000              $ docker compose kill b
-EQ-1003 to EQ-2002 are free. Go.
+$ docker compose exec cache redis-cli MONITOR
+```
+
+Cal opens the page of the drill twice, Ana renames it to "Hammer drill", and Cal opens it once more. Each line of the real output begins with a time and an address, and every request also counts itself. We left out those parts and the `MULTI` and `EXEC` around a pipeline, and shortened the pages:
+
+```
+.6  "SET" "version:EQ-1001" "fc4b0502d71122f5" "NX" "GET" "EX" "60"         Cal, a miss
+.6  "GET" "page:EQ-1001:d0b5a2fe2844d4bb"
+.6  "GET" "page:EQ-1001:d0b5a2fe2844d4bb"
+.6  "SET" "page:EQ-1001:d0b5a2fe2844d4bb" "{... \"Cordless power drill\" ...}" "PX" "3995"
+.4  "SET" "version:EQ-1001" "64b1f4a8f9a641ac" "NX" "GET" "EX" "60"         Cal, a hit
+.4  "GET" "page:EQ-1001:d0b5a2fe2844d4bb"
+.5  "SET" "version:EQ-1001" "365f23a0ca5d6a6f" "EX" "60"                    Ana, a change
+.5  "SET" "version:searches" "365f23a0ca5d6a6f" "EX" "60"
+.6  "SET" "version:EQ-1001" "b349d5af456aba56" "NX" "GET" "EX" "60"         Cal, a miss
+.6  "GET" "page:EQ-1001:365f23a0ca5d6a6f"
+.6  "GET" "page:EQ-1001:365f23a0ca5d6a6f"
+.6  "SET" "page:EQ-1001:365f23a0ca5d6a6f" "{... \"Hammer drill\" ...}" "PX" "3996"
+```
+
+The number at the left is the end of the copy's address. Cal's second request went to another copy (`.4`) and found the page that `.6` had kept. Every reader offers a new version (`fc4b...`, `64b1...`), but `NX` means that it counts only if there is none. Between his two looks at a page, a thread waits for its turn. Only Ana's `SET` has no `NX`.
+
+**Ask too often,** without signing in:
+
+```
+$ for i in $(seq 105); do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/api/items; done | sort | uniq -c
+    100 401
+      5 429
+$ curl -i http://127.0.0.1:8000/api/items
+HTTP/1.1 429 Too Many Requests
+...
+retry-after: 10
+
+{"refused": "That was too fast. Try again in 10 seconds."}
+```
+
+**Take the cache away** while three people race for 1,000 drills. The race asks faster than any person, so raise the limit first. (`twice.py` obeys `Retry-After`, so it also works with the usual limit, only with pauses: 100 rounds took 37 seconds.)
+
+```
+$ REQUEST_LIMIT=1000000 docker compose up -d --wait
+$ python twice.py --rounds 1000              $ docker compose stop cache
+EQ-1103 to EQ-2102 are free. Go.
 1000 rounds, 3 people each. Confirmed: nobody 0, one 1000, more 0
 Asked again after no answer: 0 times
 In the database: promised twice 0, told but not saved 0
+$ docker compose exec a sh -c 'grep -h "cache-" *.log'
+{"at": "2026-12-24T07:54:35.585+00:00", "id": "f460db95eed4faf7", "ms": 1.9, "event": "cache-away", "error": "ConnectionError"}
+{"at": "2026-12-24T07:54:35.613+00:00", "id": "ccb64c90b015020f", "ms": 2.3, "event": "cache-away", "error": "ConnectionError"}
+{"at": "2026-12-24T07:54:35.601+00:00", "id": "c3a1b9d9cbf8e4ec", "ms": 3.3, "event": "cache-away", "error": "ConnectionError"}
 ```
 
-(The drills are numbered on, so your codes depend on what you ran before.) "Asked again" counts how often a person had to repeat a request because the door had no answer. Zero is usual, because the door does the repeating. It was also zero while we replaced all three copies one after the other. When the database started again in the middle, it was 3 times in 400 rounds, with the same result. Bring b back with `docker compose start b`.
+One line from each copy, and not one per request. After `docker compose start cache`, each writes one line `cache-back`.
 
-Below that, the script prints the request IDs of the last round. Ask why one of them lost:
+`python main.py --demo` without containers works as in Challenge 10. It finds no Redis at 127.0.0.1, and goes on without one.
 
-```
-$ docker compose exec a sh -c "python /app/explain.py *.log 364d933e4d3fb4fb"
-Request 364d933e4d3fb4fb at c, Dec 24, 2026, 06:49:10
-      0.0 ms  POST /api/items/EQ-3202/reservations
-      2.2 ms  a thread took it: M-103 is signed in
-      3.4 ms  got a connection and began a transaction
-      8.9 ms  has EQ-3202 to itself, and made its desk
-      9.3 ms  a new request key
-      9.5 ms  refused (NotFree): The slot is taken for part of that time.
-      9.9 ms  asked the database to commit
-     10.2 ms  committed, 1 row
-     10.5 ms  answered 409
+### Is it faster?
 
-The product said no: The slot is taken for part of that time.
-```
+Not much, and it is good to know why. We used the large catalog of Challenge 10 (100,000 items, 1,019,800 past reservations), everything on one computer with 4 cores, both versions on the same day with the same script and the same start. Your numbers will differ.
 
-Between 3.4 and 8.9 ms Cal stood at the row of EQ-3202. The one row at the end is his request key with its first answer.
+First, 100 people who look at the same six things for 60 seconds, about 1 second between two clicks:
 
-**Meet the second guard.** Go around the program and promise a drill of the race to Cal once more, one hour later, with SQL:
+| `python check.py --popular 10 --people 100 --pause 1` | Challenge 10, three caches | Now, one cache |
+|---|---|---|
+| Searches and pages asked for | 5,947 | 5,960 |
+| of them made by the database | 1,024 | 595 |
+| "All items", median | 3.5 ms | 4.4 ms |
+| A search when nothing is free, median and 95% | 3.4 and 236 ms | 4.3 and 272 ms |
+| How long another copy shows the old state | up to 5.0 s | not at all |
 
-```
-$ docker compose exec db psql -U resourcehub
-resourcehub=# INSERT INTO reservations SELECT item_id, 'R-9', 'M-103', kind, "start" + interval '1 hour', "end",
-resourcehub-#   blocked_until, pickup_deadline, approval_deadline, '1234', 0, state, NULL FROM reservations WHERE item_id = 1003;
-ERROR:  conflicting key value violates exclusion constraint "one_promise_at_a_time"
-DETAIL:  Key (item_id, tstzrange(start, blocked_until))=(1003, ["2027-01-09 20:00:00+00","2027-01-09 22:30:00+00"))
-conflicts with existing key (item_id, tstzrange(start, blocked_until))=(1003, ["2027-01-09 19:00:00+00","2027-01-09 22:30:00+00")).
-```
+The database makes 4 of 10 answers less, because the copies share. A hit is about 1 ms *slower*, because Redis is a trip over the network and a dictionary is not.
 
-**Take the database away.**
+With a change every *second* instead of every 10, the gain was gone: 938 answers made now, 869 before. Every change makes all searches new, at all copies. Before, two copies out of three simply went on showing old results. **Part of the old speed came from being wrong.**
 
-```
-$ docker compose stop db
-$ curl http://127.0.0.1:8000/api/items
-{"refused": "ResourceHub cannot reach its data. Try again: nothing is done twice."}
-$ docker compose start db
-```
+Then the mix of Challenge 10, where 200 people look at many different things and about 25 items change each second. Only 77 of 4,754 answers came from the cache. This load is carried by the indexes of Challenge 7, not by any cache:
 
-This answer took 3 seconds, because that is how long a copy waits for a connection. The page treats a 503 as "no answer". Whoever opens a screen sees two grey lines, and then "This page did not load." with the button "Try again". The page itself still comes, because its files are in every copy, so this is also what you read if you load it anew, and not the sign-in form. Whoever presses "Borrow now" reads "Still waiting for an answer." after 3 seconds. The page tries four times with the same key. After about 16 seconds it gives up and says "Your request may have arrived. Press again: it will not be done twice." If the database is only starting again, one of the four tries succeeds, and nobody has to do anything. After `start` the product works again, and you are still signed in.
+| 95% were faster than | Target | Challenge 10 | Now | Cache stopped | Cache frozen |
+|---|---|---|---|---|---|
+| every search (QR-03) | 300 ms | 95 ms | 158 ms | 67 ms | 157 ms |
+| every confirmation (QR-04) | 500 ms | 17 ms | 21 ms | 20 ms | 112 ms |
 
-**Without containers for the program,** which is handy while you write code: `docker compose up -d db`, then `python main.py --demo`. Its default address is that database. Use another `--port` and `--name` to start more.
+The search numbers jump because 5% of our searches are of the slow kind, about 230 ms, so the 95% line falls exactly on their edge. That is also why Challenge 10's own page shows 240 ms for the same check, in another run. On another day the first minute after the start missed the target, with 360 ms, and three more runs gave 266, 242 and 131 ms. Read the confirmations instead. With the cache frozen for the whole minute, the median stayed at 10 ms. Some requests paid the 0.1 seconds, because all that arrive while a copy is trying wait together. No request failed in any of these runs.
 
-**Old data.** `python move.py resourcehub.db` moves a file into an empty database. A database that began as a demo stays one, so run `docker compose down -v` first, take `--demo` out of the file, and start only `db`. Our large file of Challenge 8 took 3 minutes 56 seconds:
-
-```
-items             100,000
-reservations    1,019,800
-activity        6,248,600
-...
-Every row arrived.
-```
-
-**Is it still fast enough?** We ran the check of Challenge 8 on that data, through the door, with 200 people who click every 2 seconds for 60 seconds. Everything, the script included, ran on one computer with 4 cores. Your numbers will differ:
-
-| 95% were faster than | Target | Challenge 8, one copy with SQLite | Now, three copies and Postgres |
-|---|---|---|---|
-| every search (QR-03) | 300 ms | 264 ms | 240 ms |
-| every confirmation (QR-04) | 500 ms | 66 ms | 35 ms |
-
-No request failed. With 20 people who never pause, we got 174 requests a second. That is hardly more than the 170 of one copy, and 95% of searches took up to 1,083 ms, which misses the target. **Three copies on one computer are not three computers.** They share four cores with the database, and the database used most of them. What the copies bring here is that one may stop. What they would bring on separate machines we did not measure.
-
-A query needed care when it moved. Postgres first answered the search with a plan that looked at all open loans. The word `EXPLAIN ANALYZE` in front of a query shows its plan. The fix was to put only those conditions into the question that the person really asked for.
+So what is the cache for? It protects the database when many people want the *same* thing, and it does so without showing them different answers. How much that is worth depends on the visitors, so measure yours: `python explain.py *.log` now prints how many answers were found in the cache.
 
 ## Done When
 
-What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The size of the catalog and the times above are separate measurements, and they are not part of the saved run.
+What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The tables of times above are separate measurements, and they are not part of the saved run.
 
-The PRD's check is: **the Challenge 9 test has one winner with three copies running, even if one is stopped.**
+The PRD's check is: **all copies show a change within 5 seconds, and with the cache stopped booking still works.**
 
 | Area | Test |
 |---|---|
-| The test of Challenge 9, turned round | three programs, 100 rounds: one winner in each, and in the database no drill is promised twice. Nobody was told "Confirmed" without being saved |
-| What two people read | in Chrome, Ben and Cal press "Borrow now" at two copies in the same moment. One is confirmed, the other reads why not, and Ana reads one name at all three copies. The number on the screen leads to the copy and the reason |
-| Even if one is stopped | five containers, 400 rounds each time, and in the middle of them b is stopped, killed or frozen for four seconds, or the database restarts: one winner in every round, nothing twice, nothing lost |
-| Replaced one by one | 1,000 rounds while a, b and c are each stopped, removed and started: the same, and all three ended politely |
-| Each guard alone | constraint only, two raw connections that both hold an overlapping row before either commits: 50 of 50 rounds with one. The same without the constraint: two in 50 of 50, so the test can fail. Lock only: one winner in 30 rounds of 12 people |
-| One save | reservations of one item swap their times in any order, and a missed pickup makes room for the next person: both are saved at once |
-| Killed or frozen with the lock | the next person gets the drill at once, or after about 2 seconds, or after 8 if it froze between its questions. The frozen copy saves nothing when it wakes up |
-| Cut at the commit | before and after the database heard it: 503, and the same key at another copy gives exactly one reservation |
-| A person during all this | in Chrome, through the door: with b killed, Ben opens every screen and borrows a drill. Then all copies start again. No screen fails, and he is still signed in |
-| A copy killed | 15 times, and the next six questions through the door are answered each time |
-| No database | 503 with a sentence, and the product comes back by itself |
-| The page without a database | "Still waiting for an answer.", then "No answer". A page that is loaded anew says that it did not load, and shows no sign-in form. When the database is back, the same press leaves one reservation |
-| Challenge 9's other faults | a session and a request key count at every copy, codes and member IDs are unique, one handover is accepted and two are refused, five wrong sign-ins over two copies are five, and a stranger who comes through the door cannot lock Ana out |
-| Three starts | three copies on one empty database: three people, two items |
-| Numbers | 400 listings from 12 threads: a reader never sees a gap. With a sequence, it does |
-| Three sweeps | each reminder arrives once |
-| Moving | every value of every table arrives. A file that breaks BR-04 does not arrive at all |
+| All copies show a change | six containers: after a rename, 12 answers through the door, from all three copies, all have the new name. The same with the cache stopped and with it frozen |
+| Many readers | an owner makes 300 changes, four people at two copies read all the time: nobody who asks after a change was answered sees an older one. With one key and a delete, the test fails, as it should |
+| The slow reader | reads, then a commit at another copy, then keeps: the next reader gets the new page |
+| The worst case | one copy cannot reach Redis and saves a change: the others show it after 4.0 seconds |
+| Always true a moment ago | random steps and waits, and every kept answer was right at some moment in the last 4 seconds |
+| Booking without the cache | 400 rounds each while the cache is stopped, frozen for 4 seconds, or started again: one winner in every round, nothing promised twice, nothing lost |
+| A whole loan | request, approval, handover, return and inspection, with Redis stopped and with Redis hanging. All 60 approvals took less than 0.5 seconds |
+| Starting | the copies start while the cache is away, and use it when it comes |
+| A hanging Redis | costs one question of 0.1 seconds, then none for a second |
+| Full, lost, or rubbish | a full Redis throws out and goes on. A lost version never leads to an old page. Text that we did not write counts as a miss |
+| Nothing private | after random steps, no address, code, borrower or account of an issue stands anywhere in Redis |
+| The limit | one count over all copies, 100 at the same moment count as 100, another person is not held up, a made-up address does not help, the same key works later, and without Redis there is no limit. The files of the page do not count |
+| What a person reads | in Chrome, at two sizes, with the real limit: yellow at a press, a form, a screen and "Show more", and what was typed is still there. A change that was saved is said as saved. A reload that is too fast signs nobody out. The next press sends the same key |
+| A quick person | every screen twice, a search, a time chosen with 12 arrow keys, four presses in the bar of the demo and a request, all within 10 seconds: nothing is refused |
 
-The exception row for this challenge is "Part of the product stops or is cut off" (BR-04, BR-14), and the rows above from "Even if one is stopped" to "No database" are its tests.
-
-**Every earlier test still passes,** on Postgres. Changed openly: the tests of the SQLite upgrade, of crashes at each statement, and of `fill.py` left with those tools, and tests that looked into the file now ask the database.
-
-**The tests need Docker.** They start one Postgres with its data in memory, and every test gets a database of its own: `CREATE DATABASE test_7 TEMPLATE resourcehub` copies the empty tables in a few hundredths of a second. So no test can see what another one saved.
+**Every earlier test still passes.** Changed openly: the tests of the dictionary (its size, its oldest entry) left with it, `KEEP_FOR` is 4 seconds and no longer 5, and "another copy may show the old page for five seconds" became "another copy shows a change at once". The tests now also start one Redis in a container, and every test gets a numbered part of it.
 
 ## What's Missing
 
-- **Another copy shows old pages for up to 5 seconds.** `Recent` hears only of commits in its own copy. Ana renamed her drill at copy a, and copy b went on showing the old name for 5.0 seconds. A reader who is sent from copy to copy can even see new, old, new. Nobody is booked wrongly, because the cache never decides. Challenge 11 gives all copies one cache.
-- **Nothing limits how much one person asks.** Challenge 11.
-- **One database does all the work,** and is the only one who can. If it stops, the product waits. Challenge 12 moves reading to replicas, 13 spreads the items over several databases, and 20 shows how a group agrees on a new leader.
-- **The first door.** nginx, too, is only one. The PRD names no challenge for it.
-- **A copy that runs but cannot reach the database** is not taken out. The door would have to ask each copy how it is, and the health check in the image asks only if the program answers.
-- **Going live.** The PRD says that Release 1 goes live after this challenge. The program could, but a public service also needs a server on the internet with HTTPS, the `Secure` flag on our cookie, backups of `db-data` that somebody has tried to restore, and the private sandboxes with sample data that the PRD promises to visitors. No challenge of this roadmap covers these four.
-- **A change of the tables** on a running product. `schema.sql` knows only how to begin. No challenge names this.
+- **A cache that is only slow.** Our one line skips Redis for a second after a failure. Real time limits, careful retries and a circuit breaker for every part, and the check of QR-04 while one hangs, are Challenge 16.
+- **Every search still starts anew after any change.** A search that has not been asked before costs the database its full price. Challenge 12 moves reading to copies of the data, and Challenge 17 keeps ready-made views.
+- **One Redis.** If it is gone, so is the limit on requests. The PRD asks for no second one, and nothing would be lost that matters.
+- **An attack from many addresses,** or a flood of files, passes a limit like ours. That is work for the door or for whoever stands in front of it. No challenge names it.
+- **Going live:** HTTPS, the `Secure` flag, backups and the demo sandboxes are still open, as Challenge 10 said, and so are the single door and the single database.
 
 ## Notes
 
-- **Share the truth, copy the rest.** Three copies are easy because they own nothing. Everything that must be right lies in one place, and what lies in the copies may be lost at any moment.
-- **A lock belongs where everybody passes.** In a process it reached threads, in a file it reached one machine, in the database it reaches all copies.
-- **Check in the program, forbid in the database.** The first gives a good sentence. The second is there on the day when the first has a mistake.
-- **"No answer" is not "no".** After a broken line you do not know. Do not guess: make it safe to ask again.
-- **Every wait needs an end,** and the outer one must be longer than the inner one.
+- **Share what copies must agree on.** First the truth, then the recent answers and the counts. Now a copy can be thrown away and nothing is missed.
+- **Do not chase old answers. Move the place where people look.** Deleting is a race against everybody who still holds an old answer. A version in the key ends the race.
+- **Ask for the version before you read.** The other way round, an old page gets a new name.
+- **Two guards, again.** The version makes a change show at once, when all goes well. The 4 seconds hold when something does not.
+- **A helper must be allowed to fail.** Give it a short time limit, treat "no answer" as "I do not know", and test the product without it.
 
 ### What we chose not to do
 
 | Idea | What it buys | Why not here |
 |---|---|---|
-| SERIALIZABLE isolation instead of a row lock | Postgres finds conflicts by itself, without `FOR UPDATE` | the loser gets an error and must start again. A short wait gives a good answer the first time |
-| Only the constraint, no lock | less waiting | errors in place of answers, and the other rules of the desk (one open loan, readiness, the request key) need the turn as well |
-| An advisory lock per item | works without a row | the item always has a row, and that lock is freed with the transaction, too |
-| A person always to the same copy | fewer old pages | hides the staleness and does not end it. When that copy stops, it is back |
+| Keep each page *and* its version in one entry | one trip to Redis instead of two | a slow reader would overwrite a good entry. Correct, but harder to see through |
+| Write the new page into the cache at each change | no miss after a change | two changes at once could store the older one last, and most pages are never read again |
+| Redis tells all copies about each change, and they keep dictionaries | hits without the network | a copy that misses one message shows old pages, and must notice that itself |
+| Let searches only run out, with no version | far fewer misses while many items change | Ana would not see her own new item in the search for up to 4 seconds. Worth another look if real visitors make the misses expensive |
+
+### Looking back at Phase 3
+
+- **Challenge 9** ran a second copy with its own file, and both confirmed the same slot. Each copy was right by its own data.
+- **Challenge 9.5** packed the program into an image, so that every copy is the same on every machine. The double booking came along.
+- **Challenge 10** gave all copies one Postgres. The row lock makes them take turns, and the constraint refuses what must never be saved.
+- **Challenge 11** gave them one cache, which they may lose at any time.
+
+Together they deliver QR-01 on several machines (each a container here), QR-06 for the cache, and the program for Release 1. That completes **M4**, which the PRD defines as "Several copies keep every rule". The rules in `LendingDesk` did not change in the whole phase.
+
+Look at the shape we ended with. The copies in the middle own nothing. What must never be wrong is in one place, which is careful and slower. What may be wrong for a moment is in another, which is fast and may vanish. **For every piece of data, ask what happens if it is lost, and what happens if it is old.** The answers tell you where it belongs.
+
+What is left is one database that does all the work. Phase 4 takes that on, and Challenge 12 begins with reading from copies that are seconds behind.
 
 ### Toward the final architecture
 
 | Today | Becomes | In challenge |
 |---|---|---|
-| Copies `a`, `b`, `c` behind the door | App copies, several identical | this is its final shape |
-| One Postgres for everything | Item shards: Postgres, split by item, "the database itself refuses overlaps" | 13 |
-| The row lock and the constraint | the same two, in the shard that owns the item | 13 |
-| Search and lists ask the same Postgres | Read replicas, copies that are seconds behind | 12 |
-| `Recent`, one per copy | Shared cache (Redis) | 11 |
-| The sweep in every copy | Job queue, then the Reservation workflow | 14, 18 |
-| A table `activity`, written in the same commit | Event log, which gets the committed changes | 15 |
+| `cache`, one Redis with pages, searches and counts | Shared cache: "Recent item pages and search results, and limits on excessive requests" | this is its final shape |
+| Copies that keep nothing | App copies, several identical | their final shape |
+| Every miss, list and history asks the one Postgres | Read replicas, then Read views | 12, 17 |
+| One Postgres for all items | Item shards | 13 |
+| `ask_again_at`, one line | time limits and a circuit breaker around every helper | 16 |

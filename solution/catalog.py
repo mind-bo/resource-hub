@@ -47,8 +47,9 @@ class Catalog:
         self.changed(item.display_code)
         return item.display_code
 
-    def codes(self) -> list[str]:
-        return [row["display_code"] for row in self.database.ask("SELECT display_code FROM items ORDER BY id")]
+    def codes(self, owner: str | None = None) -> list[str]:
+        return [row["display_code"] for row in self.database.ask(
+            "SELECT display_code FROM items WHERE %(owner)s::text IS NULL OR owner_id = %(owner)s ORDER BY id", {"owner": owner})]
 
     def is_part_of(self, display_code: str, member_id: str) -> bool:
         """Does this person own the item, or have they ever asked for it?"""

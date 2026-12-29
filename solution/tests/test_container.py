@@ -1,4 +1,4 @@
-"""The whole product in five containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000 and 5432 free."""
+"""The whole product in six containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000 and 5432 free."""
 import hashlib
 import json
 import random
@@ -36,6 +36,8 @@ class Machine:
         shutil.copytree(HERE, self.folder, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.log"))
         for name in ("mine.db", "mine.log", "mine.log.1", ".env"):      # what a used folder has in it
             (self.folder / name).write_text(f"OPERATOR_KEY={SECRET}\n")
+        with (self.folder / ".env").open("a") as env:
+            env.write("REQUEST_LIMIT=1000000\n")                      # the tests ask more than a person
         only = folder / "bin"
         only.mkdir()
         (only / "docker").symlink_to(shutil.which("docker"))
@@ -135,6 +137,9 @@ FAULTS = {
     "a copy is killed": [("kill", "b")],
     "a copy hangs": [("pause", "b"), 4, ("unpause", "b")],
     "the database starts again": [("restart", "db")],
+    "the cache is stopped": [("stop", "cache")],
+    "the cache hangs": [("pause", "cache"), 4, ("unpause", "cache")],
+    "the cache starts again": [("restart", "cache")],
 }
 
 
@@ -156,7 +161,7 @@ def test_every_round_has_one_winner_whatever_happens(product, fault, record_prop
     racing.join()
     judge(rounds, again, record_property)
     assert winners(rounds) == {1: 400}
-    assert left or fault == "nothing" or fault == "a copy hangs", "the fault came after the race"
+    assert left or fault == "nothing" or "hangs" in fault, "the fault came after the race"
 
 
 def judge(rounds, again, record_property) -> None:
@@ -234,6 +239,99 @@ def test_the_copies_can_be_replaced_one_by_one_while_people_race(product, record
     judge(rounds, again, record_property)
     record_property("exit codes", ", ".join(codes))
     assert winners(rounds) == {1: 1000}
+
+
+def rename(product) -> str:
+    name = f"Kayak {time.monotonic()}"
+    assert Person("Ben", [DOOR]).ask("PATCH", "/api/items/EQ-1002", {"name": name})[0] == 200
+    return name
+
+
+def names(person, times=6) -> list[str]:
+    """The door goes round, so six answers come from all three copies, twice each."""
+    return [person.ask("GET", path)[1]["name"] if path[-1] == "2" else person.ask("GET", path)[1]["lines"][0]["name"]
+            for path in ["/api/items/EQ-1002"] * times + ["/api/items?name=kayak"] * times]
+
+
+@pytest.mark.parametrize("fault", ["nothing", "stop", "pause"])
+def test_all_copies_show_a_change_at_once(product, fault, record_property):
+    """With the cache, and without it: then every answer comes from the database."""
+    cal = Person("Cal", [DOOR])
+    rename(product), names(cal)
+    if fault != "nothing":
+        product.compose(fault, "cache")
+    try:
+        name, began = rename(product), time.monotonic()
+        got, took = names(cal), time.monotonic() - began
+        record_property("new names", f"{got.count(name)} of {len(got)}")
+        record_property("milliseconds", f"{took * 1000:.0f}")
+        assert got == [name] * 12
+    finally:
+        if fault == "pause":
+            product.compose("unpause", "cache")
+
+
+def test_a_change_that_the_cache_missed_shows_within_5_seconds(product, record_property):
+    """The cache stands still during the commit. The new version waits in its connection, and it may read that first."""
+    cal, longest = Person("Cal", [DOOR]), 0
+    for _ in range(3):
+        rename(product), names(cal)
+        product.compose("pause", "cache")
+        name, began = rename(product), time.monotonic()
+        product.compose("unpause", "cache")
+        while names(cal, 3) != [name] * 6:
+            longest = time.monotonic() - began
+            assert longest < 5
+    record_property("seconds until it was new", f"{longest:.1f} at most")
+
+
+def test_the_product_starts_without_the_cache_and_finds_it_later(product, record_property):
+    product.compose("stop", "cache")
+    product.compose("restart", "a", "b", "c")
+    product.compose("up", "-d", "--no-deps", "--wait", "a", "b", "c")
+    cal = Person("Cal", [DOOR])
+    assert names(cal)
+    product.compose("start", "cache")
+    time.sleep(1.5)                                                 # a copy asks again after a second
+    names(cal)
+    kept = product.compose("exec", "-T", "cache", "redis-cli", "KEYS", "page:EQ-1002:*").split()
+    record_property("pages kept afterwards", len(kept))
+    assert kept
+
+
+def test_the_cache_is_only_for_the_copies_and_keeps_nothing(product, record_property):
+    names(Person("Cal", [DOOR]))
+    product.compose("restart", "cache")
+    entries = product.compose("exec", "-T", "cache", "redis-cli", "DBSIZE").strip().removeprefix("(integer) ")
+    record_property("entries after a restart", entries)
+    assert entries == "0"
+    with socket.socket() as probe:
+        assert probe.connect_ex(("127.0.0.1", 6379)) != 0
+
+
+def test_too_many_requests_and_a_made_up_address_does_not_help(product, record_property):
+    settings = product.folder / ".env"
+    usual = settings.read_text()
+    settings.write_text(usual.replace("REQUEST_LIMIT=1000000", ""))          # so the limit is 100
+    try:
+        product.up()
+        ask = f"""import collections, urllib.request, urllib.error
+answers = collections.Counter()
+for n in range(130):
+    try: urllib.request.urlopen(urllib.request.Request('http://door:8000/api/items', headers={{'X-Real-IP': f'10.0.0.{{n}}'}}))
+    except urllib.error.HTTPError as no: answers[no.status] += 1
+print(dict(answers))"""
+        told = product.python(ask)
+        record_property("answers without an account", told)
+        assert told == "{401: 100, 429: 30}"
+        with httpx.Client(trust_env=False) as web:                              # the files of the page do not count
+            files = [web.get(f"{DOOR}/app.js").status_code for _ in range(130)]
+        record_property("files that came", f"{files.count(200)} of {len(files)}")
+        assert files == [200] * 130
+        assert Person("Ben", [DOOR]).ask("GET", "/api/items")[0] == 200         # another address
+    finally:
+        settings.write_text(usual)
+        product.up()
 
 
 def test_a_person_does_not_notice_that_a_copy_is_gone(product, chrome, record_property):

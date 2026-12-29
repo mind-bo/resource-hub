@@ -13,13 +13,20 @@ services:
       start_period: 30s
       start_interval: 1s
 
+  cache:                                        # nobody waits for it, and nobody needs it to start
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--maxmemory", "100mb", "--maxmemory-policy", "allkeys-lru"]
+
   a: &copy
     build: .
     image: resourcehub
     command: ["--demo", "--name", "a"]
     environment:
       DATABASE_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@db/resourcehub
+      CACHE_URL: redis://cache:6379
       OPERATOR_KEY:                             # passed on, if it is set
+      REQUEST_LIMIT: ${REQUEST_LIMIT:-100}      # of one person in 10 seconds
+    dns: ["127.0.0.1"]                          # no names from outside, so a stopped service is unknown at once
     volumes: ["logs:/data"]
     depends_on: { db: { condition: service_healthy } }
 

@@ -3,7 +3,7 @@ import json
 import os
 import secrets
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -22,11 +22,12 @@ from catalog import Catalog
 from clock import DemoClock, to_utc
 from database import Unreachable
 from desk import LendingDesk, check_length
+from limit import Limit
 from lists import Filters, Lists, Page
 from log import Log, mark, note, note_failure
 from members import Members
 from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
-                    Reservation, ReservationKind, ReservationState, TooManyTries)
+                    Reservation, ReservationKind, ReservationState, TooManyTries, TooOften)
 from notifications import Notifications
 from sessions import SESSION_LENGTH, Sessions
 from text import show_next
@@ -35,7 +36,7 @@ from views import STRANGER, Views
 
 WEB = Path(__file__).parent / "web"
 
-STATUS = {NotSignedIn: 401, NotAllowed: 403, NotFound: 404, NotUnderstood: 422, TooManyTries: 429}
+STATUS = {NotSignedIn: 401, NotAllowed: 403, NotFound: 404, NotUnderstood: 422, TooManyTries: 429, TooOften: 429}
 STATE_OF_THINGS = 409           # every other refusal: the request is fine, and it does not fit right now
 
 
@@ -220,13 +221,23 @@ def shown(page: Page, line: Callable[[Any], dict]) -> dict:
 
 
 def make_app(catalog: Catalog, members: Members, sessions: Sessions, notifications: Notifications,
-             lists: Lists, recent: Recent, operator_key: str, demo_accounts: list[str] = [],
+             lists: Lists, recent: Recent, limit: Limit, operator_key: str, demo_accounts: list[str] = [],
              log: Log | None = None) -> Tracing:
-    app = FastAPI(title="ResourceHub", dependencies=[Depends(from_our_pages)], max_body_size=64 * 1024)
+    def counted(request: Request, session: Annotated[str | None, Cookie()] = None) -> str | None:
+        """Who asks? Every request counts, for the member, or before sign-in for the address it comes from."""
+        try:
+            who = sessions.member(session)
+        except NotSignedIn:
+            who = None
+        limit.count(who or visitor(request))
+        return who
+
+    app = FastAPI(title="ResourceHub", dependencies=[Depends(from_our_pages), Depends(counted)], max_body_size=64 * 1024)
     show = Views(members)
 
-    def signed_in(session: Annotated[str | None, Cookie()] = None) -> str:
-        who = sessions.member(session)
+    def signed_in(who: Annotated[str | None, Depends(counted)]) -> str:
+        if who is None:
+            raise NotSignedIn("Sign in first.")
         note("member", who=who)
         return who
 
@@ -277,7 +288,10 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
     @app.exception_handler(Refused)
     def say_no(request: Request, refusal: Refused) -> Response:
-        return send(refused(refusal))
+        answer = send(refused(refusal))
+        if isinstance(refusal, TooOften):
+            answer.headers["Retry-After"] = str(refusal.wait)       # seconds
+        return answer
 
     @app.exception_handler(RequestValidationError)
     def not_understood(request: Request, error: RequestValidationError) -> Response:
@@ -321,7 +335,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     @app.patch("/api/me")
     def edit_profile(who: Who, body: ProfileEdit) -> dict:
         member = members.edit(who, **body.model_dump())
-        recent.pages.forget_all()           # the pages of their items show their name and profile
+        recent.item_changed(*catalog.codes(owner=who))      # the pages of their items show their name and profile
         return views.account(member)
 
     # --- looking ---
@@ -339,7 +353,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
             page = lists.search(filters, near, after)
             return [(row["owner_id"], views.found(row)) for row in page.lines], page.next
 
-        found, more = recent.searches.get((filters, near, after), make)         # not who
+        found, more = recent.search([*astuple(filters), near, after], make)         # not who
         return {"lines": [line | {"mine": owner == who} for owner, line in found], "next": more}
 
     @app.get("/api/items/{code}")
@@ -350,7 +364,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
         if catalog.is_part_of(code, who):
             return page(who)                # their own records come from the database, and are never kept
-        return recent.pages.get(code, lambda: page(STRANGER))
+        return recent.page(code, lambda: page(STRANGER))
 
     @app.get("/api/items/{code}/free")
     def free(who: Who, code: str, end: NaiveDatetime, start: NaiveDatetime | None = None) -> dict:

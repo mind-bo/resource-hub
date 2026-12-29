@@ -19,6 +19,8 @@ from helpers import FRIDAY_10AM, open_database
 from log import Log
 from main import DEMO_PASSWORD, build, demo_codes
 
+REDIS = "redis://127.0.0.1:1"        # nobody there, until conftest.py has started one
+MANY = 1_000_000                    # the tests ask more than a person does. test_limit.py is about the limit
 HERE = Path(__file__).parent.parent
 WINDOW = {"start": "2027-01-09T09:00", "end": "2027-01-09T18:30"}
 SLOT = {"kind": "Book for later", "start": "2027-01-09T14:00", "end": "2027-01-09T17:00"}
@@ -40,6 +42,11 @@ def running(app):
         thread.join(timeout=10)
 
 
+def cache_of(url) -> str:
+    """The cache that goes with this database: test_7 has number 7."""
+    return f"{REDIS}/{url.rpartition('_')[2]}"
+
+
 @contextmanager
 def programs(url, count, folder, *options, start=("main.py",)):
     """The real program, as often as asked, in processes of their own. Gives (address, process) for each."""
@@ -49,7 +56,7 @@ def programs(url, count, folder, *options, start=("main.py",)):
             one.bind(("127.0.0.1", 0))
         ports = [one.getsockname()[1] for one in free]
     started = [subprocess.Popen([sys.executable, HERE / start[0], *start[1:], "--demo", "--name", f"copy{n}", "--port", str(port), *options],
-                                cwd=folder, env=os.environ | {"DATABASE_URL": url}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                cwd=folder, env={"CACHE_URL": cache_of(url), "REQUEST_LIMIT": str(MANY)} | os.environ | {"DATABASE_URL": url}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                for n, port in enumerate(ports, start=1)]
     try:
         for program, port in zip(started, ports):
@@ -64,10 +71,10 @@ def programs(url, count, folder, *options, start=("main.py",)):
             program.wait()
 
 
-def demo_app(url, start=FRIDAY_10AM, database=None, log=None):
+def demo_app(url, start=FRIDAY_10AM, database=None, log=None, cache_url=None, most_requests=MANY):
     """One copy of the program. Call it again with the same address for another copy."""
     database = database or open_database(url)
-    return build(database, DemoClock(database, start), demo_codes(database), "op", log and Log(log))
+    return build(database, DemoClock(database, start), demo_codes(database), "op", log and Log(log), cache_url or cache_of(url), most_requests)
 
 
 class Person:
