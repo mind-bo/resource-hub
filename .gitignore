@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.log.[0-9]*
+# old data that the tests open
+!**/tests/*.db
+my-results/
+twice/
