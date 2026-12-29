@@ -1,14 +1,51 @@
-title = "Challenge 8, observability"
+title = "Challenge 9, multiple server instances"
 
 [groups.browser]
 files = ["test_browser.py"]
 needs = ["chrome"]
 
 [groups.lists]
-files = ["test_lists.py", "test_upgrade.py", "test_fill.py"]
+files = ["test_lists.py", "test_upgrade.py", "test_fill.py", "test_twice.py"]
 
 [groups.races]
 files = ["test_races.py", "test_crash.py", "test_api.py", "test_same_request.py"]
+
+[[checks]]
+name = "The same slot twice"
+test = "test_twice.py::test_two_copies_promise_the_same_slot_twice_every_time"
+done = "Two copies of the program ran with a file each. Ben asked copy A and Cal asked copy B for the same drill until 5 PM, for 100 drills. Once both asked at the same moment, and once Cal asked only after Ben had his answer. Then each file and each log was read by itself."
+expected = "A wanted failure: both people are confirmed in all 100 rounds, and all 100 drills are promised twice, against BR-04. The test passes because the product fails, and Challenge 10 turns it round. It is no race, so the order makes no difference. Each copy by itself is right: no overlap in its file, and no refusal or error in its log."
+
+[[checks]]
+name = "One file, one winner"
+test = "test_twice.py::test_with_one_file_there_is_one_winner"
+done = "The same 100 rounds at the same moment, with one program, and with two programs on one file."
+expected = "One winner in every round, and nothing is promised twice. This shows that the check above finds a fault only where there is one."
+
+[[checks]]
+name = "What people see"
+test = "test_browser.py::test_ana_reads_another_name_at_each_copy"
+done = "In Chrome, Ben pressed Borrow now at copy A, and then Cal at copy B, for the same drill until 5 PM. Ana opened Pickup and return for that drill at both copies."
+expected = "A wanted failure: Ben and Cal both read that R-1 is Confirmed, and that the item is held for them. Ana reads another name at each copy, and nothing on the page warns her."
+pictures = ["ana-at-copy-a-phone", "ana-at-copy-b-phone"]
+
+[[checks]]
+name = "What else goes wrong"
+test = "test_twice.py::test_what_else_two_copies_get_wrong"
+done = "At the other copy, Ben sent the same request again, and Ana opened an item that she had listed. She listed one there too, and two people signed up, one at each copy. Then Ana handed one drill over at both copies."
+expected = "Wanted failures: a second reservation for one request key, an item that is not found, one code for two items, one ID for two members, and an open loan of the same drill at each copy, one to Ben (M-102) and one to Cal (M-103)."
+
+[[checks]]
+name = "Signed in before the copy"
+test = "test_twice.py::test_a_sign_in_from_before_the_copy_counts_at_both"
+done = "Ben signed in, then the file was copied, and he asked both copies who he is."
+expected = "Both answer 200, because the row of his session was copied too."
+
+[[checks]]
+name = "Random bookings"
+test = "test_twice.py::test_random_bookings_each_copy_is_right_and_both_together_are_not"
+done = "300 requests for random times of one drill, each at a random copy, five times over."
+expected = "No overlap inside a file. Both files together promise the drill twice, which is the same wanted failure."
 
 [[checks]]
 name = "From the number to the reason"
@@ -149,7 +186,6 @@ name = "A page that does not come"
 test = "test_browser.py::test_a_page_that_does_not_come_is_said_beside_the_button"
 done = "On a phone, the connection was cut before the second page. Then the button was pressed again, with the connection back."
 expected = "The message is in the visible part of the page, with the number of the request, and the 20 lines stay. The next press brings the page, and no line moves."
-pictures = ["lines-not-loaded-phone"]
 
 [[checks]]
 name = "Back from an item"
@@ -343,7 +379,6 @@ name = "A time that is taken"
 test = "test_browser.py::test_the_loser_can_take_the_next_free_time_with_one_press"
 done = "Cal asked for a time inside Ben's reservation. He sent it all the same and was refused, and then took the next free time that the page offered."
 expected = "The reservation begins at 5:30 PM."
-pictures = ["time-not-free-phone"]
 
 [[checks]]
 name = "Both sides of a disputed return"

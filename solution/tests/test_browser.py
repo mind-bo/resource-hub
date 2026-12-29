@@ -12,6 +12,8 @@ from playwright.sync_api import expect, sync_playwright
 import explain
 from lists import Lists
 from main import DEMO_PASSWORD
+from test_twice import copies, free_ports
+from twice import programs, promised_twice
 from web import SLOT, Person
 
 PHONE, DESKTOP = {"width": 390, "height": 844}, {"width": 1280, "height": 900}
@@ -355,7 +357,6 @@ def test_a_page_that_does_not_come_is_said_beside_the_button(open_browser, peopl
     expect(rows).to_have_count(20)
     expect(more).to_be_focused()
     expect(page.locator("#message")).to_be_empty()              # nothing is said far above
-    shot(page, "lines-not-loaded-phone", full_page=False)
 
     page.unroute("**/api/items?*")
     before = page.evaluate(TOP_OF, 20)
@@ -667,7 +668,6 @@ def test_the_loser_can_take_the_next_free_time_with_one_press(open_browser, peop
         "That time is not free. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.")
     press(page, "Send request")                                 # the page only informs, so it can be sent all the same
     says(page, "The slot is taken for part of that time. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM. Request [0-9a-f]{16}$")
-    shot(page, "time-not-free-phone")
     page.get_by_role("button", name="Use Sat, Jan 9").click()
     expect(page.get_by_label("Pickup time")).to_have_value("17:30")
     expect(page.get_by_label("Return time").first).to_have_value("18:30")
@@ -1117,6 +1117,34 @@ def test_borrow_now_on_a_page_from_the_cache(app, address, open_browser, record_
     says(page, "R-1 is Confirmed")
     assert ana.item()["reservations"][0]["start"] == "2027-01-08T10:01:01-05:00"
     assert page.problems == []
+
+
+# EXPECTED FAILURE OF THE PRODUCT, as in test_twice.py. Challenge 10 turns this test round: then Cal is refused,
+# and Ana reads Ben's name at every copy.
+def test_ana_reads_another_name_at_each_copy(open_browser, tmp_path, record_property):
+    """Two copies with a file each. Ben and Cal borrow the same drill until 5 PM, and Ana opens it at both."""
+    files = copies(tmp_path, "ab")
+    with programs(files, free_ports()) as addresses:
+        for name, at in zip(("Ben", "Cal"), addresses):         # one after the other, because this is no race
+            page = open_browser(name.lower(), at=at, viewport=PHONE)
+            show(page, "reserve/EQ-1001/now")
+            form = page.locator("form").filter(has=page.get_by_role("button", name="Borrow now"))
+            form.locator("[name=day]").fill("2027-01-09")
+            form.locator("[name=end]").fill("17:00")
+            expect(form.get_by_text("Free for this whole time.")).to_be_visible()
+            press(page, "Borrow now")
+            says(page, "^Confirmed. The item is held for you. R-1 is Confirmed.")
+            record_property(f"{name} reads", page.locator("#message").inner_text().replace("\n", " "))
+            assert page.problems == []
+        for copy, name, at in zip("AB", ("Ben", "Cal"), addresses):
+            ana = open_browser("ana", at=at, viewport=PHONE)    # a window of its own: one cookie counts at both ports
+            show(ana, "pickup/EQ-1001")
+            heading = ana.get_by_role("heading", name="Hand over to")
+            expect(heading).to_have_text(f"Hand over to {name}")
+            record_property(f"Ana reads at {copy}", heading.inner_text())
+            shot(ana, f"ana-at-copy-{copy.lower()}-phone")
+            assert ana.problems == []
+    assert promised_twice(files) == {"EQ-1001"}
 
 
 def test_a_held_key_asks_once(open_browser, people):
