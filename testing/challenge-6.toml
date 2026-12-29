@@ -1,4 +1,4 @@
-title = "Challenge 5, SQLite"
+title = "Challenge 6, caching"
 
 [groups.browser]
 files = ["test_browser.py"]
@@ -11,88 +11,106 @@ files = ["test_races.py", "test_crash.py"]
 files = ["test_api.py", "test_same_request.py"]
 
 [[checks]]
-name = "Killed in a burst of bookings"
-test = "test_crash.py::test_killed_in_a_burst_of_bookings"
-done = "Eight clients booked as fast as they could. The program was killed at a random moment and started again on the same file, 8 times. The same was done with a program that answers before it saves (LateCommit, 8 times) and with one that saves statement by statement (NoTransactions, 16 times)."
-expected = "The real program has no round with a problem: nothing that was said is lost, nothing is half saved, and asking again is safe. Both broken programs have at least one."
+name = "Faster"
+test = "test_cache.py::test_a_second_search_opens_no_item"
+done = "One person searched for a drill, then four more people asked for the same, some in capitals. The test counted how often an item was opened."
+expected = "Only the first search opens items."
 
 [[checks]]
-name = "A crash at every step of a handover"
-test = "test_crash.py::test_a_crash_at_every_step_of_a_handover"
-done = "The program was killed before each statement of a handover, and once more after the commit. Then it was started again, and the same request was sent again."
-expected = "Nothing is saved at every place before the commit, everything after it, and never a half. Asking again always ends with one loan."
+name = "Bookings from a list that never changes"
+test = "test_cache.py::test_20_people_book_50_items_from_results_that_never_change"
+done = "20 people booked 50 items at once, over HTTP. The cache was one that never hears of a change, so their results always said that everything is free."
+expected = "50 are confirmed and 950 refused, each with the next free time. No item has more than one reservation."
 
 [[checks]]
-name = "The same without transactions"
-test = "test_crash.py::test_the_test_above_finds_half_a_handover"
-done = "The same handover, with a program that saves statement by statement."
-expected = "At least 5 places leave half a handover. This shows that the test above can fail."
+name = "Random bookings from old results"
+test = "test_cache.py::test_random_bookings_from_out_of_date_results_never_overlap"
+done = "Six threads booked random times from results that were made before the first booking."
+expected = "No two confirmed reservations of an item overlap."
 
 [[checks]]
-name = "Every screen after a restart"
-test = "test_restart.py::test_every_screen_is_the_same_after_a_restart"
-done = "The program stopped in the middle of a dispute and started again. What Ana, Ben and Cal read on every screen was compared with what they read before."
-expected = "No answer is different."
+name = "A slot that has just gone"
+test = "test_cache.py::test_search_shows_a_slot_that_has_just_gone"
+done = "Cal's result showed the drill. Ben took it until noon, Cal searched again with a cache that never hears of a change, and then tried to borrow it."
+expected = "Cal still sees EQ-1001, but he is refused, and the next free time begins at 12:30."
 
 [[checks]]
-name = "The same request key after a restart"
-test = "test_restart.py::test_the_same_key_gives_the_first_answer_after_a_restart"
-done = "Ben sent a request. The program started again, and he sent it once more with the same key."
-expected = "He gets the first answer, letter by letter, and there is one reservation."
+name = "Compared with no cache"
+test = "test_cache.py::test_every_cached_answer_was_true_less_than_5_seconds_ago_and_since_the_last_change"
+done = "250 random steps, four times over. After each step six random readers asked the program with the cache, and their answers were compared with those of a program without one. The text of everything kept was searched for private words."
+expected = "Every answer was true less than 5 seconds ago, and not before the last change. No private word is kept."
 
 [[checks]]
-name = "Off for three days"
-test = "test_restart.py::test_deadlines_that_passed_while_the_program_was_off"
-done = "R-1 was Confirmed and R-2 was Pending when the program stopped on Friday. It started again on Monday."
-expected = "Both are Expired, each at its own time on Saturday, on the first look and also after the sweep has saved it."
+name = "Nothing private"
+test = "test_cache.py::test_no_private_field_reaches_another_member"
+done = "Ana, who owns the drill, and Ben, who reserved it, opened its page. Then a stranger opened the same page."
+expected = "The stranger finds no address, no pickup code, no borrower and no reservation number."
 
 [[checks]]
-name = "The real program sweeps by itself"
-test = "test_restart.py::test_the_program_starts_the_sweep"
-done = "A request ran out while the program was off. Then main.py was started, and nobody asked it for anything."
-expected = "The file has the request as Expired."
+name = "The same with a page kept for the wrong person"
+test = "test_cache.py::test_that_test_notices_a_page_kept_for_the_wrong_person"
+done = "The same steps, with a program that keeps the owner's page for everybody."
+expected = "Private words are found. This shows that the test above can fail."
 
 [[checks]]
-name = "Reminders without a visitor"
-test = "test_notifications.py::test_reminders_come_without_a_visitor"
-done = "Time passed to one hour before the pickup, and nobody opened the item."
-expected = "The sweep reminds Ana and Ben once each."
+name = "The slow reader"
+test = "test_cache.py::test_a_slow_reader_cannot_put_an_old_answer_back"
+done = "A reader stopped between reading and keeping, and a change came in that moment. Then somebody else asked. The same was done with a cache that does not look at the count of changes."
+expected = "The next reader gets the new state. Without the count he gets the old one."
 
 [[checks]]
-name = "One item fails in the sweep"
-test = "test_restart.py::test_the_sweep_goes_on_when_one_item_fails"
-done = "A deadline passed on three items, and an error was put into the second."
-expected = "The first and the third are saved as finished."
+name = "Whoever waits for the slow reader"
+test = "test_cache.py::test_whoever_asks_after_a_commit_does_not_get_what_was_read_before_it"
+done = "The next reader came after the change, while the slow one was still reading, and waited for his turn."
+expected = "He gets the new state."
 
 [[checks]]
-name = "Saved and loaded, or kept in memory"
-test = "test_catalog.py::test_a_saved_desk_is_the_same_as_one_that_stays_in_memory"
-done = "300 random commands for three items were given to desks that are loaded and saved each time, and to desks that stay in memory. This was done 30 times."
-expected = "All 9,000 commands have the same answer, and all 90 items are equal at the end."
+name = "300 changes, 4 readers"
+test = "test_cache.py::test_no_reader_gets_an_answer_from_before_a_finished_change"
+done = "The owner saved 300 numbered changes while four people read the item and a search, over HTTP."
+expected = "Nobody who asks after a change was answered reads a smaller number."
 
 [[checks]]
-name = "A full disk"
-test = "test_restart.py::test_a_full_disk_leaves_nothing_behind"
-done = "The file was not allowed to grow, and 100 requests were written in one transaction. Then it could grow again."
-expected = "The transaction fails, no row is added, and the next command works."
+name = "The same with old answers put back"
+test = "test_cache.py::test_that_test_notices_an_old_answer_put_back"
+done = "The same, with a cache that does not look at the count of changes."
+expected = "More than 0 old answers. This shows that the test above can fail."
 
 [[checks]]
-name = "What the file refuses by itself"
-test = "test_restart.py::test_what_the_file_refuses_by_itself"
-done = "Nine wrong changes were made straight in the file, past the program."
-expected = "SQLite refuses each of them and names the rule."
+name = "40 people miss at once"
+test = "test_cache.py::test_40_people_who_miss_at_once_make_one_answer"
+done = "40 threads asked for the same at the same moment, and nothing was kept yet."
+expected = "All 40 get the answer, and it is made once."
+
+[[checks]]
+name = "A deadline that nobody saved"
+test = "test_cache.py::test_a_deadline_that_passes_is_seen_after_5_seconds_and_at_once_by_those_it_concerns"
+done = "Ben's pickup deadline passed, and nothing was saved. Cal's page had been made one second before. Both opened the page at the deadline, and Cal again 4 seconds later."
+expected = "Ben sees at once that the time is free. Cal sees it when his page is 5 seconds old."
+
+[[checks]]
+name = "Changes show at once"
+test = "test_cache.py::test_changes_show_at_once"
+done = "With a clock that stands still, a reservation was confirmed and cancelled, Ana changed her name, and she listed a new item. Cal looked after each."
+expected = "He sees each of them at once."
+
+[[checks]]
+name = "Free on a kept page"
+test = "test_cache.py::test_a_free_item_is_called_free_on_a_page_from_the_cache"
+done = "Ben opened the drill at 10:00:57. At 10:01:01 Cal got the kept page, and asked whether the drill is free from the minute that the page works out, and from the one that it would work out without its 10 seconds."
+expected = "Free from 10:02. Without the 10 seconds a free drill is called not free."
+
+[[checks]]
+name = "Borrow now on a kept page"
+test = "test_browser.py::test_borrow_now_on_a_page_from_the_cache"
+done = "The same in Chrome. Cal opened Borrow now on a page that was made 4 seconds before, filled in the return time and pressed the button."
+expected = "The page asks from 10:02, says that the time is free, and the reservation is confirmed."
 
 [[checks]]
 name = "100 people, one slot, 1,000 times"
 test = "test_races.py::test_100_people_race_for_one_slot_1000_times"
 done = "100 threads asked for one slot at the same moment, in 1,000 rounds, all through the file."
 expected = "One winner in every round."
-
-[[checks]]
-name = "Times of notifications"
-test = "test_notifications.py::test_times_are_on_the_clock_of_the_item"
-done = "At one moment Ben asked for a drill in Detroit and for a saw in Chicago. Ana read her notifications, and the test read the file."
-expected = "10:00 in Detroit and 9:00 in Chicago. The file holds one time, 15:00 in UTC."
 
 [[checks]]
 name = "A loan in two browsers"

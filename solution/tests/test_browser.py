@@ -512,6 +512,12 @@ def test_a_booking_over_several_days_with_half_hours(open_browser, people, secon
     assert page.problems == []
 
 
+def without_demo(page):
+    """A real clock goes on while the page stands open."""
+    page.clock.install()
+    page.route("**/api/demo", lambda route: route.fulfill(status=404, json={"detail": "Not Found"}))
+
+
 @pytest.mark.parametrize("minutes", [0, 3], ids=["at once", "after three minutes"])
 def test_borrow_now_from_the_page(app, address, open_browser, minutes):
     """On a clock that shows seconds. A start that is a second old counts as over, so the page asks from the next minute on."""
@@ -520,9 +526,6 @@ def test_borrow_now_from_the_page(app, address, open_browser, minutes):
     ana.post("/api/items/EQ-1001/windows", {"start": "2027-01-08T08:00", "end": "2027-01-09T18:00"})
     ana.post("/api/items/EQ-1001/steps/borrow-now-on")
 
-    def without_demo(page):                                 # a real clock goes on while the page stands open
-        page.clock.install()
-        page.route("**/api/demo", lambda route: route.fulfill(status=404, json={"detail": "Not Found"}))
     page = open_browser("ben", prepare=without_demo)
     page.goto("/#/reserve/EQ-1001/now")
     page.get_by_role("heading", name="Borrow now").wait_for()
@@ -538,6 +541,33 @@ def test_borrow_now_from_the_page(app, address, open_browser, minutes):
     expect(page.locator(".bigcode")).to_have_text("4821")
     [saved] = ana.item()["reservations"]
     assert (saved["start"], saved["end"]) == (f"2027-01-08T10:0{minutes}:30-05:00", "2027-01-09T12:00:00-05:00")
+    assert page.problems == []
+
+
+def test_borrow_now_on_a_page_from_the_cache(app, address, open_browser, record_property):
+    """The answer that Cal's page is drawn from was made 4 seconds ago, and a new minute has begun since."""
+    clock = app.state.catalog.clock
+    ana, ben = Person(address, "ana@example.com"), Person(address, "ben@example.com")
+    ana.post("/api/items/EQ-1001/windows", {"start": "2027-01-08T08:00", "end": "2027-01-09T18:00"})
+    ana.post("/api/items/EQ-1001/steps/borrow-now-on")
+    page = open_browser("cal", prepare=without_demo)
+    asked = []
+    page.on("request", lambda request: "/free" in request.url and asked.append(request.url))
+    clock.advance(timedelta(seconds=57))
+    ben.item()                                                  # kept now, and Cal gets the same
+    clock.advance(timedelta(seconds=4))
+    page.goto("/#/reserve/EQ-1001/now")
+    form = page.locator("form").filter(has=page.get_by_role("button", name="Borrow now"))
+    form.locator("[name=day]").fill("2027-01-09")
+    form.locator("[name=end]").fill("12:00")
+    answer = form.get_by_text(re.compile("Free for this whole time|That time is not free"))
+    answer.wait_for()
+    record_property("the page asks from", ", ".join(url.split("T")[1][:7].replace("%3A", ":") for url in asked))
+    record_property("the page says", answer.inner_text())
+    expect(answer).to_have_text("Free for this whole time.")
+    press(page, "Borrow now")
+    says(page, "R-1 is Confirmed")
+    assert ana.item()["reservations"][0]["start"] == "2027-01-08T10:01:01-05:00"
     assert page.problems == []
 
 

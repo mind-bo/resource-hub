@@ -8,6 +8,7 @@ from models import (OPERATOR, ActivityEntry, Issue, Loan, Member, Notification, 
                     Reservation, ReservationState)
 
 HOUR = timedelta(hours=1)
+STRANGER = "nobody"                 # no member has this ID, so it sees what everyone may see
 WAITING = (ReservationState.PENDING, ReservationState.CONFIRMED)
 
 

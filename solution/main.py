@@ -11,6 +11,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from api import make_app
+from cache import Recent
 from catalog import Catalog
 from clock import Clock, DemoClock, SystemClock
 from database import Database
@@ -74,12 +75,14 @@ def add_demo(catalog: Catalog, members: Members) -> list[str]:
 
 
 def build(database: Database, clock: Clock, new_code: Callable[[], str], operator_key: str) -> FastAPI:
-    """Wire everything together. Everything worth keeping is in the database."""
+    """Wire everything together. Everything worth keeping is in the database, and the cache may be lost."""
     members = Members(database, clock)
-    catalog = Catalog(database, clock, new_code, tell=Notifier(members).tell)
+    recent = Recent(clock)
+    catalog = Catalog(database, clock, new_code, tell=Notifier(members).tell, changed=recent.item_changed)
     accounts = add_demo(catalog, members) if isinstance(clock, DemoClock) else []
-    app = make_app(catalog, members, Sessions(database, clock), Notifications(database), operator_key, accounts)
-    app.state.catalog = catalog
+    app = make_app(catalog, members, Sessions(database, clock), Notifications(database), recent,
+                   operator_key, accounts)
+    app.state.catalog, app.state.recent = catalog, recent
     return app
 
 

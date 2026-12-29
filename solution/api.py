@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, NaiveDatetime, StringConstraints, model_validator
 
 import views
+from cache import Recent
 from catalog import Catalog
 from clock import DemoClock, to_utc
 from desk import LendingDesk, check_length
@@ -24,7 +25,7 @@ from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, N
 from notifications import Notifications
 from sessions import SESSION_LENGTH, Sessions
 from text import show_next
-from views import Views
+from views import STRANGER, Views
 
 WEB = Path(__file__).parent / "web"
 HOUR = timedelta(hours=1)
@@ -206,7 +207,7 @@ RequestKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_le
 
 
 def make_app(catalog: Catalog, members: Members, sessions: Sessions, notifications: Notifications,
-             operator_key: str, demo_accounts: list[str] = []) -> FastAPI:
+             recent: Recent, operator_key: str, demo_accounts: list[str] = []) -> FastAPI:
     app = FastAPI(title="ResourceHub", dependencies=[Depends(from_our_pages)], max_body_size=64 * 1024)
     show = Views(members)
 
@@ -245,7 +246,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
             first = desk.once(change.who, change.key, asked, answer)
         return send(first)                  # the with block has ended, so everything is saved
 
-    def each_desk(look: Callable[[LendingDesk], dict | None]) -> list[dict]:
+    def each_desk(look: Callable[[LendingDesk], Any]) -> list:
         """Look at every item in turn, and keep what look finds."""
         found = []
         for code in catalog.codes():
@@ -287,7 +288,9 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
     @app.patch("/api/me")
     def edit_profile(who: Who, body: ProfileEdit) -> dict:
-        return views.account(members.edit(who, **body.model_dump()))
+        member = members.edit(who, **body.model_dump())
+        recent.pages.forget_all()           # the pages of their items show their name and profile
+        return views.account(member)
 
     # --- looking ---
 
@@ -297,8 +300,6 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
                available_now: bool = False) -> list[dict]:
         if not available_now and (start is None) != (end is None):
             raise NotUnderstood("Give a pickup time and a return time, or neither.")
-        near = members.get(who).general_area.casefold()
-
         def fits(desk: LendingDesk) -> bool:
             item, zone = desk.item, desk.item.time_zone
             if (item.state == "Retired" or name.casefold() not in item.name.casefold()
@@ -314,13 +315,24 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
                         and desk.is_available(*period))
             return True
 
-        found = each_desk(lambda desk: show.item(desk, who) if fits(desk) else None)
-        return sorted(found, key=lambda item: item["general_area"].casefold() != near)      # nearby first
+        def look(desk: LendingDesk) -> tuple[str, dict] | None:
+            return (desk.item.owner_id, show.item(desk, STRANGER)) if fits(desk) else None
+
+        filters = name.casefold(), category, area.casefold(), start, end, available_now     # not who
+        found = recent.searches.get(filters, lambda: each_desk(look))
+        lines = [line | {"mine": owner == who} for owner, line in found]        # new lines: the kept ones stay as they are
+        near = members.get(who).general_area.casefold()
+        return sorted(lines, key=lambda line: line["general_area"].casefold() != near)      # nearby first
 
     @app.get("/api/items/{code}")
     def item(who: Who, code: str) -> dict:
-        with catalog.look(code) as desk:
-            return show.details(desk, who)
+        def page(reader: str) -> dict:
+            with catalog.look(code) as desk:
+                return show.details(desk, reader)
+
+        if catalog.is_part_of(code, who):
+            return page(who)                # their own records come from the file, and are never kept
+        return recent.pages.get(code, lambda: page(STRANGER))
 
     @app.get("/api/items/{code}/free")
     def free(who: Who, code: str, end: NaiveDatetime, start: NaiveDatetime | None = None) -> dict:

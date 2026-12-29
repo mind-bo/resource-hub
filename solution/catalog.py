@@ -15,12 +15,14 @@ class Catalog:
 
     def __init__(self, database: Database, clock: Clock, new_code: Callable[[], str],
                  rules: TimeRules = TimeRules(),
-                 tell: Callable[[LendingDesk], list[Notification]] = lambda desk: []):
+                 tell: Callable[[LendingDesk], list[Notification]] = lambda desk: [],
+                 changed: Callable[[str], None] = lambda code: None):
         self.database = database
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
         self.tell = tell                    # makes the notifications of one item, see Notifier
+        self.changed = changed              # called after a commit that changed an item, see Recent
 
     def list_item(self, actor: str, key: str | None = None, **details) -> str:
         """List one physical unit and return its code. The same key again returns the same code."""
@@ -38,11 +40,19 @@ class Catalog:
             if key:
                 storage.insert(db, "listing_keys", {"actor": actor, "key": key, "asked": repr(details),
                                                     "item_id": item_id})
+        self.changed(item.display_code)
         return item.display_code
 
     def codes(self) -> list[str]:
         rows = self.database.connection.execute("SELECT display_code FROM items ORDER BY id")
         return [row["display_code"] for row in rows]
+
+    def is_part_of(self, display_code: str, member_id: str) -> bool:
+        """Does this person own the item, or have they ever asked for it?"""
+        return self.database.connection.execute(
+            "SELECT EXISTS (SELECT * FROM items WHERE display_code = :code AND (owner_id = :who OR EXISTS"
+            " (SELECT * FROM reservations WHERE item_id = items.id AND borrower_id = :who)))",
+            {"code": display_code, "who": member_id}).fetchone()[0] == 1
 
     @contextmanager
     def desk(self, display_code: str) -> Iterator[LendingDesk]:
@@ -54,7 +64,10 @@ class Catalog:
             yield desk
             for notice in self.tell(desk):
                 storage.add_notification(db, notice)
-            storage.save(db, item_id, before, storage.rows_of(desk))
+            after = storage.rows_of(desk)
+            storage.save(db, item_id, before, after)
+        if after != before:                 # the commit is done, and nobody has been answered yet
+            self.changed(display_code)
 
     @contextmanager
     def look(self, display_code: str) -> Iterator[LendingDesk]:
