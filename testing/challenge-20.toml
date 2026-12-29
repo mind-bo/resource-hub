@@ -1,0 +1,66 @@
+title = "Challenge 20, consensus, a Raft walkthrough"
+
+[groups.container]
+files = ["test_container.py"]
+needs = ["docker"]
+alone = true
+
+[[checks]]
+name = "The leader stops"
+test = "test_container.py::test_a_leader_that_stops_is_replaced"
+done = "Three containers agreed on a line. The one that led was killed, and in a second run frozen. The others were asked for a second line. Then it was started or woken up again."
+expected = "Another one leads after it, and the old one gets both lines. At the end the old one and another one name the same leader."
+
+[[checks]]
+name = "A minority cannot decide"
+test = "test_container.py::test_a_minority_cannot_decide"
+done = "The leader was cut off from the other two and asked for the line \"announcer-a leads\". The other side was asked for \"announcer-b leads\". Then the network was joined again, and the first line was asked for twice more, with its key and at two machines."
+expected = "The cut-off machine still believes that it leads, takes its line, and cannot get it agreed. The other two choose a leader and go on. Afterwards the line that was not agreed is replaced, and asked again it is there once."
+
+[[checks]]
+name = "Two stopped, then all"
+test = "test_container.py::test_two_stopped_then_all"
+done = "The line \"announcer-a leads\" was agreed. Two machines were killed, and the one left alone was asked for \"announcer-b leads\". Then it was killed too, all three were started, and \"announcer-c leads\" was asked for."
+expected = "Alone it decides nothing. After the start all three logs are the same, and the first line is still there. The line of the lonely machine may have been kept or not, because nobody was told that it is agreed."
+
+[[checks]]
+name = "A minute of bad luck"
+test = "test_container.py::test_a_minute_of_bad_luck"
+done = "For 60 seconds, three clients asked for lines without a pause, while one machine after the other was killed, frozen or cut off, and brought back. Then one last line was asked for."
+expected = "Every line that was called agreed is in the log, once, and all three logs are the same. The log may have more lines than were called agreed: the last one, and those whose answer was \"Not known\" or did not arrive."
+
+[[checks]]
+name = "Invented evenings"
+test = "test_simulate.py::test_every_promise_holds"
+done = "The simulator played 3,000 evenings with three machines and 2,000 with five. It lost and repeated letters, split the network, and froze and killed machines, and looked at all of them after every step."
+expected = "No promise is broken. The case is the number of machines and of runs."
+
+[[checks]]
+name = "Mistakes put in on purpose"
+test = "test_simulate.py::test_every_mistake_is_found"
+done = "Nine mistakes were put into the rules, one at a time. The simulator played one evening after another with three machines until a promise broke, 3,000 at most. Then the same evening was played again from its number."
+expected = "Each mistake breaks a promise, and the number brings the same broken promise back. The evenings are numbered from 0."
+
+[[checks]]
+name = "An old log asks for votes"
+test = "test_raft.py::test_a_log_that_is_behind_gets_no_vote"
+done = "A machine with two lines, the last one of term 3, was asked for its vote six times, each time from the same beginning. The case names the number and the term of the last line of whoever asks, and whether it should get the vote."
+expected = "The vote is yes for a last line of a newer term, or of term 3 if the log is at least as long. Otherwise it is no."
+
+[[checks]]
+name = "The evening of figure 8"
+test = "test_raft.py::test_figure_8"
+done = "The evening from the page, once with the rules of `raft.py` (`Raft`) and once without the rule that a leader counts only lines of its own term (`CountsOldLines`). A line of term 2 was copied to two of three machines in term 4. Then three, with a newer line of term 3, became the leader."
+expected = "Three replaces the line in both cases. With the rule nobody had called it agreed. Without the rule an agreed line is lost."
+
+[[checks]]
+name = "Save first, then speak"
+test = "test_machine.py::test_it_saves_before_it_speaks"
+done = "A machine was asked for its vote, and then got a line to copy. The test wrote down when it saved and when it handed over an answer."
+expected = "It saves before each of the two answers."
+
+[[checks]]
+name = "A disk that is full"
+test = "test_machine.py::test_a_machine_that_cannot_save_is_silent"
+done = "A machine was asked for its vote, and the test made saving fail with the error of a full disk. It also caught the call that ends the program, so that it could look at the letters."
+expected = "The program ends, and no letter was sent."

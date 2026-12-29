@@ -1,172 +1,25 @@
-name: resourcehub
+name: agree
 
-x-postgres: &postgres
-  image: postgres:18-alpine
-  environment:
-    POSTGRES_USER: resourcehub
-    POSTGRES_PASSWORD: ${DB_PASSWORD:-demo}     # from your shell or .env. It counts when the volume is new
-  command: ["postgres", "-c", "hba_file=/etc/pg_hba.conf", "-c", "wal_keep_size=1GB"]
-  healthcheck: &answers
-    test: ["CMD", "pg_isready", "-U", "resourcehub", "-h", "127.0.0.1"]
-    interval: 10s
-    start_period: 30s
-    start_interval: 1s
+x-machine: &machine
+  build: .
+  image: agree
+  stop_signal: SIGKILL                  # it has to survive that anyway, so there is no gentle way
 
 services:
-  people:                                       # members, sessions, and which numbers are given out
-    <<: *postgres
-    ports: ["127.0.0.1:5432:5432"]              # these three ports are only for tools on this machine
-    volumes: ["people-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
+  one:
+    <<: *machine
+    container_name: one                 # its name on the network, also after you have cut it off and joined it again
+    environment: { NAME: one }
+    volumes: ["one-data:/data"]
+  two:
+    <<: *machine
+    container_name: two
+    environment: { NAME: two }
+    volumes: ["two-data:/data"]
+  three:
+    <<: *machine
+    container_name: three
+    environment: { NAME: three }
+    volumes: ["three-data:/data"]
 
-  shard1:                                       # half of the items, each with everything about it
-    <<: *postgres
-    ports: ["127.0.0.1:5433:5432"]
-    volumes: ["shard1-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
-
-  shard2:                                       # the other half
-    <<: *postgres
-    ports: ["127.0.0.1:5434:5432"]
-    volumes: ["shard2-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
-
-  replica1: &replica                            # repeats what shard1 does. Nobody waits for it
-    image: postgres:18-alpine
-    user: postgres
-    entrypoint: ["sh", "/replica.sh"]
-    environment: { FOLLOWS: shard1, PGPASSWORD: "${DB_PASSWORD:-demo}" }
-    volumes: ["replica1-data:/var/lib/postgresql", "./replica.sh:/replica.sh:ro"]
-    depends_on: { shard1: { condition: service_healthy } }
-    healthcheck: *answers
-
-  replica2:
-    <<: *replica
-    environment: { FOLLOWS: shard2, PGPASSWORD: "${DB_PASSWORD:-demo}" }
-    volumes: ["replica2-data:/var/lib/postgresql", "./replica.sh:/replica.sh:ro"]
-    depends_on: { shard2: { condition: service_healthy } }
-
-  views:                                        # ready lines for the lists that people read. It can be thrown away
-    <<: *postgres
-    volumes: ["views-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
-
-  cache:                                        # nobody waits for it, and nobody needs it to start
-    image: redis:8-alpine
-    command: ["redis-server", "--save", "", "--maxmemory", "100mb", "--maxmemory-policy", "allkeys-lru"]
-
-  a: &copy
-    build: .
-    image: resourcehub
-    command: ["--demo", "--name", "a"]
-    environment: &addresses
-      PEOPLE_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@people/resourcehub
-      SHARD_URLS: >-                            # shard 1, then shard 2. A new one goes to the end
-        postgresql://resourcehub:${DB_PASSWORD:-demo}@shard1/resourcehub
-        postgresql://resourcehub:${DB_PASSWORD:-demo}@shard2/resourcehub
-      REPLICA_URLS: >-                          # in the same order
-        postgresql://resourcehub:${DB_PASSWORD:-demo}@replica1/resourcehub
-        postgresql://resourcehub:${DB_PASSWORD:-demo}@replica2/resourcehub
-      REPLICA_MAY_LAG: ${REPLICA_MAY_LAG:-4}    # seconds. Older than that, and the shard itself reads
-      VIEWS_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@views/resourcehub
-      CACHE_URL: redis://cache:6379
-      OPERATOR_KEY:                             # passed on, if it is set
-      REQUEST_LIMIT: ${REQUEST_LIMIT:-100}      # of one person in 10 seconds
-    dns: ["127.0.0.1"]                          # no names from outside, so a stopped service is unknown at once
-    volumes: ["logs:/data"]
-    depends_on:
-      people: { condition: service_healthy }
-      shard1: { condition: service_healthy }
-      shard2: { condition: service_healthy }
-
-  b:
-    <<: *copy
-    command: ["--demo", "--name", "b"]
-
-  c:
-    <<: *copy
-    command: ["--demo", "--name", "c"]
-
-  worker1:                                      # does the jobs that wait in the shards
-    <<: *copy
-    entrypoint: ["python", "/app/worker.py"]
-    command: ["--demo", "--name", "worker1", "--mail", "mail:1025"]
-    healthcheck: { disable: true }              # it has no address to ask
-
-  worker2:                                      # a second one, so that one may die
-    <<: *copy
-    entrypoint: ["python", "/app/worker.py"]
-    command: ["--demo", "--name", "worker2", "--mail", "mail:1025"]
-    healthcheck: { disable: true }
-
-  mail:                                         # stands for the email service. It keeps every letter and sends none on
-    image: axllent/mailpit:v1.35.1
-    environment: { MP_MAX_MESSAGES: 5000 }
-    ports: ["127.0.0.1:8025:8025"]              # read the letters here
-
-  kafka:                                        # keeps every event for good. No booking knows it
-    image: apache/kafka-native:4.4.0
-    user: root                                  # or it could not write into its volume
-    environment:
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller    # one server does everything. A real one would be three
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://localhost:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092          # the address that it tells its clients
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1           # where it notes who may send. We have one server,
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1    # and without these two it would wait for three
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"  # or a wrong name would make a topic with one partition
-      KAFKA_LOG_FLUSH_INTERVAL_MESSAGES: 1      # an answer means: it is on the disk
-      KAFKA_LOG_DIRS: /var/lib/kafka
-    volumes: ["kafka-data:/var/lib/kafka"]
-
-  announcer-a: &announcer                       # takes the events from the shards to Kafka, if it is the leader
-    <<: *copy
-    entrypoint: ["python", "/app/announcer.py"]
-    command: ["--name", "announcer-a"]
-    environment: &with-kafka { <<: *addresses, KAFKA_URL: "kafka:9092" }
-    healthcheck: { disable: true }
-
-  announcer-b:                                  # the same. It waits, in case the leader stops
-    <<: *announcer
-    command: ["--name", "announcer-b"]
-
-  builder:                                      # reads them, and keeps the views up to date
-    <<: *copy
-    entrypoint: ["python", "/app/reader.py", "builder", "--demo"]
-    command: []
-    environment: *with-kafka
-    healthcheck: { disable: true }
-
-  notifier:                                     # reads them too, and tells people
-    <<: *copy
-    entrypoint: ["python", "/app/reader.py", "notifier", "--demo"]
-    command: []
-    environment: *with-kafka
-    healthcheck: { disable: true }
-
-  workflow:                                     # reads them too, and moves the process of each reservation on
-    <<: *copy
-    entrypoint: ["python", "/app/reader.py", "workflow", "--demo"]
-    command: []
-    environment: *with-kafka
-    healthcheck: { disable: true }
-
-  door:
-    image: nginx:1.29-alpine
-    ports: ["127.0.0.1:8000:8000"]              # the one address for people
-    volumes: ["./door.conf:/etc/nginx/conf.d/default.conf:ro"]
-    depends_on:
-      a: { condition: service_healthy }
-      b: { condition: service_healthy }
-      c: { condition: service_healthy }
-
-volumes:
-  people-data:
-  shard1-data:
-  shard2-data:
-  replica1-data:
-  replica2-data:
-  views-data:
-  kafka-data:
-  logs:
+volumes: { one-data: , two-data: , three-data: }
