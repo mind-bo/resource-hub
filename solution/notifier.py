@@ -4,8 +4,7 @@ from datetime import datetime
 
 from desk import LendingDesk
 from members import Members
-from models import EndReason, LoanState, ReservationKind, ReservationState
-from notifications import Notifications
+from models import EndReason, LoanState, Notification, ReservationKind, ReservationState
 from text import show_next, show_span, show_time
 
 OWNER, BORROWER, BOTH, OTHER_SIDE = "owner", "borrower", "both", "other side"
@@ -46,22 +45,23 @@ NOTICES = [
 
 
 class Notifier:
-    def __init__(self, members: Members, notifications: Notifications):
+    def __init__(self, members: Members):
         self.members = members
-        self.notifications = notifications
 
-    def tell(self, desk: LendingDesk) -> None:
-        """Called with the item's lock held, after everything else. Tells each thing once."""
+    def tell(self, desk: LendingDesk) -> list[Notification]:
+        """What people should read now, each thing once. Saved in the transaction of the change itself."""
+        notices = []
         for entry in desk.activity[desk.told:]:
             for record, begins, type, whom, text in NOTICES:
                 if entry.record.startswith(f"{record}-") and entry.what.startswith(begins):
-                    self._send(desk, type, whom, text, entry.record, entry.who)
+                    notices += self._make(desk, type, whom, text, entry.record, entry.who)
                     break
         desk.told = len(desk.activity)
         for type, whom, text, record in self._reminders(desk, desk.clock.now()):
             if (type, record) not in desk.reminded:
                 desk.reminded.add((type, record))
-                self._send(desk, type, whom, text, record)
+                notices += self._make(desk, type, whom, text, record)
+        return notices
 
     def _reminders(self, desk: LendingDesk, now: datetime) -> Iterator[tuple[str, str, str, str]]:
         """The reminders that are true at this moment, whether or not they were sent before."""
@@ -82,17 +82,15 @@ class Notifier:
             yield ("Reminder: reservation at risk", BORROWER,
                    "{item} may not be ready for you, {period}: it " + risk[1] + ".", risk[0].id)
 
-    def _send(self, desk: LendingDesk, type: str, whom: str, text: str, record: str,
-              who: str | None = None) -> None:
+    def _make(self, desk: LendingDesk, type: str, whom: str, text: str, record: str,
+              who: str | None = None) -> list[Notification]:
         reservation = desk.reservation_behind(record)       # None for an issue outside a loan
         owner, borrower = desk.item.owner_id, reservation and reservation.borrower_id
         told = {OWNER: [owner], BORROWER: [borrower], BOTH: [owner, borrower],
                 OTHER_SIDE: [borrower if who == owner else owner]}[whom]
         sentence = text.format(**self._words(desk, reservation, record, who))
-        now = desk.clock.now().astimezone(desk.item.time_zone)
-        for member_id in told:
-            if member_id:
-                self.notifications.add(member_id, type, desk.item.display_code, record, sentence, now)
+        return [Notification(None, member_id, type, desk.item.display_code, record, sentence, desk.clock.now())
+                for member_id in told if member_id]
 
     def _words(self, desk: LendingDesk, r, record: str, who: str | None) -> dict[str, str]:
         zone = desk.item.time_zone

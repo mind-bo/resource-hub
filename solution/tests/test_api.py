@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from api import WEB
+from helpers import saved
 from test_races import at_once
 from web import SLOT, Person
 
@@ -308,8 +309,6 @@ def random_request(dice):
 def test_twenty_browsers_at_random(app, people, eager, seed, record_property):
     """No error, no thread stuck, and every rule about one item still holds."""
     app.state.catalog.new_code = lambda: "4821"
-    for desk in app.state.catalog.desks.values():
-        desk.new_code = lambda: "4821"
     ana, ben, cal = people
     cal.post("/api/items", LADDER)
     for person, code in ((ana, 1001), (ben, 1002), (cal, 1003)):
@@ -336,7 +335,8 @@ def test_twenty_browsers_at_random(app, people, eager, seed, record_property):
         record_property(name, number)
     assert len(codes) == 2000                                   # nobody ended early
     lent = 0
-    for desk in app.state.catalog.desks.values():
+    for code in app.state.catalog.codes():
+        desk = saved(app.state.catalog, code)
         blocked = sorted((r.start, r.blocked_until) for r in desk.reservations if r.blocks_calendar)
         assert all(a[1] <= b[0] for a, b in pairwise(blocked))                          # BR-04
         assert sum(loan.is_open() for loan in desk.loans) <= 1                          # BR-05

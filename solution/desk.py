@@ -1,4 +1,3 @@
-import itertools
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -38,13 +37,13 @@ class LendingDesk:
         self.issues: list[Issue] = []
         self.activity: list[ActivityEntry] = []
         self.first_results: dict[tuple[str, str], FirstResult] = {}     # by member and request key
+        self.windows_added = 0                      # so that W-3 is never used twice
+        self.blocks_added = 0
         self.told = 0                               # how many activity entries people were told about
         self.reminded: set[tuple[str, str]] = set() # which reminders were sent, about which record
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
-        self._window_numbers = itertools.count(1)
-        self._block_numbers = itertools.count(1)
         self._note(clock.now(), item.owner_id, "listed", item.display_code)
 
     # --- request keys ------------------------------------------------------
@@ -183,8 +182,9 @@ class LendingDesk:
         for n in range(weeks):
             later = timedelta(weeks=n)
             times.append((to_utc(local_start + later), to_utc(local_end + later)))
-        windows = [AvailabilityPeriod(f"W-{next(self._window_numbers)}", PeriodKind.WINDOW, *t)
-                   for t in times]
+        windows = [AvailabilityPeriod(f"W-{self.windows_added + n}", PeriodKind.WINDOW, *t)
+                   for n, t in enumerate(times, start=1)]
+        self.windows_added += len(windows)
         self.availability += windows
         ids = windows[0].id if weeks == 1 else f"{windows[0].id} to {windows[-1].id}"
         self._note(now, actor, f"added {ids}", self.item.display_code)
@@ -197,7 +197,8 @@ class LendingDesk:
         for r in self._promised(now):
             if overlaps(start, end, r.start, r.end):
                 raise Refused(f"{r.id} is {r.state} for that time, so the owner cannot block it.")
-        block = AvailabilityPeriod(f"B-{next(self._block_numbers)}", PeriodKind.OWNER_BLOCK, start, end)
+        self.blocks_added += 1
+        block = AvailabilityPeriod(f"B-{self.blocks_added}", PeriodKind.OWNER_BLOCK, start, end)
         self.availability.append(block)
         self._note(now, actor, f"added {block.id}", self.item.display_code)
         return block

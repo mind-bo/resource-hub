@@ -1,6 +1,7 @@
 """FR-25: who is told what, once, and the reminders."""
 import random
 import re
+import time
 
 import pytest
 
@@ -8,10 +9,10 @@ from clock import TestClock
 from helpers import ALL_COMMANDS, BORROWER, FRIDAY_10AM, OTHER, OWNER, at, new_desk
 from members import Members
 from models import Refused
-from notifications import Notifications
 from notifier import NOTICES, Notifier
-from test_api import RESERVE, book, lend
-from web import SLOT
+from sweep import start_sweep
+from test_api import LADDER, RESERVE, book, lend
+from web import SLOT, WINDOW
 
 NOBODY = re.compile("listed|edited|paused|resumed|turned borrow now|added|removed|passed inspection|failed inspection|"
                     "repaired|sent to maintenance|marked missing|found|awaiting inspection|retired|reported missing|"
@@ -19,24 +20,24 @@ NOBODY = re.compile("listed|edited|paused|resumed|turned borrow now|added|remove
 
 
 @pytest.fixture
-def told():
-    """A desk with a notifier, without locks and HTTP. told(name) lists what one person was told."""
-    members, notices = Members(TestClock(FRIDAY_10AM)), Notifications()
+def told(new_database):
+    """A desk with a notifier, without HTTP. told(member) lists what one person was told."""
+    members, notices = Members(new_database(), TestClock(FRIDAY_10AM)), []
     for name in ("Ana", "Ben", "Cal"):
         members.sign_up(name, name, "password", "Here")
-    desk, notifier = new_desk(), Notifier(members, notices)
+    desk, notifier = new_desk(), Notifier(members)
 
     def types(member_id):
-        notifier.tell(desk)
-        return [n.type for n in notices.of(member_id)[::-1]]
-    types.desk, types.notices, types.notifier = desk, notices, notifier
+        notices.extend(notifier.tell(desk))
+        return [n.type for n in notices if n.member_id == member_id]
+    types.desk, types.notifier = desk, notifier
     return types
 
 
 def after(told, *commands):
     for command in commands:
         ALL_COMMANDS[command](told.desk)
-        told.notifier.tell(told.desk)
+        told(OWNER)
     return told(OWNER), told(BORROWER)
 
 
@@ -98,7 +99,7 @@ def test_nothing_is_told_twice(told):
     after(told, "borrow", "handover", "claim", "acknowledge")
     before = len(told(OWNER))
     for _ in range(3):
-        told.notifier.tell(told.desk)
+        assert told.notifier.tell(told.desk) == []
     assert len(told(OWNER)) == before
 
 
@@ -165,21 +166,23 @@ def test_the_next_borrower_is_warned_once(people):
     assert "Reason: item not ready" in cal.get("/api/notifications").json()["notifications"][0]["text"]
 
 
-def test_a_reminder_waits_until_someone_opens_the_item(app, people):
-    """There is no background work yet. Challenge 5 adds it."""
+def test_reminders_come_without_a_visitor(app, people, record_property):
+    """The gap of Challenge 4: time passes, nobody opens the item, and Ben is reminded all the same."""
     ana, ben, cal = people
     book(ana, ben)
-    app.state.catalog.clock.advance(at(9, 13) - at(8, 10))      # time passes and nobody looks
-    assert reminders(ben) == []                                 # the bell opens no item
-    cal.get("/api/items")                                       # anybody's search does
-    assert reminders(ben) == ["pickup is near"]
+    stop = start_sweep(app.state.catalog, every=0.02)
+    app.state.catalog.clock.advance(at(9, 13) - at(8, 10))
+    time.sleep(0.5)
+    stop.set()
+    record_property("reminders", f"Ana: {', '.join(reminders(ana))}; Ben: {', '.join(reminders(ben))}")
+    assert reminders(ben) == reminders(ana) == ["pickup is near"]
 
 
 def test_a_reminder_that_is_no_longer_true_is_not_sent(app, people):
     ana, ben, cal = people
     book(ana, ben)
     app.state.catalog.clock.advance(at(9, 14, 30) - at(8, 10))  # the first look is after the pickup deadline
-    ana.item()
+    app.state.catalog.apply_deadlines()
     assert types(ben)[-1] == "Reservation expired" and reminders(ben) == []
 
 
@@ -194,6 +197,23 @@ def test_reading(people):
     after = ana.get("/api/notifications").json()
     assert (seen["unread"], after["unread"], len(after["notifications"])) == (2, 1, 3)
     assert ben.get("/api/notifications").json() == {"unread": 0, "notifications": []}
+
+
+def test_times_are_on_the_clock_of_the_item(app, people, record_property):                          # BR-16
+    """Ben asks for a drill in Detroit and a saw in Chicago at the same moment. The file has one time, in UTC."""
+    ana, ben, cal = people
+    saw = LADDER | {"name": "Circular saw", "time_zone": "America/Chicago"}
+    assert ana.post("/api/items", saw).json()["code"] == "EQ-1003"
+    for code in ("EQ-1001", "EQ-1003"):
+        ana.post(f"/api/items/{code}/windows", WINDOW)
+        assert ben.post(f"/api/items/{code}/reservations", SLOT).status_code == 200
+    sent = {n["item"]: n["sent_at"] for n in ana.get("/api/notifications").json()["notifications"]}
+    record_property("Detroit", sent["EQ-1001"])
+    record_property("Chicago", sent["EQ-1003"])
+    assert sent == {"EQ-1001": "2027-01-08T10:00:00-05:00", "EQ-1003": "2027-01-08T09:00:00-06:00"}
+    rows = app.state.catalog.database.connection.execute("SELECT DISTINCT sent_at FROM notifications").fetchall()
+    record_property("in the file", ", ".join(row["sent_at"] for row in rows))
+    assert [row["sent_at"] for row in rows] == ["2027-01-08T15:00:00.000000+00:00"]
 
 
 def test_a_notification_never_holds_the_code_or_the_address(people):

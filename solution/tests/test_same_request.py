@@ -1,7 +1,7 @@
 """FR-17, BR-11: the same request is decided once, however often it arrives."""
 import pytest
 
-from helpers import BORROWER, new_desk
+from helpers import BORROWER, new_desk, saved
 from models import NotUnderstood
 from test_races import at_once
 from web import SLOT, Person
@@ -95,7 +95,7 @@ def test_one_wrong_pickup_code_sent_10_times_counts_once(app_people, record_prop
     ana.wait(28 * 60)
     for _ in range(10):
         assert ana.post(f"{RESERVE}/R-1/handover", {"code": "0000", "condition": "Good"}, key="w").status_code == 409
-    [reservation] = app.state.catalog.desks["EQ-1001"].reservations
+    [reservation] = saved(app.state.catalog).reservations
     record_property("wrong tries counted", reservation.wrong_code_tries)
     assert (reservation.wrong_code_tries, reservation.pickup_code) == (1, "4821")
 

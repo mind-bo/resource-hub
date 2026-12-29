@@ -63,22 +63,24 @@ def test_the_profile(people):
     assert "ben@example.com" not in cal.get("/api/items/EQ-1002").text
 
 
-def new_members():
-    members = Members(TestClock(FRIDAY_10AM))
+@pytest.fixture
+def members(new_database):
+    members = Members(new_database(), TestClock(FRIDAY_10AM))
     members.sign_up("Ana", "ana@x", "right password", "Here")
     return members
 
 
-def test_passwords_are_not_readable():
-    members = new_members()
+def test_passwords_are_not_readable(members):
     members.sign_up("Ben", "ben@x", "right password", "Here")
-    ana, ben = members.by_id.values()
+    ana, ben = members.get("M-101"), members.get("M-102")
     assert ana.password != ben.password                         # the salt makes equal passwords look different
-    assert "right" not in repr(vars(members)) and ana.password not in repr(ana)
+    assert ana.password not in repr(ana)
+    path = members.database.path
+    for file in path.parent.glob(f"{path.name}*"):              # the file, and the -wal beside it
+        assert b"right password" not in file.read_bytes()
 
 
-def test_wrong_sign_ins_are_limited():
-    members = new_members()
+def test_wrong_sign_ins_are_limited(members):
     for email in ("ana@x", "nobody@x"):
         for _ in range(5):
             with pytest.raises(NotSignedIn, match="The email or the password is not right."):
@@ -89,8 +91,7 @@ def test_wrong_sign_ins_are_limited():
     assert members.sign_in("ANA@x", "right password").name == "Ana"
 
 
-def test_a_stranger_cannot_lock_a_member_out():
-    members = new_members()
+def test_a_stranger_cannot_lock_a_member_out(members):
     for visitor in ("the stranger", "another stranger"):
         for _ in range(5):
             with pytest.raises(NotSignedIn):
@@ -132,8 +133,7 @@ def test_a_made_up_address_gives_no_new_tries(monkeypatch, tmp_path, record_prop
     assert got == [401] * 5 + [429] * 3
 
 
-def test_a_right_sign_in_starts_the_count_again():
-    members = new_members()
+def test_a_right_sign_in_starts_the_count_again(members):
     for _ in range(3):
         for _ in range(4):
             with pytest.raises(NotSignedIn):
@@ -141,16 +141,15 @@ def test_a_right_sign_in_starts_the_count_again():
         members.sign_in("ana@x", "right password")
 
 
-def test_40_guesses_at_once_are_five_guesses(eager, record_property):
-    members = new_members()
+def test_40_guesses_at_once_are_five_guesses(members, eager, record_property):
     results = at_once(*[lambda: members.sign_in("ana@x", "wrong")] * 40)
     record_property("guesses that were checked", sum(isinstance(r, NotSignedIn) for r in results))
     record_property("refused unchecked", sum(isinstance(r, TooManyTries) for r in results))
     assert sum(isinstance(r, TooManyTries) for r in results) == 35
 
 
-def test_a_session_ends_after_14_days():
-    sessions = Sessions(TestClock(FRIDAY_10AM))
+def test_a_session_ends_after_14_days(members):
+    sessions = Sessions(members.database, TestClock(FRIDAY_10AM))
     token = sessions.start("M-101")
     sessions.clock.advance(timedelta(days=14) - timedelta(minutes=1))
     assert sessions.member(token) == "M-101"
@@ -163,9 +162,9 @@ NOBODYS_NAMES = ["operator", "Product", "The  operator", "ResourceHub"]         
 
 
 @pytest.mark.parametrize("name", ["Operator", *NOBODYS_NAMES])
-def test_nobody_is_called_operator(name):
+def test_nobody_is_called_operator(members, name):
     with pytest.raises(Refused):
-        new_members().sign_up(name, "o@x", "right password", "Here")
+        members.sign_up(name, "o@x", "right password", "Here")
 
 
 @pytest.mark.parametrize("name", NOBODYS_NAMES)
@@ -199,11 +198,11 @@ def test_another_site_cannot_send_requests_for_a_member(people, address, record_
     assert ana.web.post("/api/items/EQ-1001/steps/pause", headers=ours).status_code == 200
 
 
-def test_without_demo_there_is_nobody_and_no_demo_clock():
+def test_without_demo_there_is_nobody_and_no_demo_clock(new_database):
     from fastapi.testclient import TestClient
     from clock import SystemClock
     from main import build, random_code
-    web = TestClient(build(SystemClock(), random_code, "op"))
+    web = TestClient(build(new_database(), SystemClock(), random_code, "op"))
     assert web.get("/api/demo").status_code == 404
     assert web.post("/api/demo/wait", json={"minutes": 5}).status_code in (404, 405)
     assert web.post("/api/session", json={"email": "ana@example.com", "password": "demo-password"}).status_code == 401

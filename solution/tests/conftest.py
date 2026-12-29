@@ -1,7 +1,9 @@
 import sys
+from itertools import count
 
 import pytest
 
+from database import Database
 from web import WINDOW, Person, demo_app, running
 
 
@@ -15,8 +17,20 @@ def eager():
 
 
 @pytest.fixture
-def app():
-    return demo_app()
+def new_file(tmp_path):
+    """Makes the path of a new database file, as often as you call it."""
+    numbers = count(1)
+    return lambda: tmp_path / f"{next(numbers)}.db"
+
+
+@pytest.fixture
+def new_database(new_file):
+    return lambda: Database(new_file())
+
+
+@pytest.fixture
+def app(new_file):
+    return demo_app(new_file())
 
 
 @pytest.fixture

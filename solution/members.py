@@ -1,11 +1,12 @@
 import hashlib
 import secrets
 import threading
-from dataclasses import replace
 from datetime import datetime, timedelta
 
 from clock import Clock
+from database import Database
 from models import OPERATOR, PRODUCT, Member, NotSignedIn, Refused, TooManyTries
+from storage import from_row, insert, to_row
 
 MOST_WRONG_SIGN_INS = 5
 PAUSE = timedelta(minutes=15)
@@ -37,23 +38,21 @@ def refuse_a_reserved(name: str) -> None:
 class Members:
     """Who has an account. Knows people and nothing about items."""
 
-    def __init__(self, clock: Clock):
-        self.by_id: dict[str, Member] = {}
-        self.ids: dict[str, str] = {}                       # email -> member ID
-        self.tries: dict[str, list[datetime]] = {}          # email -> sign-ins that did not succeed
+    def __init__(self, database: Database, clock: Clock):
+        self.database = database
         self.clock = clock
-        self.lock = threading.Lock()        # held for a moment, and nothing else is taken with it
+        self.tries: dict[str, list[datetime]] = {}          # email -> wrong sign-ins; memory only
+        self.lock = threading.Lock()        # for the tries, held for a moment
 
     def sign_up(self, name: str, email: str, password: str, general_area: str) -> Member:
         refuse_a_reserved(name)
-        email = email.lower()
-        stored = hash_password(password, secrets.token_bytes(16))       # slow, so before the lock
-        with self.lock:
-            if email in self.ids:
+        stored = hash_password(password, secrets.token_bytes(16))       # slow, so before the transaction
+        with self.database.writing() as db:
+            if self._with_email(email):
                 raise Refused("There is already an account with that email. Sign in instead.")
-            member = Member(f"M-{101 + len(self.by_id)}", name, email, general_area, stored)
-            self.by_id[member.id] = member
-            self.ids[email] = member.id
+            count = db.execute("SELECT count(*) FROM members").fetchone()[0]    # nobody is ever removed
+            member = Member(f"M-{101 + count}", name, email.lower(), general_area, stored)
+            insert(db, "members", to_row(member))
         return member
 
     def sign_in(self, email: str, password: str, visitor: str = "") -> Member:
@@ -64,23 +63,28 @@ class Members:
             if len(tries) >= MOST_WRONG_SIGN_INS:
                 raise TooManyTries("Too many wrong sign-ins. Try again in 15 minutes.")
             self.tries[who] = [*tries, now]               # counted first, checked after
-            member = self.by_id.get(self.ids.get(email.lower()))
+        member = self._with_email(email)
         if not is_password(password, member.password if member else NOBODYS_PASSWORD) or not member:
             raise NotSignedIn("The email or the password is not right.")
         with self.lock:
             self.tries.pop(who, None)
         return member
 
-    def edit(self, member_id: str, name: str, **changes) -> Member:
+    def edit(self, member_id: str, name: str, general_area: str, profile: str) -> Member:
         refuse_a_reserved(name)
-        with self.lock:
-            self.by_id[member_id] = replace(self.by_id[member_id], name=name, **changes)
-            return self.by_id[member_id]
+        with self.database.writing() as db:
+            db.execute("UPDATE members SET name = ?, general_area = ?, profile = ? WHERE id = ?",
+                       (name, general_area, profile, member_id))
+        return self.get(member_id)
 
     def get(self, member_id: str) -> Member:
-        with self.lock:
-            return self.by_id[member_id]
+        row = self.database.connection.execute("SELECT * FROM members WHERE id = ?", (member_id,)).fetchone()
+        return from_row(Member, row)
 
     def name(self, actor: str) -> str:
         """The name to show for whoever acted: a member, the operator or the product."""
         return actor if actor in (OPERATOR, PRODUCT) else self.get(actor).name
+
+    def _with_email(self, email: str) -> Member | None:
+        row = self.database.connection.execute("SELECT * FROM members WHERE email = ?", (email.lower(),)).fetchone()
+        return row and from_row(Member, row)

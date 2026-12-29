@@ -1,65 +1,75 @@
-import threading
+import sys
+import traceback
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 
+import storage
 from clock import Clock
+from database import Database
 from desk import LendingDesk, TimeRules
-from models import FirstResult, Item, NotFound, NotUnderstood
+from models import Item, Notification, NotUnderstood
 
 
 class Catalog:
-    """Finds the desk that decides about an item, and lets one thread at a time use it."""
+    """The way to the desk of an item. The desk is made from the file, and lives as long as the with block."""
 
-    def __init__(self, clock: Clock, new_code: Callable[[], str], rules: TimeRules = TimeRules(),
-                 new_lock: Callable[[], AbstractContextManager] = threading.Lock,
-                 tell: Callable[[LendingDesk], None] = lambda desk: None):
-        self.desks: dict[str, LendingDesk] = {}
-        self.locks: dict[str, AbstractContextManager] = {}      # one per item, kept beside its desk
+    def __init__(self, database: Database, clock: Clock, new_code: Callable[[], str],
+                 rules: TimeRules = TimeRules(),
+                 tell: Callable[[LendingDesk], list[Notification]] = lambda desk: []):
+        self.database = database
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
-        self.new_lock = new_lock
-        self.tell = tell                    # writes the notifications of one item, see Notifier
-        self.listed: dict[tuple[str, str], FirstResult] = {}    # by member and request key
-        self.list_lock = new_lock()         # for the three dicts above, never for a desk
+        self.tell = tell                    # makes the notifications of one item, see Notifier
 
     def list_item(self, actor: str, key: str | None = None, **details) -> str:
         """List one physical unit and return its code. The same key again returns the same code."""
-        with self.list_lock:
-            first = self.listed.get((actor, key))
-            if first and first.asked != repr(details):
+        with self.database.writing() as db:
+            first = db.execute("SELECT asked, display_code FROM listing_keys JOIN items ON items.id = item_id"
+                               " WHERE actor = ? AND key = ?", (actor, key)).fetchone()
+            if first and first["asked"] != repr(details):
                 raise NotUnderstood("That request key already belongs to a different request.")
             if first:
-                return first.answer
-            code = f"EQ-{1001 + len(self.desks)}"
-            desk = LendingDesk(Item(display_code=code, owner_id=actor, **details),
-                               self.clock, self.new_code, self.rules)
-            self.locks[code] = self.new_lock()
-            self.desks[code] = desk
+                return first["display_code"]
+            item_id = db.execute("SELECT coalesce(max(id), 1000) + 1 FROM items").fetchone()[0]
+            item = Item(display_code=f"EQ-{item_id}", owner_id=actor, **details)
+            desk = LendingDesk(item, self.clock, self.new_code, self.rules)
+            storage.save(db, item_id, {}, storage.rows_of(desk))
             if key:
-                self.listed[actor, key] = FirstResult(repr(details), code)
-        return code
+                storage.insert(db, "listing_keys", {"actor": actor, "key": key, "asked": repr(details),
+                                                    "item_id": item_id})
+        return item.display_code
 
     def codes(self) -> list[str]:
-        """The codes of all items at this moment. A copy, so nobody holds a lock while using it."""
-        with self.list_lock:
-            return list(self.desks)
+        rows = self.database.connection.execute("SELECT display_code FROM items ORDER BY id")
+        return [row["display_code"] for row in rows]
 
     @contextmanager
     def desk(self, display_code: str) -> Iterator[LendingDesk]:
-        """The desk of one item, for this thread alone until the with block ends."""
-        with self.list_lock:
-            if display_code not in self.desks:
-                raise NotFound(f"There is no item {display_code}.")
-            desk, lock = self.desks[display_code], self.locks[display_code]
-        with lock:
+        """The desk of one item, to change it. One transaction: all of it is saved, or nothing."""
+        with self.database.writing() as db:
+            desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules)
+            before = storage.rows_of(desk)
             desk.apply_deadlines()
-            try:
-                yield desk
-            finally:
-                self.tell(desk)             # still inside the lock, also after a refusal
+            yield desk
+            for notice in self.tell(desk):
+                storage.add_notification(db, notice)
+            storage.save(db, item_id, before, storage.rows_of(desk))
+
+    @contextmanager
+    def look(self, display_code: str) -> Iterator[LendingDesk]:
+        """A copy of the desk, only to look at. Passed deadlines count in it, and nothing is saved."""
+        with self.database.reading() as db:
+            desk, _ = storage.load(db, display_code, self.clock, self.new_code, self.rules)
+        desk.apply_deadlines()
+        yield desk
 
     def apply_deadlines(self) -> None:
+        """Save every deadline that has passed, and send every reminder that is due."""
         for code in self.codes():
-            with self.desk(code):
-                pass                        # opening the desk applies its deadlines
+            try:
+                with self.desk(code):
+                    pass                        # opening the desk applies its deadlines
+            except Exception:
+                print(f"The sweep could not finish {code}:", file=sys.stderr)
+                traceback.print_exc()

@@ -1,0 +1,176 @@
+title = "Challenge 5, SQLite"
+
+[groups.browser]
+files = ["test_browser.py"]
+needs = ["chrome"]
+
+[groups.races]
+files = ["test_races.py", "test_crash.py"]
+
+[groups.api]
+files = ["test_api.py", "test_same_request.py"]
+
+[[checks]]
+name = "Killed in a burst of bookings"
+test = "test_crash.py::test_killed_in_a_burst_of_bookings"
+done = "Eight clients booked as fast as they could. The program was killed at a random moment and started again on the same file, 8 times. The same was done with a program that answers before it saves (LateCommit, 8 times) and with one that saves statement by statement (NoTransactions, 16 times)."
+expected = "The real program has no round with a problem: nothing that was said is lost, nothing is half saved, and asking again is safe. Both broken programs have at least one."
+
+[[checks]]
+name = "A crash at every step of a handover"
+test = "test_crash.py::test_a_crash_at_every_step_of_a_handover"
+done = "The program was killed before each statement of a handover, and once more after the commit. Then it was started again, and the same request was sent again."
+expected = "Nothing is saved at every place before the commit, everything after it, and never a half. Asking again always ends with one loan."
+
+[[checks]]
+name = "The same without transactions"
+test = "test_crash.py::test_the_test_above_finds_half_a_handover"
+done = "The same handover, with a program that saves statement by statement."
+expected = "At least 5 places leave half a handover. This shows that the test above can fail."
+
+[[checks]]
+name = "Every screen after a restart"
+test = "test_restart.py::test_every_screen_is_the_same_after_a_restart"
+done = "The program stopped in the middle of a dispute and started again. What Ana, Ben and Cal read on every screen was compared with what they read before."
+expected = "No answer is different."
+
+[[checks]]
+name = "The same request key after a restart"
+test = "test_restart.py::test_the_same_key_gives_the_first_answer_after_a_restart"
+done = "Ben sent a request. The program started again, and he sent it once more with the same key."
+expected = "He gets the first answer, letter by letter, and there is one reservation."
+
+[[checks]]
+name = "Off for three days"
+test = "test_restart.py::test_deadlines_that_passed_while_the_program_was_off"
+done = "R-1 was Confirmed and R-2 was Pending when the program stopped on Friday. It started again on Monday."
+expected = "Both are Expired, each at its own time on Saturday, on the first look and also after the sweep has saved it."
+
+[[checks]]
+name = "The real program sweeps by itself"
+test = "test_restart.py::test_the_program_starts_the_sweep"
+done = "A request ran out while the program was off. Then main.py was started, and nobody asked it for anything."
+expected = "The file has the request as Expired."
+
+[[checks]]
+name = "Reminders without a visitor"
+test = "test_notifications.py::test_reminders_come_without_a_visitor"
+done = "Time passed to one hour before the pickup, and nobody opened the item."
+expected = "The sweep reminds Ana and Ben once each."
+
+[[checks]]
+name = "One item fails in the sweep"
+test = "test_restart.py::test_the_sweep_goes_on_when_one_item_fails"
+done = "A deadline passed on three items, and an error was put into the second."
+expected = "The first and the third are saved as finished."
+
+[[checks]]
+name = "Saved and loaded, or kept in memory"
+test = "test_catalog.py::test_a_saved_desk_is_the_same_as_one_that_stays_in_memory"
+done = "300 random commands for three items were given to desks that are loaded and saved each time, and to desks that stay in memory. This was done 30 times."
+expected = "All 9,000 commands have the same answer, and all 90 items are equal at the end."
+
+[[checks]]
+name = "A full disk"
+test = "test_restart.py::test_a_full_disk_leaves_nothing_behind"
+done = "The file was not allowed to grow, and 100 requests were written in one transaction. Then it could grow again."
+expected = "The transaction fails, no row is added, and the next command works."
+
+[[checks]]
+name = "What the file refuses by itself"
+test = "test_restart.py::test_what_the_file_refuses_by_itself"
+done = "Nine wrong changes were made straight in the file, past the program."
+expected = "SQLite refuses each of them and names the rule."
+
+[[checks]]
+name = "100 people, one slot, 1,000 times"
+test = "test_races.py::test_100_people_race_for_one_slot_1000_times"
+done = "100 threads asked for one slot at the same moment, in 1,000 rounds, all through the file."
+expected = "One winner in every round."
+
+[[checks]]
+name = "Times of notifications"
+test = "test_notifications.py::test_times_are_on_the_clock_of_the_item"
+done = "At one moment Ben asked for a drill in Detroit and for a saw in Chicago. Ana read her notifications, and the test read the file."
+expected = "10:00 in Detroit and 9:00 in Chicago. The file holds one time, 15:00 in UTC."
+
+[[checks]]
+name = "A loan in two browsers"
+test = "test_browser.py::test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers"
+done = "Ana on a desktop and Ben on a phone went through one loan, through the pages only. Under Notifications, Ana read when Ben had asked. Ben's browser was set to Tokyo."
+expected = "Ben's request reads 10:00 AM, Ben reads the times beside the drill, the loan ends as Returned, and no script fails."
+pictures = ["loan-1-request-sent-phone", "loan-2-request-waits-desktop", "loan-3-code-phone", "loan-4-hand-over-desktop",
+  "loan-5-on-loan-phone", "loan-6-is-it-back-desktop", "loan-7-inspect-desktop", "loan-8-returned-phone"]
+
+[[checks]]
+name = "Every screen on a phone and on a desktop"
+test = "test_browser.py::test_every_screen_is_usable"
+done = "Every screen was opened at 390 and at 1280 pixels, and also a dialog, a settled report and a long list of windows. On the phone the menu and the search were opened too."
+expected = "Nothing is wider than the window, and nothing to press is lower than 40 pixels."
+pictures = [
+  "sign-in-phone", "sign-in-desktop", "explore-phone", "explore-desktop", "item-phone", "item-desktop", "reserve-phone", "reserve-desktop",
+  "borrowing-phone", "borrowing-desktop", "equipment-phone", "equipment-desktop", "manage-phone", "manage-desktop", "new-phone", "new-desktop",
+  "edit-phone", "edit-desktop", "requests-phone", "requests-desktop", "pickup-phone", "pickup-desktop", "notifications-phone",
+  "notifications-desktop", "activity-phone", "activity-desktop", "profile-phone", "profile-desktop", "dialog-retire-phone", "menu-open-phone"]
+
+[[checks]]
+name = "A time that is taken"
+test = "test_browser.py::test_the_loser_can_take_the_next_free_time_with_one_press"
+done = "Cal asked for a time inside Ben's reservation, and then took the next free time that the page offered."
+expected = "The reservation begins at 5:30 PM."
+pictures = ["time-not-free-phone"]
+
+[[checks]]
+name = "Another way on after a reload without an answer"
+test = "test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out"
+done = "Ben loaded the page anew, and the question who he is got no answer. Then he pressed \"ResourceHub\" at the top, and not \"Try again\"."
+expected = "The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in."
+
+[[checks]]
+name = "Both sides of a disputed return"
+test = "test_browser.py::test_both_accounts_after_48_hours"
+done = "Nobody answered for 48 hours. Then Ana and Ben each gave their account."
+expected = "Each reads what the other wrote."
+pictures = ["both-accounts-phone"]
+
+[[checks]]
+name = "The name operator"
+test = "test_accounts.py::test_nobody_takes_the_name_operator_later"
+done = "Ana changed her name in her profile to operator and to Product, and to the words that the history shows for them."
+expected = "Each is refused, and she is still called Ana. In the history these names stand for whoever is no member."
+
+[[checks]]
+name = "At least one hour"
+test = "test_browser.py::test_a_booking_under_an_hour_is_refused"
+done = "Cal asked in Chrome for 59 minutes, and then for an hour. The next day, at 10 AM, Cal borrowed at once, first until 10:59 and then until 11."
+expected = "The page says that a booking lasts at least one hour, and so does the desk. The hour is accepted, both times."
+
+[[checks]]
+name = "Damage found after the return"
+test = "test_browser.py::test_damage_found_after_the_return_is_told_to_the_last_borrower"
+done = "Ana acknowledged the return, found damage and reported it before her inspection. Ben opened the notice on his phone and answered."
+expected = "Ben is told, reads what Ana wrote and answers once. Ana reads his answer."
+
+[[checks]]
+name = "Who reads a report of damage"
+test = "test_api.py::test_damage_found_after_the_return_can_be_answered_by_the_last_borrower_only"
+done = "The same through the API. Cal tried to answer too, and then borrowed the drill next."
+expected = "Ben can answer once. Cal gets a 404, and reads nothing of it, also as the next borrower."
+
+[[checks]]
+name = "A new pickup address"
+test = "test_notifications.py::test_a_new_pickup_address_is_told_to_the_borrower_who_needs_it"
+done = "Ben's reservation was Confirmed and Cal's still waited. Ana changed the address, saved the same address again, and changed something else."
+expected = "Ben gets one notice, without the address in it, and finds the new address in his reservation. Cal is told nothing."
+
+[[checks]]
+name = "A stranger guesses a password"
+test = "test_accounts.py::test_wrong_passwords_count_for_the_visitor_who_typed_them"
+done = "A stranger typed six wrong passwords for Ana's account. Then Ana signed in from another address."
+expected = "The stranger is stopped at the sixth. Ana signs in."
+
+[[checks]]
+name = "A stranger with made-up addresses"
+test = "test_accounts.py::test_a_made_up_address_gives_no_new_tries"
+done = "The program was started as people start it. A stranger typed eight wrong passwords for Ana's account, and each time claimed to come from another address."
+expected = "The stranger is stopped at the sixth all the same."

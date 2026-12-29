@@ -16,10 +16,10 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, NaiveDatetime
 
 import views
 from catalog import Catalog
-from clock import TestClock, to_utc
+from clock import DemoClock, to_utc
 from desk import LendingDesk, check_length
 from members import Members
-from models import (OPERATOR, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
+from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
                     Reservation, ReservationKind, ReservationState, TooManyTries)
 from notifications import Notifications
 from sessions import SESSION_LENGTH, Sessions
@@ -161,13 +161,8 @@ REPORTS = {"dispute": LendingDesk.dispute_return, "damage": LendingDesk.report_d
 
 # --- answers ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class Answer:
-    status: int
-    body: str           # JSON text, so that nothing can change it later
-
-    def response(self) -> Response:
-        return Response(self.body, self.status, media_type="application/json")
+def send(answer: Answer) -> Response:
+    return Response(answer.body, answer.status, media_type="application/json")
 
 
 def refused(refusal: Refused, desk: LendingDesk | None = None) -> Answer:
@@ -234,7 +229,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     OperatorChange = Annotated[Change, Depends(operator_change)]
 
     def decide(change: Change, code: str, body: Body | None, act: Callable[[LendingDesk], Any]) -> Response:
-        """One change to one item. The key, the decision and its answer share one hold of the lock."""
+        """One change to one item. The key, the decision and its answer share one transaction."""
         asked = f"{change.what} {body.model_dump_json() if body else ''}"
 
         def answer() -> Answer:
@@ -248,25 +243,25 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
         with catalog.desk(code) as desk:
             first = desk.once(change.who, change.key, asked, answer)
-        return first.response()
+        return send(first)                  # the with block has ended, so everything is saved
 
     def each_desk(look: Callable[[LendingDesk], dict | None]) -> list[dict]:
-        """Open every desk in turn, one at a time, and keep what look finds."""
+        """Look at every item in turn, and keep what look finds."""
         found = []
         for code in catalog.codes():
-            with catalog.desk(code) as desk:
+            with catalog.look(code) as desk:
                 if (seen := look(desk)) is not None:
                     found.append(seen)
         return found
 
     @app.exception_handler(Refused)
     def say_no(request: Request, refusal: Refused) -> Response:
-        return refused(refusal).response()
+        return send(refused(refusal))
 
     @app.exception_handler(RequestValidationError)
     def not_understood(request: Request, error: RequestValidationError) -> Response:
         first = error.errors()[0]
-        return Answer(422, json.dumps({"refused": f"{first['loc'][-1]}: {first['msg']}."})).response()
+        return send(Answer(422, json.dumps({"refused": f"{first['loc'][-1]}: {first['msg']}."})))
 
     # --- accounts ---
 
@@ -324,13 +319,13 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
     @app.get("/api/items/{code}")
     def item(who: Who, code: str) -> dict:
-        with catalog.desk(code) as desk:
+        with catalog.look(code) as desk:
             return show.details(desk, who)
 
     @app.get("/api/items/{code}/free")
     def free(who: Who, code: str, end: NaiveDatetime, start: NaiveDatetime | None = None) -> dict:
         """Is this time free, and if not, what is the next one? Without a start it begins now."""
-        with catalog.desk(code) as desk:
+        with catalog.look(code) as desk:
             now = desk.clock.now()
             begin, until = read_period(desk, start, end)
             begin = begin or now
@@ -346,7 +341,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
     @app.get("/api/items/{code}/activity")
     def item_activity(who: Who, code: str) -> list[dict]:
-        with catalog.desk(code) as desk:
+        with catalog.look(code) as desk:
             return show.activity(desk, who)[::-1]
 
     @app.get("/api/borrowing")
@@ -457,7 +452,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
     # --- only with --demo ---
 
-    if isinstance(catalog.clock, TestClock):
+    if isinstance(catalog.clock, DemoClock):
         @app.get("/api/demo")
         def demo() -> dict:
             return {"now": views.in_zone(catalog.clock.now(), ZoneInfo("America/Detroit")),

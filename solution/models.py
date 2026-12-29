@@ -1,7 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
 from zoneinfo import ZoneInfo
 
 
@@ -57,14 +56,20 @@ class Member:
 
 
 @dataclass(frozen=True)
+class Answer:
+    status: int
+    body: str               # JSON text, so that nothing can change it later
+
+
+@dataclass(frozen=True)
 class FirstResult:
     asked: str              # the request, to notice a key that is used for something else
-    answer: Any             # what was sent back; the desk does not look inside
+    answer: Answer          # what was sent back; the desk does not look inside
 
 
 @dataclass(frozen=True)
 class Notification:
-    id: str                 # N-1
+    id: str | None          # N-1, given when it is saved
     member_id: str          # who it is for
     type: str               # "Reservation requested", "Reminder: return is due soon"
     item: str               # EQ-1001, so that the page can link to it

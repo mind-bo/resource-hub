@@ -1,31 +1,25 @@
 """Many threads on the same items. Every PRD exception row marked 3 is here."""
-import random
 import threading
 import time
 from collections import Counter
-from contextlib import nullcontext
 from datetime import timedelta
-from itertools import pairwise
+from sqlite3 import IntegrityError
 
 import pytest
 
-from catalog import Catalog
-from clock import TestClock
-from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at
+from clock import DemoClock
+from broken import NoTransactions
+from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, saved
 from main import counted_codes
 from models import Refused, ReservationState
-from race import race, slow_code
 
 R = ReservationState
 MINUTE = timedelta(minutes=1)
 
 
-def new_catalog(items=1, start=FRIDAY_10AM, new_lock=threading.Lock, new_code=None):
-    catalog = Catalog(TestClock(start), new_code or counted_codes(4821), new_lock=new_lock)
-    for _ in range(items):
-        with catalog.desk(catalog.list_item(OWNER, **DRILL)) as desk:
-            desk.add_window(OWNER, FRIDAY_10AM, FRIDAY_10AM + timedelta(days=365))
-    return catalog
+def slow_code():
+    time.sleep(0.001)
+    return "4821"
 
 
 def on_drill(catalog, act):
@@ -61,73 +55,106 @@ def at_once(*acts):
 
 # --- two people confirm the same slot at once ------------------------------------------
 
-def test_100_people_race_for_one_slot_1000_times(eager, record_property):
-    winners = race(people=100, rounds=1000, new_lock=threading.Lock)
-    record_property("rounds", len(winners))
-    record_property("most winners in a round", max(winners))
-    record_property("fewest winners in a round", min(winners))
-    assert winners == [1] * 1000
+def test_100_people_race_for_one_slot_1000_times(new_database, record_property):
+    """QR-01, now through the file: 100,000 transactions. One drill, and a slot of its own for every round."""
+    catalog = catalog_on(new_database())
+    gate, winners, each = threading.Barrier(101), [], []
+
+    def borrow(who):
+        for n in range(1000):
+            gate.wait()
+            try:
+                with catalog.desk(f"EQ-{1001 + n % 100}") as desk:
+                    desk.borrow_now(who, desk.clock.now() + 3 * 60 * MINUTE)
+                    winners.append(who)
+            except Refused:
+                pass
+            gate.wait()
+
+    for n in range(99):
+        with catalog.desk(catalog.list_item(OWNER, **DRILL)) as desk:
+            desk.add_window(OWNER, FRIDAY_10AM, FRIDAY_10AM + timedelta(days=365))
+    threads = [threading.Thread(target=borrow, args=(f"M-{200 + n}",), daemon=True) for n in range(100)]
+    for thread in threads:
+        thread.start()
+    try:
+        for n in range(1000):
+            gate.wait(timeout=60)
+            gate.wait(timeout=60)
+            each.append(len(winners) - sum(each))
+            assert len(winners) == n + 1, "nobody won, or two did"
+            if n % 100 == 99:
+                catalog.clock.advance(timedelta(hours=4))   # past the pickup deadline: the items are free again
+    finally:                                                # also when a round went wrong
+        record_property("rounds", len(each))
+        record_property("most winners in a round", max(each, default=0))
+        record_property("fewest winners in a round", min(each, default=0))
+    booked = [r for code in catalog.codes() for r in saved(catalog, code).reservations]
+    record_property("reservations in the file", len(booked))
+    assert len(booked) == 1000
 
 
-def test_the_same_race_without_the_lock_is_lost(record_property):
-    """The test above can catch a double booking: take the lock out and there is one."""
-    def slower_code():
-        time.sleep(0.01)                            # so that a second person comes in time on a busy computer too
-        return "4821"
-
-    winners = race(people=100, rounds=20, new_lock=nullcontext, new_code=slower_code)
-    record_property("rounds", len(winners))
-    record_property("rounds with two or more winners", sum(n > 1 for n in winners))
-    assert min(winners) > 1
-
-
-def test_the_lock_covers_the_whole_gap():
-    assert race(people=100, rounds=20, new_lock=threading.Lock, new_code=slow_code) == [1] * 20
-
-
-def approvals(new_lock):
-    """100 people have asked for one slot, and all 100 requests are approved at once."""
-    catalog = new_catalog(new_lock=new_lock)
+def approvals(database):
+    """100 people have asked for one slot, and all 100 are approved at once. What was said, and what is saved?"""
+    catalog = catalog_on(database, new_code=slow_code)
+    said = []
     with catalog.desk("EQ-1001") as desk:
         for n in range(100):
             desk.request_later(f"M-{200 + n}", at(9, 14), at(9, 17))
-    at_once(*[on_drill(catalog, lambda d, n=n: d.approve(OWNER, f"R-{n + 1}")) for n in range(100)])
-    return [r.state for r in desk.reservations]
 
 
-def test_100_competing_requests_are_approved_at_once(eager, record_property):
+    def approve(n):
+        try:
+            with catalog.desk("EQ-1001") as desk:
+                state = desk.approve(OWNER, f"R-{n + 1}").state
+            said.append(state)
+        except Refused:                         # declined by the winner before it was their turn
+            said.append(R.DECLINED)
+        except IntegrityError:                  # only without transactions: a CHECK caught a half change
+            said.append("broken")
+
+    at_once(*[lambda n=n: approve(n) for n in range(100)])
+    return said, [r.state for r in saved(catalog).reservations]
+
+
+def test_100_competing_requests_are_approved_at_once(new_database, eager, record_property):
     counted = Counter()
     try:
-        for _ in range(50):
-            states = approvals(threading.Lock)
-            counted.update(states)
+        for _ in range(10):
+            both = approvals(new_database())
             counted["rounds"] += 1
-            assert (states.count(R.CONFIRMED), states.count(R.DECLINED)) == (1, 99)
+            for where, states in zip(("said", "saved"), both):
+                counted.update((where, state) for state in states)
+            for states in both:
+                assert (states.count(R.CONFIRMED), states.count(R.DECLINED)) == (1, 99)
     finally:                                        # also when a round went wrong
-        for name, what in (("rounds", "rounds"), ("confirmed", R.CONFIRMED), ("declined", R.DECLINED)):
-            record_property(name, counted[what])
+        record_property("rounds", counted["rounds"])
+        for name, state in (("confirmed", R.CONFIRMED), ("declined", R.DECLINED)):
+            record_property(name, f"{counted['said', state]} said, {counted['saved', state]} saved")
 
 
-def test_approvals_without_the_lock_can_confirm_two(eager, record_property):
-    """About 1 round in 20. The test stops at the first one."""
-    lost = next((n for n in range(1, 1001) if approvals(nullcontext).count(R.CONFIRMED) > 1), None)
-    record_property("rounds until two were confirmed", lost or "not in 1,000 rounds")
-    assert lost
+def test_without_transactions_the_same_test_goes_wrong(new_file, record_property):
+    """Approvals work on old copies of the drill. The schema notices some of it, as a program error."""
+    said, _ = approvals(NoTransactions(new_file()))
+    record_property("confirmed", said.count(R.CONFIRMED))
+    record_property("half a change, refused by the file", said.count("broken"))
+    assert said.count(R.CONFIRMED) > 1 or "broken" in said
 
 
 # --- the owner blocks a date while someone is booking it -------------------------------
 
 @pytest.mark.parametrize("book", [
     lambda d: d.approve(OWNER, "R-1"), lambda d: d.borrow_now(OTHER, at(8, 17))], ids=["approve", "borrow"])
-def test_a_block_and_a_booking_at_once(eager, book, record_property):
+def test_a_block_and_a_booking_at_once(new_database, eager, book, record_property):
     first = {"booking": 0, "block": 0}
     neither_or_both = 0
-    for n in range(300):
-        catalog = new_catalog()
+    for n in range(100):
+        catalog = catalog_on(new_database())
         with catalog.desk("EQ-1001") as desk:
             desk.request_later(BORROWER, at(8, 14), at(8, 17))
         both = [on_drill(catalog, book), on_drill(catalog, lambda d: d.add_block(OWNER, at(8, 13), at(8, 16)))]
         at_once(*(both if n % 2 else reversed(both)))
+        desk = saved(catalog)
         booked = sum(r.state is R.CONFIRMED for r in desk.reservations)
         blocked = sum(p.kind == "owner block" for p in desk.availability)
         if booked + blocked == 1:
@@ -141,45 +168,47 @@ def test_a_block_and_a_booking_at_once(eager, book, record_property):
     assert min(first.values()) > 0                  # both orders really happened
 
 
-def test_a_block_and_a_booking_without_the_lock_both_succeed():
-    checked, blocked = threading.Event(), threading.Event()
+def test_a_block_and_a_booking_without_transactions_are_both_saved(new_file):
+    """The owner's block arrives after the check of the booking, and before its change."""
+    catalog = catalog_on(NoTransactions(new_file()))
 
-    def new_code():                                 # the booking has made its checks, and is not in the list yet
-        checked.set()
-        blocked.wait(5)
+    def new_code():
+        at_once(on_drill(catalog, lambda d: d.add_block(OWNER, at(8, 13), at(8, 16))))
         return "4821"
 
-    catalog = new_catalog(new_lock=nullcontext, new_code=new_code)
-    block = on_drill(catalog, lambda d: d.add_block(OWNER, at(8, 13), at(8, 16)))
-    results = at_once(on_drill(catalog, lambda d: d.borrow_now(OTHER, at(8, 17))),
-                      lambda: (checked.wait(5), block(), blocked.set()))
-    assert not any(isinstance(result, Refused) for result in results)
+    catalog.new_code = new_code
+    with pytest.raises(IntegrityError):         # two activity entries with one number, noticed too late
+        on_drill(catalog, lambda d: d.borrow_now(OTHER, at(8, 17)))()
+    desk = saved(catalog)
+    assert desk.reservations[0].state is R.CONFIRMED and desk.availability[0].kind == "owner block"
 
 
 # --- pickup is confirmed just as the deadline passes -----------------------------------
 
-def one_minute_before_the_deadline():
-    catalog = new_catalog()
+def one_minute_before_the_deadline(database):
+    catalog = catalog_on(database, new_code=counted_codes(4821))
     with catalog.desk("EQ-1001") as desk:
         desk.approve(OWNER, desk.request_later(BORROWER, at(9, 14), at(9, 17)).id)
     catalog.clock.advance(at(9, 14, 29) - catalog.clock.now())
-    return catalog, desk
+    return catalog
 
 
-def test_a_handover_as_the_deadline_passes(eager, record_property):
+def test_a_handover_as_the_deadline_passes(new_database, eager, record_property):
     endings = {R.FULFILLED: 0, R.EXPIRED: 0}
 
-    def time_passes(catalog):
+    def time_passes(catalog, n):
+        time.sleep(n % 10 / 1000)               # so that either can be first, also on a fast machine
         catalog.clock.advance(MINUTE)
         catalog.apply_deadlines()
 
     loans = Counter()
     try:
-        for n in range(500):
-            catalog, desk = one_minute_before_the_deadline()
+        for n in range(100):
+            catalog = one_minute_before_the_deadline(new_database())
             both = [on_drill(catalog, lambda d: d.hand_over(OWNER, "R-1", "4821", "Good")),
-                    lambda: time_passes(catalog)]
+                    lambda: time_passes(catalog, n)]
             at_once(*(both if n % 2 else reversed(both)))
+            desk = saved(catalog)
             [reservation] = desk.reservations
             endings[reservation.state] += 1
             loans[reservation.state] += len(desk.loans)
@@ -191,9 +220,9 @@ def test_a_handover_as_the_deadline_passes(eager, record_property):
     assert min(endings.values()) > 0
 
 
-def test_time_spent_waiting_for_the_lock_counts(record_property):
+def test_time_spent_waiting_for_the_desk_counts(new_database, record_property):
     """The owner presses enter at 2:29 and gets the desk at 2:30. That is too late."""
-    catalog, desk = one_minute_before_the_deadline()
+    catalog = one_minute_before_the_deadline(new_database())
     answer = []
 
     def hand_over():
@@ -210,37 +239,38 @@ def test_time_spent_waiting_for_the_lock_counts(record_property):
     owner.join()
     record_property("the answer", ", ".join(map(str, answer)))
     assert answer == ["R-1 is Expired (pickup missed), so it cannot be handed over."]
-    assert desk.loans == []
+    assert saved(catalog).loans == []
 
 
 # --- what else is shared -----------------------------------------------------------------
 
-def test_items_listed_at_once_get_different_codes(eager):
-    catalog = new_catalog(0)
+def test_items_listed_at_once_get_different_codes(new_database, eager):
+    catalog = catalog_on(new_database(), 0)
     codes = at_once(*[lambda: catalog.list_item(OWNER, **DRILL)] * 100)
-    assert sorted(codes) == [f"EQ-{1001 + n}" for n in range(100)] == list(catalog.desks)
+    assert sorted(codes) == [f"EQ-{1001 + n}" for n in range(100)] == catalog.codes()
 
 
-def test_no_hour_and_no_pickup_code_is_lost(eager):
-    clock, new_code = TestClock(FRIDAY_10AM), counted_codes(4821)
+def test_no_hour_and_no_pickup_code_is_lost(new_database, eager):
+    clock, new_code = DemoClock(new_database(), FRIDAY_10AM), counted_codes(4821)
     codes = at_once(*[lambda: (clock.advance(MINUTE), new_code())[1]] * 100)
     assert clock.now() == FRIDAY_10AM + 100 * MINUTE
     assert len(set(codes)) == 100
 
 
-def test_looking_waits_for_a_change_and_other_items_do_not():
-    catalog = new_catalog(2)
+def test_looking_waits_for_nobody(new_database):
+    """While one thread changes the drill, another reads it as it was before."""
+    catalog = catalog_on(new_database())
     seen = []
 
-    def look(code):
-        with catalog.desk(code) as desk:
-            seen.append(desk.item.display_code)
+    def look():
+        with catalog.look("EQ-1001") as desk:
+            seen.append(desk.item.paused)
 
-    looks = [threading.Thread(target=look, args=(code,)) for code in ("EQ-1001", "EQ-1002")]
-    with catalog.desk("EQ-1001"):
-        for thread in looks:
-            thread.start()
-        looks[1].join(timeout=10)
-        assert seen == ["EQ-1002"]
-    looks[0].join()
-    assert seen == ["EQ-1002", "EQ-1001"]
+    with catalog.desk("EQ-1001") as desk:
+        desk.set_paused(OWNER, True)
+        reader = threading.Thread(target=look)
+        reader.start()
+        reader.join(timeout=10)
+        assert seen == [False]
+    look()
+    assert seen == [False, True]

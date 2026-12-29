@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from itertools import count
 from zoneinfo import ZoneInfo
 
+from catalog import Catalog
 from clock import TestClock
 from desk import LendingDesk
 from models import OPERATOR, Category, Item
@@ -33,6 +34,24 @@ def new_desk(start: datetime = FRIDAY_10AM) -> LendingDesk:
     desk = bare_desk(start)
     desk.add_window(OWNER, start, start + timedelta(days=365))
     return desk
+
+
+def catalog_on(database, items=1, new_code=lambda: "4821", kind=Catalog) -> Catalog:
+    """A catalog in this file, with 300 members and some drills that are open all year."""
+    with database.writing() as db:
+        db.executemany("INSERT INTO members VALUES (?, ?, ?, '', '', '')",
+                       [(f"M-{n}", f"P{n}", f"p{n}@x") for n in range(100, 400)])
+    catalog = kind(database, TestClock(FRIDAY_10AM), new_code)
+    for _ in range(items):
+        with catalog.desk(catalog.list_item(OWNER, **DRILL)) as desk:
+            desk.add_window(OWNER, FRIDAY_10AM, FRIDAY_10AM + timedelta(days=365))
+    return catalog
+
+
+def saved(catalog, code="EQ-1001") -> LendingDesk:
+    """What the file says about an item now."""
+    with catalog.look(code) as desk:
+        return desk
 
 
 def last(desk: LendingDesk) -> str:

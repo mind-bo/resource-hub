@@ -7,9 +7,10 @@ from contextlib import contextmanager
 import httpx
 import uvicorn
 
-from clock import TestClock
+from clock import DemoClock
+from database import Database
 from helpers import FRIDAY_10AM
-from main import DEMO_PASSWORD, build, counted_codes
+from main import DEMO_PASSWORD, build, counted_codes, next_code
 
 WINDOW = {"start": "2027-01-09T09:00", "end": "2027-01-09T18:30"}
 SLOT = {"kind": "Book for later", "start": "2027-01-09T14:00", "end": "2027-01-09T17:00"}
@@ -31,8 +32,9 @@ def running(app, **settings):
         thread.join(timeout=10)
 
 
-def demo_app(start=FRIDAY_10AM):
-    return build(TestClock(start), counted_codes(4821), "op", demo=True)
+def demo_app(file, start=FRIDAY_10AM):
+    database = Database(file)
+    return build(database, DemoClock(database, start), counted_codes(next_code(database)), "op")
 
 
 class Person:

@@ -1,39 +1,31 @@
-import threading
 from dataclasses import replace
-from datetime import datetime
+from sqlite3 import Row
+from zoneinfo import ZoneInfo
 
+from database import Database
 from models import Notification
+from storage import from_row
 
 
 class Notifications:
     """What each member has been told, and what they have read. Kept for good."""
 
-    def __init__(self):
-        self.by_member: dict[str, list[Notification]] = {}
-        self.count = 0
-        self.lock = threading.Lock()        # held for a moment, and nothing else is taken with it
-
-    def add(self, member_id: str, type: str, item: str, record: str, text: str, sent_at: datetime) -> None:
-        with self.lock:
-            self.count += 1
-            notice = Notification(f"N-{self.count}", member_id, type, item, record, text, sent_at)
-            self.by_member.setdefault(member_id, []).append(notice)
+    def __init__(self, database: Database):
+        self.database = database
 
     def of(self, member_id: str) -> list[Notification]:
-        """Newest first."""
-        with self.lock:
-            return self.by_member.get(member_id, [])[::-1]
+        """Newest first. The file has the times in UTC; here each is on the clock of its item again (BR-16)."""
+        rows = self.database.connection.execute(
+            "SELECT n.*, items.time_zone FROM notifications n JOIN items ON items.display_code = n.item"
+            " WHERE n.member_id = ? ORDER BY n.id DESC", (member_id,))
+        return [self._notice(row) for row in rows]
 
-    def unread(self, member_id: str) -> int:
-        return sum(not notice.read for notice in self.of(member_id))
+    def _notice(self, row: Row) -> Notification:
+        notice = from_row(Notification, row)
+        return replace(notice, id=f"N-{row['id']}", sent_at=notice.sent_at.astimezone(ZoneInfo(row["time_zone"])))
 
     def mark_read(self, member_id: str, up_to: str) -> None:
         """Up to the newest one on the screen. One that arrived since then stays unread."""
-        with self.lock:
-            self.by_member[member_id] = [
-                replace(n, read=True) if number(n.id) <= number(up_to) else n
-                for n in self.by_member.get(member_id, [])]
-
-
-def number(notice_id: str) -> int:
-    return int(notice_id.removeprefix("N-"))
+        with self.database.writing() as db:
+            db.execute("UPDATE notifications SET read = TRUE WHERE member_id = ? AND id <= ? AND NOT read",
+                       (member_id, int(up_to.removeprefix("N-"))))

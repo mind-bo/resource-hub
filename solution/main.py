@@ -1,7 +1,7 @@
+import argparse
 import itertools
 import os
 import secrets
-import sys
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -12,15 +12,17 @@ from fastapi import FastAPI
 
 from api import make_app
 from catalog import Catalog
-from clock import Clock, SystemClock, TestClock
+from clock import Clock, DemoClock, SystemClock
+from database import Database
 from members import Members
 from models import Category, Member
 from notifications import Notifications
 from notifier import Notifier
 from sessions import Sessions
+from sweep import start_sweep
 
 DETROIT = ZoneInfo("America/Detroit")
-PORT = 8000
+DEMO_START = datetime(2027, 1, 8, 10, 0, tzinfo=DETROIT)
 DEMO_PASSWORD = "demo-password"
 
 
@@ -36,6 +38,12 @@ def counted_codes(first: int) -> Callable[[], str]:
         with lock:
             return str(next(codes))
     return new_code
+
+
+def next_code(database: Database) -> int:
+    """A demo that starts again goes on counting where it stopped."""
+    last = "SELECT max(CAST(pickup_code AS INTEGER)) FROM reservations"
+    return (database.connection.execute(last).fetchone()[0] or 4820) + 1
 
 
 def list_first_items(catalog: Catalog, ana: Member, ben: Member) -> None:
@@ -55,33 +63,44 @@ def list_first_items(catalog: Catalog, ana: Member, ben: Member) -> None:
         time_zone=DETROIT)
 
 
-def build(clock: Clock, new_code: Callable[[], str], operator_key: str, demo: bool = False) -> FastAPI:
-    """Wire everything together. Only a demo starts with people and items in it."""
-    members, notifications = Members(clock), Notifications()
-    catalog = Catalog(clock, new_code, tell=Notifier(members, notifications).tell)
-    accounts = []
-    if demo:
-        people = [members.sign_up(name, f"{name.lower()}@example.com", DEMO_PASSWORD, "Ann Arbor, MI")
-                  for name in ("Ana", "Ben", "Cal")]
+def add_demo(catalog: Catalog, members: Members) -> list[str]:
+    """Three people and two items, unless the file already has them. Returns the accounts."""
+    emails = [f"{name.lower()}@example.com" for name in ("Ana", "Ben", "Cal")]
+    if not catalog.codes():
+        people = [members.sign_up(email.split("@")[0].title(), email, DEMO_PASSWORD, "Ann Arbor, MI")
+                  for email in emails]
         list_first_items(catalog, *people[:2])
-        accounts = [member.email for member in people]
-    app = make_app(catalog, members, Sessions(clock), notifications, operator_key, accounts)
-    app.state.catalog = catalog             # so that tests can look at the records
+    return emails
+
+
+def build(database: Database, clock: Clock, new_code: Callable[[], str], operator_key: str) -> FastAPI:
+    """Wire everything together. Everything worth keeping is in the database."""
+    members = Members(database, clock)
+    catalog = Catalog(database, clock, new_code, tell=Notifier(members).tell)
+    accounts = add_demo(catalog, members) if isinstance(clock, DemoClock) else []
+    app = make_app(catalog, members, Sessions(database, clock), Notifications(database), operator_key, accounts)
+    app.state.catalog = catalog
     return app
 
 
 def main() -> None:
-    demo = "--demo" in sys.argv[1:]
-    if demo:
-        app = build(TestClock(datetime(2027, 1, 8, 10, 0, tzinfo=DETROIT)), counted_codes(4821),
-                    "demo-operator", demo=True)
+    options = argparse.ArgumentParser()
+    options.add_argument("--demo", action="store_true", help="invented people, and a clock you can move")
+    options.add_argument("--file", help="where to save (resourcehub.db, or demo.db with --demo)")
+    options.add_argument("--port", type=int, default=8000)
+    given = options.parse_args()
+    file = given.file or ("demo.db" if given.demo else "resourcehub.db")
+    database = Database(file)
+    if given.demo:
+        app = build(database, DemoClock(database, DEMO_START), counted_codes(next_code(database)), "demo-operator")
         print(f"Demo. Sign in as ana@example.com, ben@example.com or cal@example.com with {DEMO_PASSWORD}")
     else:
         operator_key = os.environ.get("OPERATOR_KEY") or secrets.token_urlsafe(16)
-        app = build(SystemClock(), random_code, operator_key)
+        app = build(database, SystemClock(), random_code, operator_key)
         print(f"The operator's key for settle.py is {operator_key}")
-    print(f"ResourceHub is open on http://127.0.0.1:{PORT}. Ctrl+C closes it, and everything is forgotten.")
-    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning", proxy_headers=False)   # a visitor cannot say where they come from
+    start_sweep(app.state.catalog)
+    print(f"ResourceHub is open on http://127.0.0.1:{given.port} and saves in {file}. Ctrl+C closes it.", flush=True)
+    uvicorn.run(app, host="127.0.0.1", port=given.port, log_level="warning", proxy_headers=False)   # a visitor cannot say where they come from
 
 
 if __name__ == "__main__":

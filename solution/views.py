@@ -32,7 +32,7 @@ def notice(n: Notification) -> dict:
 
 
 class Views:
-    """Every method is called with the item's lock held, and returns copies, never records."""
+    """Every method gets the desk of one item, and returns plain values, never records."""
 
     def __init__(self, members: Members):
         self.members = members
