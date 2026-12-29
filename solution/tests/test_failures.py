@@ -122,7 +122,7 @@ def test_a_copy_that_is_asked_to_stop_finishes_first(slow_and_quick):
 
 
 class Wire:
-    """Sits between one copy and the database, and passes everything on. Cuts the line at the next COMMIT, if asked."""
+    """Sits between one copy and the database, and passes everything on. Cuts the line at the next COMMIT, if asked, or now."""
 
     def __init__(self, url):
         self.there, self.cut = urlsplit(url), None
@@ -140,7 +140,7 @@ class Wire:
     def carry(self, one, other, to_database):
         try:
             while data := one.recv(65536):
-                if to_database and self.cut and b"COMMIT" in data:
+                if to_database and (self.cut == "now" or self.cut and b"COMMIT" in data):
                     if self.cut == "after":                     # the database hears it, and its answer gets lost
                         one.shutdown(socket.SHUT_RDWR)
                         other.sendall(data)

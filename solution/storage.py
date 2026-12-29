@@ -121,6 +121,12 @@ def next_number(db: Connection, name: str) -> int:
                       " RETURNING last", (name,)).fetchone()["last"]
 
 
+def count_change(db: Connection, who: str) -> None:
+    """One more change of this member. The number reaches the replica together with the change, see replica.py.
+    It comes after the item and before the notifications in every transaction, so nobody waits in a circle."""
+    next_number(db, f"changes of {who}")
+
+
 def add_notifications(db: Connection, notices: list[Notification]) -> None:
     """Counted for each member. Always in the order of the members, so that two transactions never wait for each other."""
     for notice in sorted(notices, key=lambda notice: notice.member_id):

@@ -1531,6 +1531,108 @@ def test_the_page_without_a_database(open_browser, new_url, server, record_prope
         assert page.problems == []
 
 
+def lines_of(page, title="Log") -> list[str]:
+    """What Activity says under this heading, without the times."""
+    show(page, "activity")
+    return page.locator("section").filter(has=page.get_by_role("heading", name=title, exact=True)).locator("li p").all_inner_texts()
+
+
+def test_ben_reads_his_own_change_while_the_replica_stands_still(open_browser, new_url, replica, record_property):
+    """The replica may be as old as it likes, so only the number of his changes protects Ben. Ana learns of it where she has to act."""
+    url = new_url()
+    with running(demo_app(url, replica_url=replica.of(url), may_lag=1000)) as address:
+        api = Person(address, "ana@example.com")
+        api.post("/api/items/EQ-1001/windows", WINDOW)
+        assert Person(address, "ben@example.com").post("/api/items/EQ-1001/reservations", SLOT).status_code == 200
+        api.post("/api/items/EQ-1001/reservations/R-1/approve")
+        ana, ben = open_browser("ana", at=address), open_browser("ben", at=address, viewport=PHONE)
+        api.wait(1)                                                             # so that what comes now stands on top
+        replica.catch_up()
+        replica.pause()
+        show(ben, "borrowing")
+        press(ben, "Cancel reservation")
+        agree(ben, "Cancel reservation")
+        says(ben, "R-1 is Cancelled. The owner is told.")
+        expect(ben.get_by_role("heading", name="Nothing is open")).to_be_visible()
+        newest = lines_of(ben)[0]
+        record_property("Ben's newest line", newest)
+        assert newest == "Ben cancelled EQ-1001 · R-1"
+        ended = ben.locator("section").filter(has=ben.get_by_role("heading", name="Past lending and borrowing")).locator("li")
+        expect(ended).to_have_count(1)                                          # and the reservation is among the past ones
+
+        newest = lines_of(ana)[0]                                               # she did nothing since, so the replica answers her
+        record_property("Ana's newest line", newest)
+        assert newest == "Ana approved EQ-1001 · R-1"
+        show(ana, "notifications")
+        expect(ana.locator("main li").first).to_contain_text("Reservation cancelled")
+        show(ana, "manage/EQ-1001")
+        expect(ana.locator("main")).not_to_contain_text("R-1")                  # her drill is free again, and she sees it
+        assert api.item()["reservations"] == []
+
+        replica.resume()
+        replica.catch_up()
+        newest = lines_of(ana)[0]
+        record_property("Ana's newest line later", newest)
+        assert newest == "Ben cancelled EQ-1001 · R-1"
+        assert ana.problems == ben.problems == []
+
+
+def test_what_ended_last_is_never_an_older_one(open_browser, new_url, replica, record_property):
+    """Pickup and return asks for the history and for the past list, and each may come from another database."""
+    url, at, none = new_url(), "/api/items/EQ-1001", "You have no reservation or loan of this item."
+    app = demo_app(url, replica_url=replica.of(url), may_lag=1000)
+    with running(app) as address:
+        ana, ben = Person(address, "ana@example.com"), Person(address, "ben@example.com")
+        later = SLOT | {"start": "2027-01-12T10:00", "end": "2027-01-12T11:00"}
+        ana.post(at + "/windows", WINDOW)
+        ana.post(at + "/windows", {"start": "2027-01-12T08:00", "end": "2027-01-12T18:00"})
+        ben.post(at + "/reservations", SLOT)
+        ana.post(at + "/reservations/R-1/approve")
+        ana.wait(29 * 60)
+        assert ben.get("/api/past").json()["lines"][0]["reason"] == "pickup missed"        # long ago
+        ben.post(at + "/reservations", later)
+        page = open_browser("ben", at=address, viewport=PHONE)
+        replica.catch_up()
+        replica.pause()
+        assert ana.post(at + "/reservations/R-2/decline").status_code == 200
+
+        show(page, "pickup/EQ-1001")
+        expect(page.get_by_text(none)).to_be_visible()                          # both are old: the last line there is his request
+        assert "R-1" not in page.locator("main").inner_text()
+        record_property("while the replica stands still Ben reads", page.locator("main .msg").inner_text())
+
+        def before_the_past_list(act):
+            page.route("**/api/past", lambda route: (act(), route.continue_()))
+            page.reload()
+            expect(page.get_by_text(none)).to_be_visible()
+            assert "R-1" not in page.locator("main").inner_text()
+            page.unroute("**/api/past")
+            return page.locator("main .msg").inner_text()
+
+        app.state.replica.may_lag = 0                                           # so the main one reads the history
+        said = before_the_past_list(lambda: setattr(app.state.replica, "may_lag", 1000))
+        record_property("with a new history and an old past list", said)
+
+        replica.resume()
+        replica.catch_up()
+        page.reload()
+        expect(page.locator(".box.strong h2")).to_have_text("Declined")
+        expect(page.locator("aside")).to_contain_text("Reservation R-2")
+        record_property("after it has caught up", page.locator(".box.strong h2").inner_text())
+
+        assert ben.post(at + "/reservations", later).json()["id"] == "R-3"
+        assert ana.post(at + "/reservations/R-3/approve").json()["state"] == "Confirmed"
+        replica.catch_up()
+        replica.pause()
+        ana.wait(68 * 60)                                                       # nobody came, and the product saves it
+        assert ana.item()["reservations"] == []
+        said = before_the_past_list(lambda: (replica.resume(), replica.catch_up()))     # not "It was not collected by" and a wrong time
+        record_property("with an old history and a new past list", said)
+        page.reload()
+        expect(page.locator(".box.strong")).to_contain_text("It was not collected by Tue, Jan 12, 2027, 10:30 AM.")
+        assert page.problems == []
+
+
 def test_a_held_key_asks_once(open_browser, people):
     page = open_browser("ben")
     page.goto("/#/reserve/EQ-1001")

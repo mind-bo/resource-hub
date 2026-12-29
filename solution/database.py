@@ -30,22 +30,43 @@ class Counting(psycopg.Connection):
         return answer
 
 
+class Impatient(Counting):
+    """A connection that does not wait for a server that hangs. Only for reading: a change could have been saved."""
+    patience = 2            # seconds, for each answer
+
+    def wait(self, answer, *given, **options):
+        try:
+            return super().wait(answer, timeout=self.patience)
+        except OperationalError:
+            if self.info.transaction_status == psycopg.pq.TransactionStatus.ACTIVE:
+                self.close()                        # its answer may still come, and nobody must take it for the next one
+            raise
+
+
 class Database:
+    connection_class = Counting
+
     def __init__(self, url: str, patience: float = 3, size: int = 10, longest: int = 8):
         """longest: seconds for one transaction. 0 is for a tool that needs its time."""
         self.url = url
         self.threads = threading.local()
-        with self.alone() as db:                    # three copies may start at the same moment
-            if db.execute("SELECT to_regclass('items')").fetchone()[0] is None:
-                db.execute(SCHEMA.read_text())      # several statements in one call are one transaction
+        self._set_up()
         limit = f"{patience * 1000:.0f}"            # milliseconds
         self.pool = ConnectionPool(
-            url, connection_class=Counting, min_size=1, max_size=size, timeout=patience, reconnect_timeout=patience,
-            open=True, check=ConnectionPool.check_connection,       # is this one still alive? Ask before using it
+            url, connection_class=self.connection_class, min_size=1, max_size=size, timeout=patience, reconnect_timeout=patience,
+            open=True, check=self._is_alive,                        # is this one still there? Ask before using it
             kwargs={"autocommit": True, "row_factory": dict_row, "connect_timeout": 3, "tcp_user_timeout": limit,
                     "options": f"-c timezone=UTC -c lock_timeout={limit} -c idle_in_transaction_session_timeout=2000"
                                f" -c transaction_timeout={longest}s"        # also for a copy that froze in the middle of its questions
                                " -c jit=off -c random_page_cost=1.1"})  # for short questions, and a disk without a moving arm
+
+    def _set_up(self) -> None:
+        with self.alone() as db:                    # three copies may start at the same moment
+            if db.execute("SELECT to_regclass('items')").fetchone()[0] is None:
+                db.execute(SCHEMA.read_text())      # several statements in one call are one transaction
+
+    def _is_alive(self, db: Counting) -> None:
+        db.execute("")                              # an error if not, and the pool takes another one
 
     @contextmanager
     def alone(self) -> Iterator[psycopg.Connection]:
@@ -109,3 +130,20 @@ class Database:
     def _not_twice(self, db: Counting) -> None:
         if db.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
             raise RuntimeError("This thread is already in a transaction.")
+
+
+class ReplicaDatabase(Database):
+    """The replica is only read. It gets its tables from the main database, and may be away, also when we start."""
+    connection_class = Impatient
+
+    def __init__(self, url: str, size: int = 10):
+        super().__init__(url, patience=0.5, size=size)      # seconds, to get a connection that works
+
+    def _set_up(self) -> None:
+        pass
+
+    def _is_alive(self, db: Impatient) -> None:
+        """An empty question takes no time, so a server that is silent for half a second hangs."""
+        db.patience = 0.5
+        db.execute("")
+        db.patience = Impatient.patience

@@ -399,7 +399,7 @@ def test_the_sweep_opens_only_what_is_due(world):
     with catalog.desk("EQ-1003") as desk:
         desk.request_later(BORROWER, at(9, 14), at(9, 17))
     opened, desk_of = [], catalog.desk
-    catalog.desk = lambda code: opened.append(code) or desk_of(code)
+    catalog.desk = lambda code, who=None: opened.append(code) or desk_of(code, who)
     catalog.apply_deadlines()
     assert opened == []
     catalog.clock.advance(timedelta(hours=24))              # nobody answered

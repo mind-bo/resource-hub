@@ -50,14 +50,14 @@ class NeverForgets(Recent):
     def _get(self, about, key, make):
         kept = self.__dict__.setdefault("kept", {})
         if key not in kept:
-            kept[key] = make()
+            kept[key], _ = make()
         return kept[key]
 
 
 class KeepsNothing(Recent):
     """Not a fault: the program without a cache, to compare with."""
     def _get(self, about, key, make):
-        return make()
+        return make()[0]
 
 
 # --- the cache alone -----------------------------------------------------------------------------------
@@ -80,11 +80,11 @@ def never():
 
 def test_an_answer_is_made_once_for_all_copies_until_there_is_a_change(cache, other):
     assert cache.page("a", lambda: 1) == 1 and cache.page("a", never) == 1 and other.page("a", never) == 1
-    cache.page("b", lambda: 10), cache.search(["drill"], lambda: [1])
+    cache.page("b", lambda: 10), cache.search(["drill"], lambda: ([1], True))
     other.item_changed("a")
     assert cache.page("a", lambda: 2) == 2 and other.page("a", never) == 2
     assert cache.page("b", never) == 10                     # the page of another item stays
-    assert cache.search(["drill"], lambda: [1, 2]) == [1, 2]    # every search goes
+    assert cache.search(["drill"], lambda: ([1, 2], True)) == [1, 2]    # every search goes
 
 
 def test_nothing_and_an_empty_list_are_kept_too(cache):
@@ -122,7 +122,7 @@ def test_a_clock_that_is_set_back_does_not_make_answers_last_longer(cache):
 
 
 def test_everything_in_redis_has_an_end(cache):
-    cache.page("a", lambda: 1), cache.search(["x"], lambda: [1]), cache.item_changed("b")
+    cache.page("a", lambda: 1), cache.search(["x"], lambda: ([1], True)), cache.item_changed("b")
     redis = cache.shared.redis
     assert len(redis.keys()) == 5 and all(0 < redis.ttl(key) <= 60 for key in redis.keys())
 

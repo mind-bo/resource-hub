@@ -43,6 +43,7 @@ class Catalog:
             if key:
                 storage.insert(db, "listing_keys", {"actor": actor, "key": key, "asked": repr(details),
                                                     "item_id": item_id})
+            storage.count_change(db, actor)
             note("decided", record=item.display_code, state=item.state)
         self.changed(item.display_code)
         return item.display_code
@@ -59,8 +60,9 @@ class Catalog:
             {"code": display_code, "who": member_id}))
 
     @contextmanager
-    def desk(self, display_code: str) -> Iterator[LendingDesk]:
-        """The desk of one item, to change it. One transaction, and one at a time per item, whichever copy it is in."""
+    def desk(self, display_code: str, who: str | None = None) -> Iterator[LendingDesk]:
+        """The desk of one item, to change it. One transaction, and one at a time per item, whichever copy it is in.
+        If somebody asked for the change, it counts as theirs."""
         try:
             with self.database.writing() as db:
                 desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules, to_change=True)
@@ -72,6 +74,8 @@ class Catalog:
                 desk.wake_at = desk.next_moment(after=opened)
                 after = storage.rows_of(desk)
                 storage.save(db, item_id, before, after)
+                if who and after != before:
+                    storage.count_change(db, who)
                 storage.add_notifications(db, notices)
         except ExclusionViolation:          # the second guard. Nobody comes here while the lock does its work
             raise Refused("The slot is taken for part of that time.") from None
@@ -95,7 +99,7 @@ class Catalog:
             {"now": self.clock.now(), "who": member_id})
         for row in due:
             try:
-                with self.desk(row["display_code"]):
+                with self.desk(row["display_code"], member_id):
                     pass                        # opening the desk applies its deadlines
             except Exception as error:
                 note_failure(error)

@@ -24,9 +24,10 @@ class Recent:
         self.turns = [threading.Lock() for _ in range(64)]      # who makes an answer? The others of this copy wait
 
     def page(self, code: str, make: Callable[[], Any]) -> Any:
-        return self._get(code, f"page:{code}", make)
+        return self._get(code, f"page:{code}", lambda: (make(), True))
 
-    def search(self, asked: list, make: Callable[[], Any]) -> Any:
+    def search(self, asked: list, make: Callable[[], tuple[Any, bool]]) -> Any:
+        """make also says whether its answer holds everything that was committed. Only then may others have it."""
         return self._get("searches", f"search:{json.dumps(asked, default=str)}", make)
 
     def item_changed(self, *codes: str) -> None:
@@ -40,12 +41,12 @@ class Recent:
                 all_at_once.execute()
         self.shared.ask(renew)
 
-    def _get(self, about: str, key: str, make: Callable[[], Any]) -> Any:
+    def _get(self, about: str, key: str, make: Callable[[], tuple[Any, bool]]) -> Any:
         """The answer kept for this version. If there is none, make it and keep it."""
         version = self._version(about)              # before anything is read from the database
         if version is None:                         # no Redis: work as if there had never been one
             note("cache", kept=False)
-            return make()
+            return make()[0]
         key = f"{key}:{version}"
         if found := self._find(key):
             note("cache", kept=True)
@@ -56,9 +57,9 @@ class Recent:
             if found:
                 return found[0]
             made_at, since = self.clock.now(), monotonic()
-            answer = make()                         # reads the database, and takes its time
+            answer, complete = make()               # reads the database, and takes its time
             left = KEEP_FOR.total_seconds() - (monotonic() - since)
-            if left > 0:
+            if complete and left > 0:
                 kept = json.dumps({"made_at": made_at.isoformat(), "answer": answer})
                 self.shared.ask(lambda redis: redis.set(key, kept, px=int(left * 1000) or 1))
             return answer

@@ -1,51 +1,50 @@
-# Challenge 11 — Distributed Cache (Redis)
+# Challenge 12 — Read Replicas
 
-**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,071 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
+**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,110 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
 
-**Other branches:** Before this: `challenge-10-central-postgres`. Next: `challenge-12-read-replicas`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
+**Other branches:** Before this: `challenge-11-redis-cache`. Next: `challenge-13-sharding`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
 
 Run every command on this page in the folder `solution`.
 
 ## Problem
 
-Challenge 10 gave three copies one truth. But each copy still has its own `Recent`, the small cache of Challenge 6, and `Recent` hears only of the commits of its own copy.
+After Challenge 11, three copies of the program and one cache stand in front of one database. The cache helps when many people want the same thing. But people mostly want different things, and then every question reaches Postgres. In the load of Challenge 11, with 200 people, the cache could answer only about 2 of 100. The database spent 82 seconds of processor time on one minute of visitors, and nearly all of it went into searches. Bookings were a small part.
 
-Ana renames her drill. Her request goes to copy a, which saves the new name and forgets the old page. Copies b and c know nothing about it. They showed the old name for 5.0 more seconds. Cal clicks three times, the door sends him to a, b and a, and he reads new, old, new.
+A fourth copy of the program does not help, because the copies are not what is busy. A second database with the same data would help, as somebody could then search there while others book here. But two databases with the same data brings back the fear of Challenge 9: which one is right?
 
-Nobody is booked wrongly, because a cache never decides. But a cache in each copy has three faults that grow with every copy we add:
+So this challenge adds one database and one idea. The second database repeats what the first one did, a moment later. It may only be read. **For every read, we decide whether "a moment ago" is good enough**, and there is one person for whom it never is:
 
-- **They disagree.** One change, and three answers to the same question.
-- **They repeat work.** Three copies make the same page three times.
-- **They cannot count together.** If each copy let a person ask 100 times, the person could ask 300 times. So far nothing limits this at all.
+- Ben books a drill. He opens Activity a second later. If the answer comes from the second database, his booking may be missing.
+- He thinks that it failed, and books again.
 
-The cure is the step we took with the files in Challenge 10. What each copy kept for itself moves to one place that all of them ask.
+That is worse than a slow page. So the PRD demands it: "make sure members always see their own changes".
+
+Phase 4 begins here. It is about more people, more items, and parts that fail.
 
 ## Product
 
-A member sees no new screen. A change by anybody shows at once, whichever copy answers. The one new sentence is "That was too fast. Try again in 7 seconds.", and a person who only clicks hardly ever reads it. The page says it in yellow, and keeps what you typed.
-
-Whoever runs the product gets these. All other commands stay as they were:
+A member sees no new screen and no new sentence. For whoever runs the product:
 
 | Command | What it does |
 |---|---|
-| `docker compose up --build` | starts six containers now: `cache` is new |
-| `docker compose exec cache redis-cli` | look into the cache |
-| `docker compose stop cache`, `start cache` | take it away and bring it back. Booking goes on |
-| `REQUEST_LIMIT=1000000 docker compose up -d` | another limit, for the scripts that measure. The usual is 100 |
-| `python check.py --popular 10` | many people look at the same few things, and an item changes every 10 seconds |
+| `docker compose up --build` | starts seven containers now: `replica` is new |
+| `docker compose exec replica psql -U resourcehub` | look into the second database. It refuses every change |
+| `docker compose stop replica`, `start replica` | take it away and bring it back. Nothing else stops |
+| `REPLICA_MAY_LAG=1000 docker compose up -d` | how many seconds behind it may be before we stop using it. The usual is 4 |
+| `python explain.py *.log` | also says how many lists the replica read, and why it did not read the others |
 
 ### The strict rules
 
-1. **The cache never decides (BR-14).** Reserving, approving and handing over read the database, as before.
-2. **Commit, then a new version, then the answer.** Whoever asks after a change was answered sees it, at every copy.
-3. **No kept answer is found when it is more than 4 seconds old,** also if the cache never heard of the change.
-4. **Only what a stranger may see is kept.** Owners, and everybody who ever asked for an item, get its page from the database.
-5. **Without the cache everything works,** and more questions reach the database.
-6. **One person may ask 100 times in 10 seconds,** counted over all copies. More gets 429, a sentence, and the header `Retry-After` with the seconds to wait. Before sign-in, the address counts. Without the cache there is no limit.
+1. **The replica never decides (BR-14).** Reserving, approving and handing over use the main database only.
+2. **Members see their own changes at once,** at every copy and on every device, however far the replica is behind.
+3. **Other people's changes may be missing for up to 4 seconds** in searches, Activity and past borrowings.
+4. **If the replica is further behind than that, stopped or silent, the main database reads,** and nobody gets an error.
+5. **A confirmation never waits for the replica.**
+6. **Only a complete answer goes into the cache.** What the replica made while it was behind is shown once and not kept.
 
 ### What this delivers
 
-The first half of QR-05 (a change shows in search in under 5 seconds; Challenge 17 has the other half), QR-06 for the cache (borrowing still works when it is down), and BR-14 with a shared cache. No new FR and no new exception row. It completes milestone M4.
+The PRD lists no new FR for this challenge. It keeps QR-05 (a change shows in search in under 5 seconds) and BR-14 true with a second database, and adds to QR-06, because the replica is one more supporting part that may fail. It is the first of the seven steps to milestone M5.
 
 ## Programming
 
@@ -53,80 +52,77 @@ The thinking order stays the same: **run-time first** (data, process, infrastruc
 
 ### Run-time — What's Actually Happening
 
-![Ana sends a PATCH that renames EQ-1001 to Hammer drill, and Cal asks for the page of EQ-1001 a moment later. Both go through the door, nginx, which now also tells the copies the address of the visitor. Copy a commits and then writes a new version. Copy c finds the page of that version. Every copy talks to two containers. The container db runs Postgres, the one truth, with the items, reservations, sessions and request keys: only what stands there decides who gets a slot. The new container cache runs Redis. It holds version:EQ-1001 with the value 365f, the page under page:EQ-1001:365f for at most 4 seconds, an old page under d0b5 where nobody looks, and asked:M-103, the number of Cal's requests in 10 seconds. It has no volume and at most 100 MB. All copies show a change at once, and without the cache every answer comes from the database.](./diagram.png)
+![Ben sends a POST that books EQ-1001 and a moment later opens his activity. Cal searches for a drill. Both go through the door to three identical copies of the program. Inside copy a, before a list is read, two questions are asked for this member: has the replica their last change, and is it at most 4 seconds old? If both are true the replica reads, otherwise the main database. The container db holds the one truth, with R-1 Confirmed and the counter changes of M-102 at 7. Its log goes line by line to the new container replica, which holds the same tables a moment ago, with the counter still at 6. So Ben's list comes from the main database and his booking is there, and Cal's search comes from the replica and may be up to 4 seconds old. The cache keeps an answer only if nothing was missing in it. Nobody waits for the replica.](./diagram.png)
 
 Each container stands for a machine. Everything runs on your own computer, and separate machines were not tested. The inside of a copy is as shown in Challenge 8.
 
 #### Data
 
-**Redis** is a server that holds a dictionary in memory. A program sends "set this key" or "get that key" over the network, and any key can have an end, after which it is gone. We keep three kinds of text in it:
+Two words first, because "copy" is already taken. In this project, a **copy** is one of the three running programs a, b and c. The second database is called the **replica**, and the first one is the **main database**.
 
-| Key | Value | Ends after |
+**What does the main database send?** Not our SQL, and not whole tables. Before Postgres changes a table on the disk, it writes what it is about to do into a file that only grows at its end, the **write-ahead log**. A commit is done when its line in that file is on the disk. If the machine dies, Postgres reads the file at the next start and does everything again. You have relied on this since Challenge 10.
+
+A replica uses the same file for a second purpose. It gets the log over the network and repeats every line, as if it were always starting again after a crash. This is called **streaming replication**. So the replica holds the same tables, indexes and rows, in the same order of commits. What was one transaction on the main one appears as one transaction on the replica: a reservation never shows there without its notifications.
+
+**The new data is one number per member.** The table `counters` of Challenge 10 holds it, so there is no new table:
+
+```
+          name          | last
+------------------------+------
+ changes of M-101       |    2
+ changes of M-102       |    2
+ items                  | 1002
+```
+
+Whenever Ben changes something, `changes of M-102` goes up by one *in the same transaction*. So the number travels to the replica together with the change. If the replica says 2 and the main one says 2, the replica has everything that Ben ever did.
+
+**Who reads what?**
+
+| Read | From | Why |
 |---|---|---|
-| `version:EQ-1001`, and `version:searches` for all searches together | a random word, new at each change | 60 seconds |
-| `page:EQ-1001:365f...` and `search:["drill", ...]:365f...` | the answer as JSON, with the moment we began to read it | 4 seconds |
-| `asked:M-103` | how often Cal asked | 10 seconds |
+| Everything inside a booking, approval or handover | main | it decides |
+| Sessions and wrong sign-ins | main | a person who has just signed out must be out |
+| An item's page, "is this time free?" | main | the next click is a booking, and it is a cheap read by key. So a kept page is always complete |
+| My borrowing, My equipment, Incoming requests, disputes, notifications | main | people act on them, and they are short |
+| A search that is not in the cache | replica | the expensive part, and a booking checks again anyway |
+| Activity and past borrowings | replica | they only grow, and nobody decides by them |
 
-Nothing here is worth saving. The pages can be made again, and a lost count lets somebody ask a little more. So Redis gets no volume and writes nothing to a disk, and 100 MB are enough. When they are full, it throws out what was not used for longest. If you ever feel the need to back up a cache, something is in it that belongs in the database.
-
-**Why JSON?** Python has `pickle`, which stores any object. But reading a pickle can run code that somebody put into it. What comes from a shared place is data and must never be code. JSON can also be read by you, with `redis-cli`.
-
-**What stays in Postgres?** Wrong sign-ins do. They protect passwords, so they must also count when Redis is down. The limit on requests only protects our own speed.
+The last two rows are the "browsing and history" of the PRD.
 
 #### Process
 
-Four things can happen. The copy is always the one who asks. Redis and Postgres do not know about each other.
-
-**A hit.** Cal opens the page of EQ-1001, and somebody did so a moment ago.
+**A change** is as before, with one more row:
 
 ```
-Cal ──► door ──► copy c ── what is version:EQ-1001? ──────► Redis:    365f
-                        ── is there page:EQ-1001:365f? ───► Redis:    {"name": "Hammer drill", ...}
-Cal ◄───────────────────   the page                         Postgres: not asked for it
+Ben ──► door ──► copy a ── lock, load, decide ────────────► main:    R-1 saved
+                        ── changes of M-102 = 7, COMMIT ──► main:    on its disk
+Ben ◄───────────────────   200 Confirmed, and only now
+                                                            main ──log──► replica, a moment later
 ```
 
-**A miss.** Nobody was here in the last 4 seconds, or the drill has changed.
+The main database does not ask whether the replica has got it. This is **asynchronous** replication. The other way is **synchronous**: a commit then waits until the replica has it too. That would cost every booking a trip to a second machine, and if the replica stopped, all bookings would stop with it. We chose asynchronous, and it has a price: if the machine of the main database burns down, the last few commits may not have reached the replica, although people were told "Confirmed". A restart loses nothing, so BR-12 holds.
 
-```
-Cal ──► door ──► copy c ── what is version:EQ-1001? ──────► Redis:    365f
-                        ── is there page:EQ-1001:365f? ───► Redis:    no
-                        ── load the desk to look at ──────► Postgres: the rows
-                        ── keep it under ...:365f ────────► Redis:    ok, for 4 seconds
-Cal ◄───────────────────   the page
-```
+**A read** goes through five steps:
 
-**A change.** Ana renames her drill.
+1. The copy finds out who asks, from the main database, as always.
+2. It asks the main database for this member's number, and for the place where its log ends now.
+3. It asks the replica three things. Is your number for this member as high? Have you repeated the log up to that place? If not, when was the last commit that you have?
+4. Number too low, or too old: the main database reads the list. Otherwise the replica does.
+5. The list goes out. It goes into the cache too, if the replica had everything at step 3.
 
-```
-Ana ──► door ──► copy a ── lock, load, decide, COMMIT ────► Postgres: saved
-                        ── version:EQ-1001  = 9ab0  ──────► Redis:    ok
-                           version:searches = 9ab0
-Ana ◄───────────────────   200, and only now
-```
+![A time axis. On the main database, a commit saves R-1 of Ben and in the same transaction sets changes of M-102 to 7. The same commit is 3 seconds on its way in the log. Until then the replica has no R-1 and says 6, after that it has both. One second after the commit Ben opens his activity: 7 at the main one, 6 at the replica, so the main database reads and R-1 is there. Cal searches in the same second: he changed nothing lately, his numbers are equal, the replica is 3 seconds old and 4 are allowed, so the replica reads and the drill still looks free. After 4 seconds Ben looks again: 7 and 7, and the replica reads. Below: if Cal books that drill, the main database refuses, since an old list can never decide. If the replica is 5 seconds behind, the main database reads for everybody. If the replica stops or hangs, the main database reads every list, and one request in 5 seconds tries again. If the main database stops, nobody takes over.](./concept.png)
 
-Ana's copy removes nothing. It changes the word that everybody asks for first. From then on all readers look for `page:EQ-1001:9ab0`. The page under `365f` is still there, but **nobody looks there any more**, and it ends by itself. The searches share one version, because the drill may enter or leave any of them.
+**Why is the replica behind at all?** The log line must cross the network, be written there, and be repeated. That took 0.3 milliseconds here, on one computer. It takes longer when the network is slow or the replica is busy, and it takes for ever when the replica stands still. The delay is called **lag**. You cannot promise a small one. You can only notice a large one, which is what steps 2 and 3 do.
 
-**Redis stopped.** The first request notices, and the others do not even try.
+**Two questions, because they protect two people.** The number protects Ben from missing his own change, and it is exact at any lag. The age protects Cal from a search that is older than QR-05 allows. A single rule would not do. By age alone, Ben could miss his booking for 4 seconds. By number alone, Cal could look at yesterday's drills whenever replay has stopped.
 
-```
-Cal ──► door ──► copy c ── what is version:EQ-1001? ──✗      Redis:    away, or silent for 0.1 s
-                        ── load the desk to look at ──────► Postgres: the rows
-Cal ◄───────────────────   the page, always the newest
-```
+**How do we know the age without comparing two clocks?** The replica names the time of the last commit that it has repeated, and that time was written by the main database. The main database says what time it is now. Both come from one clock. The result is "at most this old": in a quiet hour the last commit can be long ago, and the moment something new is on its way, the replica looks older than it is. Then the main one reads, which is never wrong. If the replica has the whole log, it is not old at all, whatever the time says.
 
-**Why not simply delete the old page?** That is the usual way, and it has a gap you know from Challenge 6: the slow reader. There, the cache counted changes, and a thread did not keep what it had read before one. A copy cannot see the counter of another copy. So the count moves into the key:
+**And the cache?** Challenge 11 promised that a page under version `365f` was read after the commit that made that version. A replica that is behind breaks this promise quietly: Ana renames her drill, Cal searches under the new version, the replica answers with the old name, and that answer would be kept as if it were new. A second later the replica has caught up, Ana searches, and the cache hands her the old name. We built exactly this fault, and the test caught it.
 
-![A time axis with three copies and Redis in between. Copy b: Dee opens the page, reads version d0b5, reads Cordless drill from Postgres, and is slow. Meanwhile copy a commits Hammer drill, writes the new version 365f to Redis, and only then answers Ana. Now Dee's copy keeps what it read, under the version it asked for before reading, d0b5: the old page is back in Redis, in a place that nobody asks for. Copy c: Cal opens the page after that, reads version 365f, finds no page there, reads Hammer drill from Postgres and keeps it under 365f. Below: if the new version never reaches Redis, the old page is found until 4 seconds after we began to read it, so the worst case is under 5 seconds. If Redis stops or hangs, a copy waits 0.1 seconds at most, asks the database, and leaves Redis alone for a second. Booking goes on.](./concept.png)
+So `make` now says whether its answer is complete, and the cache keeps only those. The rule of Challenge 11 is true again, word for word. It also keeps the ages from adding up. A kept answer was complete when it was read, and ends after 4 seconds. An answer from a replica that is behind is up to 4 seconds old, and is not kept. Nothing is ever 4 plus 4.
 
-The order is the whole trick. **Ask for the version first, and read the database second.** Then a page under version 365f was read after 365f was written, and 365f was written after the commit. So it cannot be older than that commit. We also built the usual way, with one key that a change deletes, and ran the same test: it showed old pages after the change.
-
-**Why a random word and not 1, 2, 3?** Redis may throw out a version when it is full, or lose all of them at a restart. A count would begin at 1 again, and perhaps find a page that was kept under 1 before. A random word never comes back.
-
-**What if the new version never arrives?** Copy a may die between the commit and the message to Redis, or its line may be cut. Then nobody else hears of the change, and the old page is found until it ends. This is what the 4 seconds are for. They count from the moment *before* we read the database, not from the moment we keep the page. The PRD allows 5, and the rest is for the way to the reader. With one copy cut off from Redis, the others showed the old name for 4.0 seconds.
-
-**Counting requests.** Every request adds one to the number under the asker's name. The first one also sets the end, 10 seconds later. This is called a **fixed window**, and it is not exact: somebody can ask 100 times just before the end and 100 times just after it. That is fine for a limit that should stop a program that runs wild, and not a person.
-
-A refusal like this says "later", not "no". The desk never saw the request, so its key is not used up, and the same request can come again.
+**Pages of a list.** Page 1 may come from the replica and page 2 from the main database. This works because a place names the last line that you saw and not its number (Challenge 7). No line comes twice, and what was there when you began is not skipped. An item listed in the last seconds may be missing at the end, as if it had come during the walk.
 
 #### Infrastructure
 
@@ -135,198 +131,229 @@ A refusal like this says "later", not "no". The desk never saw the request, so i
         │                       Your Machine + OS + Docker                        │
         │            ┌─ network ───────────────────────────────────────────────┐  │
         │            │ ┌────────┐     ┌─────────────┐      ┌────────────────┐  │  │
-  Ana   │ 127.0.0.1  │ │  door  │  ┌─►│ container a │◄──┬─►│ db   Postgres  │  │  │
-   O  ◄─┼─► :8000 ───┼►│ nginx  │  │  └─────────────┘   │  │ the one truth  ├──┼──┼─► volume
-  /|\   │            │ │        │  │  ┌─────────────┐   │  └────────────────┘  │  │   db-data
-        │            │ │ to the │──┼─►│ container b │◄──┤                      │  │
-  Cal   │            │ │ next   │  │  └─────────────┘   │  ┌────────────────┐  │  │
-   O  ◄─┼─► :8000 ───┼►│ living │  │  ┌─────────────┐   │  │ cache  Redis   │  │  │
-  /|\   │            │ │ copy   │  └─►│ container c │◄──┴─►│ may be old,    │  │  │   no volume
-        │            │ └────────┘     └─────────────┘      │ may be away    │  │  │
-        │            │                                     └────────────────┘  │  │
+  Ben   │ 127.0.0.1  │ │  door  │  ┌─►│ container a │◄──┬─►│ db   Postgres  │  │  │
+   O  ◄─┼─► :8000 ───┼►│ nginx  │  │  └─────────────┘   │  │ decides        ├──┼──┼─► volume
+  /|\   │            │ │        │  │  ┌─────────────┐   │  └───────┬────────┘  │  │   db-data
+        │            │ │ to the │──┼─►│ container b │◄──┤          │ its log   │  │
+        │            │ │ next   │  │  └─────────────┘   │  ┌───────▼────────┐  │  │
+  Cal   │            │ │ living │  │  ┌─────────────┐   ├─►│ replica        │  │  │
+   O  ◄─┼─► :8000 ───┼►│ copy   │  └─►│ container c │◄──┤  │ only reads, may├──┼──┼─► volume
+  /|\   │            │ └────────┘     └─────────────┘   │  │ be behind      │  │  │   replica-data
+        │            │                                  │  └────────────────┘  │  │
+        │            │                                  └─►  cache  (Redis)    │  │
         │            └─────────────────────────────────────────────────────────┘  │
         └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Infrastructure** grows by one server. **Data** moves out of the copies: they now keep nothing that another copy would need. **Process** grows by a few questions to Redis per request. The desk, the rules and the two guards of Challenge 10 do not change.
+**Infrastructure** grows by one server with its volume. The problem that forces it: one Postgres does all the reading. **Data** grows by one number per member. **Process** grows by two small questions before a list. No rule in `LendingDesk` changes, and no question in `lists.py`.
+
+**What happens when one of them stops?**
+
+| Stopped | What members notice |
+|---|---|
+| The replica is stopped or frozen | a request may take half a second longer. Then the main database reads everything |
+| The replica comes back | nothing. It repeats what it missed, and is used again when it has caught up |
+| The main database | every request that needs to know who you are gets 503 after 3 seconds, as in Challenge 10. Nobody can book, and nobody can browse. The files of the page still come, so the page can say so |
+| Only the way from *one* copy to the main database | that copy says 503, although it still reaches the replica. The two others answer as always. A press is repeated by the page, and a screen has "Try again" |
+
+The last two rows may surprise you. The replica holds everything and answers, so why does nobody read there? Because a copy without the main database cannot know two things: who asks, as the sessions are in the main one, and what this member did last, which would have to be compared. It could only guess, and then Ben might miss his booking after all. So it says "I cannot reach my data", which is true, and does not show a list that may lack something. The door does not ask another copy after a 503 (Challenge 10), so while one copy is cut off, about a third of the questions get this answer.
+
+We do not let the replica take over either. To make it the new main database is one command, but somebody must first be certain that the old one is really gone. Otherwise there are two main databases, and we are back in Challenge 9. Choosing a new leader safely is the subject of Challenges 19 and 20, on other examples. **This replica makes reading cheaper. It does not make the product survive the loss of its main database.**
 
 ### Compile-Time — How to Implement It
 
-The run-time asks for one class that talks to Redis and never fails, a `Recent` with versions in place of a dictionary, and a small limit. `desk.py`, `database.py`, `storage.py` and `lists.py` stay as they are.
+The run-time asks for a second Postgres that starts itself, a number that goes up with each change, one class that chooses the database, and a connection that does not wait for ever. `desk.py`, `lists.py`, `schema.sql`, `notifier.py` and `door.conf` stay as they are, no package is added, and the page changes in one place.
 
-One package joins `requirements.txt`: **`redis`**, the client, pinned at 8.2.1.
+#### `replica.sh` and `pg_hba.conf`: how a replica begins
 
-#### `shared.py`: the only place that knows Redis can fail
-
-```python
-class Shared:
-    def __init__(self, url: str, patience: float = 0.1):
-        self.redis = redis.Redis.from_url(
-            url, decode_responses=True, socket_connect_timeout=patience, socket_timeout=patience,
-            retry=Retry(NoBackoff(), 0))        # the usual is 5 seconds for each try, and more than one try
-        self.away = False
-        self.ask_again_at = 0.0
-
-    def ask(self, question: Callable[[redis.Redis], Any]) -> Any:
-        """The answer of Redis, or None if there is none. Never an error."""
-        if monotonic() < self.ask_again_at:
-            return None
-        try:
-            answer = question(self.redis)
-        except redis.RedisError as error:
-            self.ask_again_at = monotonic() + LEAVE_ALONE
-            if not self.away:                   # one line when it goes, and one when it is back
-                self.away = True
-                note("cache-away", error=type(error).__name__)
-            return None
-        ...
-        return answer
+```sh
+set -e
+if [ ! -d "$PGDATA" ]; then
+    rm -rf "$PGDATA.new"
+    until pg_basebackup -h db -U resourcehub -D "$PGDATA.new" -R; do sleep 1; done
+    mv "$PGDATA.new" "$PGDATA"          # all of it, or nothing
+fi
+exec postgres
 ```
 
-Things worth noticing:
+1. **`pg_basebackup`** comes with Postgres. It copies the files of a running database, and the log that was written meanwhile. **`-R`** adds a file that says "you are a replica" and the address to follow.
+2. **Copy beside, then rename.** If the container is killed in the middle, the next start begins again and does not take half a database for a whole one.
+3. **At the second start** the folder is there, so Postgres only goes on where it stopped.
 
-1. **`None` means "I do not know".** A miss and a broken Redis look the same to the caller, and both lead to the database. So no other file needs a `try`.
-2. **Look at the time limits of a library before you trust it.** This one waits 5 seconds by default and then tries again. With that, a frozen Redis would hold every request longer than the door waits for a copy. A cache that is slower than the database is of no use, so 0.1 seconds is plenty.
-3. **`ask_again_at` is one line with a large effect.** Without it, every request would pay 0.1 seconds, several times, for as long as Redis hangs. With it, a copy tries about once a second, and all other requests go straight to the database. This is a very small form of the circuit breaker of Challenge 16.
-4. One client serves all threads. It keeps a pool of connections by itself.
+The official image lets people in by password, but not for replication, which has a line of its own in `pg_hba.conf`. We mount that file, so an old volume `db-data` gets the new line too:
 
-#### `cache.py`: `Recent`, now with versions
-
-```python
-    def _get(self, about: str, key: str, make: Callable[[], Any]) -> Any:
-        """The answer kept for this version. If there is none, make it and keep it."""
-        version = self._version(about)              # before anything is read from the database
-        if version is None:                         # no Redis: work as if there had never been one
-            note("cache", kept=False)
-            return make()
-        key = f"{key}:{version}"
-        if found := self._find(key):
-            note("cache", kept=True)
-            return found[0]
-        with self.turns[hash(key) % len(self.turns)]:
-            found = self._find(key)                 # someone else may have made it while we waited
-            ...
-            made_at, since = self.clock.now(), monotonic()
-            answer = make()                         # reads the database, and takes its time
-            left = KEEP_FOR.total_seconds() - (monotonic() - since)
-            if left > 0:
-                kept = json.dumps({"made_at": made_at.isoformat(), "answer": answer})
-                self.shared.ask(lambda redis: redis.set(key, kept, px=int(left * 1000) or 1))
-            return answer
-
-    def _version(self, about: str) -> str | None:
-        """What stands there now. If nothing does, a new random value, the same for everybody who asks."""
-        new = secrets.token_hex(8)
-        return self.shared.ask(lambda redis: redis.set(f"version:{about}", new, nx=True, get=True, ex=KEEP_VERSION_FOR) or new)
+```
+# kind   database     user         from       how
+local    all          all                     trust             # inside the container
+host     all          all          all        scram-sha-256     # everybody else gives a password
+host     replication  resourcehub  all        scram-sha-256     # "all" does not include this one: reading the whole log
 ```
 
-1. **`nx=True, get=True`** is one command: "set this if nothing is there, and tell me what was there". Two copies that find no version at the same moment get the same one. With a `GET` and then a `SET`, each could choose its own.
-2. **`px=left`:** the time that reading took is already spent. A page that took a second to make is kept for 3.
-3. **`made_at` is still needed,** although Redis has a clock. In the demo, `wait 24h` moves the product's clock by a day while Redis counts one second. An entry must be young by both.
-4. **One at a time, per copy.** If 40 people miss the same page together, one thread makes it and the others of that copy wait, as in Challenge 6. So three copies make it at most three times. A lock in Redis could make it once, but then somebody must decide what happens when its holder dies. Two spare searches are cheaper.
-5. **It is a replacement, not a second layer.** A dictionary in front of Redis would save the trip over the network, and bring back copies that disagree.
-
-A change writes both versions in one message:
-
-```python
-        def renew(redis):
-            with redis.pipeline() as all_at_once:
-                for name in (*codes, "searches"):
-                    all_at_once.set(f"version:{name}", new, ex=KEEP_VERSION_FOR)
-                all_at_once.execute()
-        self.shared.ask(renew)
-```
-
-`Catalog` calls it where it called `Recent` before, after the commit. A page also shows the owner's name, so a changed profile renews all items of that owner.
-
-#### `limit.py`: count, and refuse
-
-```python
-    def count(self, who: str) -> None:
-        """One more request of this member or address. Refuses if there were too many. Without Redis there is no limit."""
-        def add_one(redis):
-            with redis.pipeline() as all_at_once:
-                all_at_once.incr(f"asked:{who}")
-                all_at_once.expire(f"asked:{who}", WINDOW, nx=True)     # nx: only the first request starts the window
-                all_at_once.pttl(f"asked:{who}")
-                return all_at_once.execute()
-
-        counted = self.shared.ask(add_one)
-        if counted and counted[0] > self.most:
-            raise TooOften(wait=max(1, math.ceil(counted[2] / 1000)))
-```
-
-1. **`INCR` adds one inside Redis** and returns the new number. Redis runs one command after the other, so two copies cannot both read 99 and write 100. "Read, add, write" would be the race of Challenge 3 again.
-2. **Without Redis, everybody may ask.** The other way round, a broken cache would lock every member out, and the helper would do more harm than what it protects us from. For a password the choice is the other way, and that count is in Postgres.
-3. **Why 100?** A choice made here. One screen asks once or twice, so even fifty screens in ten seconds are allowed, and a loop meets it in a second. In our test, a person opens every screen twice, searches and books within 10 seconds, and is still below it. The door may send one request to a second copy, which then counts twice. That is no problem at this distance.
-
-In `api.py` one function runs before every route:
-
-```python
-    def counted(request: Request, session: Annotated[str | None, Cookie()] = None) -> str | None:
-        """Who asks? Every request counts, for the member, or before sign-in for the address it comes from."""
-        try:
-            who = sessions.member(session)
-        except NotSignedIn:
-            who = None
-        limit.count(who or visitor(request))
-        return who
-```
-
-`visitor` is the function of Challenge 10: the address that the door writes into the header. A made-up cookie does not help, because it belongs to no member, so the address counts. The files of the screens are not counted.
-
-**Who is at the door?** A copy sees only the door's address, so all strangers would share one count. The door now passes the address on, with one line in `door.conf`:
-
-```nginx
-    proxy_set_header X-Real-IP $remote_addr;    # who is at the door? Whatever the visitor wrote there is replaced
-```
-
-Anybody can write such a header. We may believe it only because nobody reaches a copy except through the door, and the door overwrites it. On your own computer, all browsers come from Docker's address, so strangers still share one count there.
-
-In `app.js`, a refusal now knows if it was only too early:
-
-```js
-    this.early = response.headers.has("Retry-After");
-```
-
-The header is there exactly when the server says how long to wait. The number 429 alone would not do, because "Too many wrong sign-ins" is a 429 too, and that one is a real no. With `early`, these conditions change:
-
-1. **`change` keeps the request key.** A refusal like this ends nothing, so the next press sends the same key. Otherwise a request whose answer was lost could be made twice.
-2. **`attempt` and `pages` say it in yellow, not in red.** Nothing is wrong, it is only early. The form keeps what you typed, and "Show more" keeps its lines.
-3. **`failed` offers "Try again"** for a screen that did not come. After any other refusal, asking again would not help.
-4. **The check of a time on Reserve says "We could not check this time."** The page asked for it by itself, so nobody is told that he was too fast.
-
-There is no countdown, and the page never tries again by itself. A page that repeats by itself is what the limit is there for. A press that comes too early costs nothing, because `nx=True` leaves the end of the window where it is.
-
-**A change and the screen after it are two requests.** If only the second one is refused, the change is saved. Then the message says "Saved.", and only the screen below it says "This page did not load. That was too fast." In the same way, a page that is loaded anew too fast shows this and not the sign-in form, because only a 401 means that nobody is signed in. And whoever creates an account needs two requests as well: one makes the account, and one signs in. If the second is refused, or its answer is lost, the page says that the account is made.
+The replica signs in as `resourcehub`, the user that we already have. A real product would give it a user that can do nothing else.
 
 #### `compose.yaml`: one more service
 
 ```yaml
-  cache:                                        # nobody waits for it, and nobody needs it to start
-    image: redis:8-alpine
-    command: ["redis-server", "--save", "", "--maxmemory", "100mb", "--maxmemory-policy", "allkeys-lru"]
+  db:
+    command: ["postgres", "-c", "hba_file=/etc/pg_hba.conf", "-c", "wal_keep_size=1GB"]
+    ...
+  replica:                                      # repeats what db does. Nobody waits for it, as for the cache
+    image: postgres:18-alpine
+    user: postgres
+    entrypoint: ["sh", "/replica.sh"]
+    environment: { PGPASSWORD: "${DB_PASSWORD:-demo}" }
+    volumes: ["replica-data:/var/lib/postgresql", "./replica.sh:/replica.sh:ro"]
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck: *answers
 ```
 
-The copies get `CACHE_URL: redis://cache:6379`, `REQUEST_LIMIT: ${REQUEST_LIMIT:-100}` and this line:
+The copies get `REPLICA_URL` and `REPLICA_MAY_LAG`, and no `depends_on: replica`. `db` also mounts `pg_hba.conf`, and its health check gets the name `&answers` and `interval: 10s`.
 
-```yaml
-    dns: ["127.0.0.1"]                          # no names from outside, so a stopped service is unknown at once
+**`wal_keep_size` answers a real question:** how much log should the main database keep for a replica that is away? Postgres offers a **replication slot**, which keeps everything until the replica has it. If the replica never comes back, the log fills the disk, and then the *main* database stops. We chose the other way: keep 1 GB, and no more. A replica that missed more than that can never catch up. We tried it, and it says so:
+
+```
+FATAL:  could not receive data from WAL stream: ERROR:  requested WAL segment 0000000100000000000000E7 has already been removed
 ```
 
-1. **There is no `depends_on: cache`.** A product that cannot start without its cache depends on it.
-2. **No port is published.** Whoever can write into the cache can change what people see.
-3. **`dns` closes a hole that no time limit covers.** When a container stops, its *name* is gone too. Docker then asks the name server of your network who `cache` is, and Python waits for that before any of our 0.1 seconds begins. With a good network this took 4 milliseconds. With a name server that does not answer, it took 4 seconds. Our copies need no outside names, so we tell Docker to ask nobody. Then it took 4 milliseconds every time.
+The product goes on, because such a replica is too old and is not used. The cure is a new copy. It took under 5 seconds with our 100,000 items:
+
+```
+$ docker compose rm -s -f replica && docker volume rm resourcehub_replica-data && docker compose up -d
+```
+
+The helper gives way, and not the part that decides.
+
+#### `storage.py` and `catalog.py`: the number goes up with the change
+
+```python
+def count_change(db: Connection, who: str) -> None:
+    """One more change of this member. The number reaches the replica together with the change, see replica.py.
+    It comes after the item and before the notifications in every transaction, so nobody waits in a circle."""
+    next_number(db, f"changes of {who}")
+```
+
+`Catalog.desk(code, who)` calls it, if somebody asked for the change and a row differs:
+
+```python
+                storage.save(db, item_id, before, after)
+                if who and after != before:
+                    storage.count_change(db, who)
+                storage.add_notifications(db, notices)
+```
+
+Listing an item and editing a profile call it too. Things worth noticing:
+
+1. **The order of locks is fixed:** the item, then this number, then the notifications by member. With another order, two transactions could each hold what the other wants, the deadlock of Challenge 10.
+2. **What does it cost?** One row per change. Two changes of the *same* member at the same moment now wait for each other, but only from here to the commit, since the number comes nearly last. Different members never wait for each other here. A single counter for the whole product would make everybody wait in one queue.
+3. **Opening Activity can save a deadline** that has passed (Challenge 7). That counts as the reader's own change, so the list they are opening shows it.
+
+#### `replica.py`: which database reads this list?
+
+```python
+MAIN = """
+SELECT coalesce((SELECT last FROM counters WHERE name = %(name)s), 0) AS number,
+       pg_current_wal_flush_lsn() AS position, clock_timestamp() AS now"""
+
+REPLICA = """
+SELECT coalesce((SELECT last FROM counters WHERE name = %(name)s), 0) >= %(number)s AS has_own,
+       pg_last_wal_replay_lsn() >= %(position)s::pg_lsn AS complete,
+       extract(epoch FROM %(now)s - pg_last_xact_replay_timestamp())::float AS age"""
+```
+
+A place in the log has the type `pg_lsn`, for "log sequence number". It is a count of bytes, so a larger one is later.
+
+```python
+    def read[T](self, who: str, make: Callable[[Lists], T]) -> tuple[T, bool]:
+        """The list, and whether it holds everything that was committed when we began."""
+        ...
+        there = self._how_far(who)
+        why = self._why_not(there)
+        if not why:
+            try:
+                answer = make(self.replica)
+                ...
+                return answer, there["complete"]
+            except NotFound:                # perhaps it is only not there yet
+                why = "not there"
+            except (Unreachable, psycopg.Error):
+                why = "gave up"
+        note("read", where="main", why=why)
+        return make(self.main), True
+
+    def _why_not(self, there: dict | None) -> str | None:
+        """The reason not to read from the replica now, if there is one."""
+        if there is None:
+            return "away"
+        if not there["has_own"]:
+            return "own change"
+        if not there["complete"] and (there["age"] is None or there["age"] > self.may_lag):
+            return "too old"
+```
+
+1. **`self.main` and `self.replica` are two `Lists`,** the class of Challenge 7, each with another database. That is why `lists.py` did not change.
+2. **First the main one, then the replica.** The main one says how far it is *now*, and the replica must have reached that. In the other order, a commit could slip in between and nobody would notice. In a search, both come after the version in Redis, so the order of Challenge 11 holds too.
+3. **"Not there" is not "no".** An item that was listed a second ago is unknown to the replica. A 404 from a replica would be a wrong answer, so the main one has the last word.
+4. **The replica may break off a question.** The main one throws away old rows, and that is in the log too. If a long question at the replica still needs them, the replica waits, 30 seconds by default, and then ends the question with "conflict with recovery". For us this is one more "gave up", and the main one reads.
+
+`_how_far` asks the two questions above. If the replica is silent, it leaves it alone for 5 seconds, and then **one** request tries while the others go on. This is the idea of `Shared` in Challenge 11 with one line more.
+
+In `api.py`, each of the four routes changes in the same way:
+
+```python
+        page, _ = replica.read(who, lambda lists: lists.past(who, after))
+        return shown(page, views.past)
+```
+
+#### `app.js`: two questions, and perhaps two databases
+
+Pickup and return shows what ended last. For this it asks twice: for the history of the item, which knows the order, and for the past borrowings, which have the rest. Each question decides anew which database reads it, so one answer can be older than the other. The page had a rule for this already: if the past list does not have what the history names last, it shows nothing about the past, and never an older reservation.
+
+The other way round it had a fault. The history was old, and the past list knew already that a pickup was missed. The page then took the time of the last line that the history had, and said "It was not collected by" with the time of the approval. Now it takes the time only from the line that names this ending, and without that line it shows nothing:
+
+```js
+  const pickup_deadline = at(line.reason);        // the history may come from the replica, and not know this ending yet
+  return pickup_deadline && { ...line, pickup_deadline };
+```
+
+The next look has both. **As soon as two answers are put together on one screen, ask what it shows if one of them is older.**
+
+#### `database.py`: a connection that does not wait for ever
+
+A stopped server is easy, because the connection breaks. A *frozen* one keeps it open and says nothing, and a time limit inside that server is frozen too. So the limit must be on our side:
+
+```python
+class Impatient(Counting):
+    """A connection that does not wait for a server that hangs. Only for reading: a change could have been saved."""
+    patience = 2            # seconds, for each answer
+
+    def wait(self, answer, *given, **options):
+        try:
+            return super().wait(answer, timeout=self.patience)
+        except OperationalError:
+            if self.info.transaction_status == psycopg.pq.TransactionStatus.ACTIVE:
+                self.close()                        # its answer may still come, and nobody must take it for the next one
+            raise
+```
+
+`ReplicaDatabase(Database)` uses this class, makes no tables, and may be away when the program starts. Before a connection leaves the pool, it gets an empty question with half a second to answer. That finds a frozen replica quickly, and a long search still has its 2 seconds. Why two limits? With one of 2 seconds for both, a frozen replica pushed our searches over the target of QR-03, because people who ask for the same search wait for the first of them.
+
+#### `cache.py`: keep only what is complete
+
+```python
+            answer, complete = make()               # reads the database, and takes its time
+            left = KEEP_FOR.total_seconds() - (monotonic() - since)
+            if complete and left > 0:
+```
 
 ### Build order
 
-1. Copy `challenge-10-lending-desk` to `challenge-11-lending-desk`. Add the service `cache`, start it, and play with `SET`, `GET`, `TTL` and `INCR` in `redis-cli`.
-2. Write `Shared`. Test it against a port where nobody listens, and against a socket that never answers.
-3. Write `Recent` first the usual way, one key and a delete. Write the test with the slow reader and watch it fail.
-4. Put the version into the key. The test passes. Bring the tests of Challenge 6 back to green.
-5. Turn the test of Challenge 10 round: another copy shows a change at once. Then cut one copy off from Redis, and measure 4 seconds.
-6. Write the limit, the door's header, and `REQUEST_LIMIT`.
-7. Stop, freeze and restart the cache while people race for drills.
+1. Copy `challenge-11-lending-desk` to `challenge-12-lending-desk`. Add `replica.sh`, `pg_hba.conf` and the service. Change something, and look for it with `psql` at the replica. Try to change something *there*.
+2. Write `ReplicaDatabase` and a `Replica.read` that always takes the replica. Everything still seems to work.
+3. Set the replica 5 seconds behind, and write the test of the "done when". Watch it fail.
+4. Count the changes and compare the numbers. The test passes.
+5. Pause the replay, and see that Cal never gets news any more. Add the age.
+6. Write the test in which Cal's old search is kept for Ana. Watch it fail, and let `make` say whether it is complete.
+7. Stop, freeze and restart both databases. Add `Impatient` and the 5 seconds.
 
 ## Run It
 
@@ -334,162 +361,145 @@ The copies get `CACHE_URL: redis://cache:6379`, `REQUEST_LIMIT: ${REQUEST_LIMIT:
 $ docker compose up --build -d --wait
 ```
 
-This took 6.5 seconds here, with the images of Postgres, Redis, nginx and Python already there. Open `http://127.0.0.1:8000` in two browsers, and sign in as Ana and as Cal. Then watch every question that Redis gets:
+This took 6.8 seconds here, with everything downloaded before. Is the replica following?
 
 ```
-$ docker compose exec cache redis-cli MONITOR
+$ docker compose exec db psql -U resourcehub -xc "SELECT state, sync_state, sent_lsn, replay_lsn, replay_lag FROM pg_stat_replication"
+-[ RECORD 1 ]----------------
+state       | streaming
+sync_state  | async
+sent_lsn    | 0/32494F0
+replay_lsn  | 0/32494F0
+replay_lag  | 00:00:00.000315
+
+$ docker compose exec replica psql -U resourcehub -c "DELETE FROM sessions"
+ERROR:  cannot execute DELETE in a read-only transaction
 ```
 
-Cal opens the page of the drill twice, Ana renames it to "Hammer drill", and Cal opens it once more. Each line of the real output begins with a time and an address, and every request also counts itself. We left out those parts and the `MULTI` and `EXEC` around a pipeline, and shortened the pages:
+**Now hold it back.** First without the limit on the age, so that you see the number alone at work:
 
 ```
-.6  "SET" "version:EQ-1001" "fc4b0502d71122f5" "NX" "GET" "EX" "60"         Cal, a miss
-.6  "GET" "page:EQ-1001:d0b5a2fe2844d4bb"
-.6  "GET" "page:EQ-1001:d0b5a2fe2844d4bb"
-.6  "SET" "page:EQ-1001:d0b5a2fe2844d4bb" "{... \"Cordless power drill\" ...}" "PX" "3995"
-.4  "SET" "version:EQ-1001" "64b1f4a8f9a641ac" "NX" "GET" "EX" "60"         Cal, a hit
-.4  "GET" "page:EQ-1001:d0b5a2fe2844d4bb"
-.5  "SET" "version:EQ-1001" "365f23a0ca5d6a6f" "EX" "60"                    Ana, a change
-.5  "SET" "version:searches" "365f23a0ca5d6a6f" "EX" "60"
-.6  "SET" "version:EQ-1001" "b349d5af456aba56" "NX" "GET" "EX" "60"         Cal, a miss
-.6  "GET" "page:EQ-1001:365f23a0ca5d6a6f"
-.6  "GET" "page:EQ-1001:365f23a0ca5d6a6f"
-.6  "SET" "page:EQ-1001:365f23a0ca5d6a6f" "{... \"Hammer drill\" ...}" "PX" "3996"
+$ REPLICA_MAY_LAG=1000 docker compose up -d --wait
+$ docker compose exec replica psql -U resourcehub -c "ALTER SYSTEM SET recovery_min_apply_delay = '5s'" -c "SELECT pg_reload_conf()"
 ```
 
-The number at the left is the end of the copy's address. Cal's second request went to another copy (`.4`) and found the page that `.6` had kept. Every reader offers a new version (`fc4b...`, `64b1...`), but `NX` means that it counts only if there is none. Between his two looks at a page, a thread waits for its turn. Only Ana's `SET` has no `NX`.
-
-**Ask too often,** without signing in:
+Open `http://127.0.0.1:8000` in two browsers, as Ana and as Ben. Give the drill a window on Saturday, and move the demo clock by a minute, so that the newest line stands on top. Then let Ben ask for the drill (his fourth request in our run), and open Activity in both, again and again. We asked once a second for the newest line of each:
 
 ```
-$ for i in $(seq 105); do curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/api/items; done | sort | uniq -c
-    100 401
-      5 429
-$ curl -i http://127.0.0.1:8000/api/items
-HTTP/1.1 429 Too Many Requests
+ seconds   Ben's Activity         Ana's Activity
+   0.0     R-4 Ben requested      R-3 Ben requested
+   1.0     R-4 Ben requested      R-3 Ben requested
+   5.0     R-4 Ben requested      R-3 Ben requested
+   5.9     R-4 Ben requested      R-4 Ben requested
+```
+
+Two people look at the same history in the same second and see different things, and both are served correctly. The logs say why. The first two lines are at 0 seconds, the last two at 5.9:
+
+```
+$ docker compose exec a sh -c 'grep -h "\"read\"" *.log | sort'
+{"at": "2026-12-24T13:33:36.467+00:00", "id": "379da7b8df28bb7f", "ms": 12.8, "event": "read", "where": "main", "why": "own change"}
+{"at": "2026-12-24T13:33:36.502+00:00", "id": "2f30eee16cbea98c", "ms": 18.1, "event": "read", "where": "replica", "age": 4.5}
 ...
-retry-after: 10
-
-{"refused": "That was too fast. Try again in 10 seconds."}
+{"at": "2026-12-24T13:33:42.372+00:00", "id": "9c92acef7a5768c8", "ms": 6.8, "event": "read", "where": "replica", "age": 0}
+{"at": "2026-12-24T13:33:42.391+00:00", "id": "6c9a3113b133a2b0", "ms": 5.9, "event": "read", "where": "replica", "age": 0}
 ```
 
-**Take the cache away** while three people race for 1,000 drills. The race asks faster than any person, so raise the limit first. (`twice.py` obeys `Retry-After`, so it also works with the usual limit, only with pauses: 100 rounds took 37 seconds.)
+**With the usual limit** (`docker compose up -d --wait`), and still 5 seconds behind, Ana saw Ben's next request at once too. Her line in the log then says `"where": "main", "why": "too old"`. So a replica that is always 5 seconds behind is of little use to us, and does no harm.
+
+**Freeze it.** First take the delay away, with `ALTER SYSTEM RESET recovery_min_apply_delay` and `pg_reload_conf()` as above. Then, with the cookie of a signed-in browser:
 
 ```
-$ REQUEST_LIMIT=1000000 docker compose up -d --wait
-$ python twice.py --rounds 1000              $ docker compose stop cache
-EQ-1103 to EQ-2102 are free. Go.
-1000 rounds, 3 people each. Confirmed: nobody 0, one 1000, more 0
-Asked again after no answer: 0 times
-In the database: promised twice 0, told but not saved 0
-$ docker compose exec a sh -c 'grep -h "cache-" *.log'
-{"at": "2026-12-24T07:54:35.585+00:00", "id": "f460db95eed4faf7", "ms": 1.9, "event": "cache-away", "error": "ConnectionError"}
-{"at": "2026-12-24T07:54:35.613+00:00", "id": "ccb64c90b015020f", "ms": 2.3, "event": "cache-away", "error": "ConnectionError"}
-{"at": "2026-12-24T07:54:35.601+00:00", "id": "c3a1b9d9cbf8e4ec", "ms": 3.3, "event": "cache-away", "error": "ConnectionError"}
+$ docker compose pause replica
+$ for i in $(seq 12); do curl -s -o /dev/null -w "%{http_code} %{time_total}\n" -b cal.jar http://127.0.0.1:8000/api/past; done
+200 0.512177
+200 0.514117
+200 0.516754
+200 0.010994
+...
 ```
 
-One line from each copy, and not one per request. After `docker compose start cache`, each writes one line `cache-back`.
+Each of the three copies found out for itself, once. After `docker compose unpause replica`, each wrote one line `replica-back`.
 
-`python main.py --demo` without containers works as in Challenge 10. It finds no Redis at 127.0.0.1, and goes on without one.
+`python main.py --demo` without containers works as in Challenge 11. Without `REPLICA_URL`, the main database reads everything.
 
-### Is it faster?
+### What did it take off the main database?
 
-Not much, and it is good to know why. We used the large catalog of Challenge 10 (100,000 items, 1,019,800 past reservations), everything on one computer with 4 cores, both versions on the same day with the same script and the same start. Your numbers will differ.
+We used the large catalog (100,000 items, 1,019,800 past reservations) and the mix of Challenge 10: 200 people with about 2 seconds between two clicks, for 60 seconds, one run each, after a short warm-up. Everything ran on one computer with 4 cores. Your numbers will differ.
 
-First, 100 people who look at the same six things for 60 seconds, about 1 second between two clicks:
+| `python check.py --people 200` | Challenge 11 | Now | Replica stopped | Replica frozen |
+|---|---|---|---|---|
+| Processor time of the main database | 82 s | **8 s** | 94 s | 85 s |
+| Processor time of the replica | – | 80 s | – | not counted |
+| Searches (QR-03, target 300 ms), median and 95% | 17 and 100 ms | 19 and 225 ms | 22 and 243 ms | 19 and 245 ms |
+| Searches under 300 ms | 99.3% | 99.4% | 97.6% | 97.3% |
+| Confirmations (QR-04, target 500 ms), 95% | 22 ms | 18 ms | 24 ms | 24 ms |
+| Answers with 5xx | 0 | 0 | 0 | 0 |
 
-| `python check.py --popular 10 --people 100 --pause 1` | Challenge 10, three caches | Now, one cache |
-|---|---|---|
-| Searches and pages asked for | 5,947 | 5,960 |
-| of them made by the database | 1,024 | 595 |
-| "All items", median | 3.5 ms | 4.4 ms |
-| A search when nothing is free, median and 95% | 3.4 and 236 ms | 4.3 and 272 ms |
-| How long another copy shows the old state | up to 5.0 s | not at all |
+**Nine tenths of the work left the main database.** The work did not get less: 82 seconds before, 88 now. It moved, and it moved to a place that we can have more than once.
 
-The database makes 4 of 10 answers less, because the copies share. A hit is about 1 ms *slower*, because Redis is a trip over the network and a dictionary is not.
+**Nothing got faster,** and one computer cannot show more than that. Both databases share the same 4 cores, so the replica adds no power here. On a second machine it would. (The 95% of all searches jumps between 100 and 240 ms because 5% of our searches are of a slow kind, as in Challenge 11.)
 
-With a change every *second* instead of every 10, the gain was gone: 938 answers made now, 869 before. Every change makes all searches new, at all copies. Before, two copies out of three simply went on showing old results. **Part of the old speed came from being wrong.**
-
-Then the mix of Challenge 10, where 200 people look at many different things and about 25 items change each second. Only 77 of 4,754 answers came from the cache. This load is carried by the indexes of Challenge 7, not by any cache:
-
-| 95% were faster than | Target | Challenge 10 | Now | Cache stopped | Cache frozen |
-|---|---|---|---|---|---|
-| every search (QR-03) | 300 ms | 95 ms | 158 ms | 67 ms | 157 ms |
-| every confirmation (QR-04) | 500 ms | 17 ms | 21 ms | 20 ms | 112 ms |
-
-The search numbers jump because 5% of our searches are of the slow kind, about 230 ms, so the 95% line falls exactly on their edge. That is also why Challenge 10's own page shows 240 ms for the same check, in another run. On another day the first minute after the start missed the target, with 360 ms, and three more runs gave 266, 242 and 131 ms. Read the confirmations instead. With the cache frozen for the whole minute, the median stayed at 10 ms. Some requests paid the 0.1 seconds, because all that arrive while a copy is trying wait together. No request failed in any of these runs.
-
-So what is the cache for? It protects the database when many people want the *same* thing, and it does so without showing them different answers. How much that is worth depends on the visitors, so measure yours: `python explain.py *.log` now prints how many answers were found in the cache.
+Of 3,719 lists, the replica read all but 2. Those two people had changed something a moment before. Under a load that keeps all 4 cores busy (20 people without a pause), the replica fell behind more often, and 3,051 of 6,220 lists went to the main one because of "own change". That load still misses QR-03, before (1,041 ms) and now (910 ms). So a replica takes the least off exactly when people write the most. **It multiplies reading. It does nothing for writing,** because every replica must repeat every write.
 
 ## Done When
 
 What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The tables of times above are separate measurements, and they are not part of the saved run.
 
-The PRD's check is: **all copies show a change within 5 seconds, and with the cache stopped booking still works.**
+The PRD's check is: **with the copy 5 seconds behind, members still see their new booking right away.**
 
 | Area | Test |
 |---|---|
-| All copies show a change | six containers: after a rename, 12 answers through the door, from all three copies, all have the new name. The same with the cache stopped and with it frozen |
-| Many readers | an owner makes 300 changes, four people at two copies read all the time: nobody who asks after a change was answered sees an older one. With one key and a delete, the test fails, as it should |
-| The slow reader | reads, then a commit at another copy, then keeps: the next reader gets the new page |
-| The worst case | one copy cannot reach Redis and saves a change: the others show it after 4.0 seconds |
-| Always true a moment ago | random steps and waits, and every kept answer was right at some moment in the last 4 seconds |
-| Booking without the cache | 400 rounds each while the cache is stopped, frozen for 4 seconds, or started again: one winner in every round, nothing promised twice, nothing lost |
-| A whole loan | request, approval, handover, return and inspection, with Redis stopped and with Redis hanging. All 60 approvals took less than 0.5 seconds |
-| Starting | the copies start while the cache is away, and use it when it comes |
-| A hanging Redis | costs one question of 0.1 seconds, then none for a second |
-| Full, lost, or rubbish | a full Redis throws out and goes on. A lost version never leads to an old page. Text that we did not write counts as a miss |
-| Nothing private | after random steps, no address, code, borrower or account of an issue stands anywhere in Redis |
-| The limit | one count over all copies, 100 at the same moment count as 100, another person is not held up, a made-up address does not help, the same key works later, and without Redis there is no limit. The files of the page do not count |
-| What a person reads | in Chrome, at two sizes, with the real limit: yellow at a press, a form, a screen and "Show more", and what was typed is still there. A change that was saved is said as saved. A reload that is too fast signs nobody out. The next press sends the same key |
-| A quick person | every screen twice, a search, a time chosen with 12 arrow keys, four presses in the bar of the demo and a request, all within 10 seconds: nothing is refused |
+| The check itself | seven containers, the replica 5 seconds behind and no limit on the age: Ben borrows, and six answers through the door all have it. The replica gets it 5 seconds later. The same with the replay paused. Without the number, the test fails, as it should |
+| What two people read | in Chrome, while the replica stands still: Ben cancels, and his Activity shows it at once. Ana's does not yet, but her notification and the page of her drill do. Pickup and return never names an older ending as the last one of Ben, and never a wrong time |
+| Every kind of own change | listing, renaming, requesting, withdrawing, and a new name of the member show at once, at the other copy too, while the replica stands still. A stranger sees the old state |
+| Random steps | 600 random steps while the replica stops and goes: each list holds all the reader's own changes, and was right at some moment since the replica stopped |
+| The cache | an old search made for Cal is never kept for Ana. With "keep everything", the test fails |
+| QR-05 | Ana changes her drill about 5 times a second. The oldest search that anybody got was 2.0 s old with the replica 2 s behind, and 3.8 s with 5 s |
+| Too old, and quiet | past the limit the main one reads. A quiet hour does not make the replica look old |
+| Walks | pages from both databases in turn, with new items in between: nothing twice, and nothing skipped that was there at the start |
+| An old list never decides | Cal books what the replica still calls free, and is refused |
+| The number | goes up with the change or not at all. 400 changes of two members in 20 threads at two copies: all are counted, no deadlock |
+| Replica stopped, frozen, or it breaks off a question | every answer is 200, and the longest took about half a second. 400 rounds of the race each: one winner in every round |
+| Replica back, volume lost, main one restarted | it catches up, or copies everything again |
+| Main one stopped | the replica has every booking and refuses every change. The product says 503, and nobody takes over |
+| One copy cut off from the main one | it still reaches the replica, and says 503 to every question. The other copy answers |
 
-**Every earlier test still passes.** Changed openly: the tests of the dictionary (its size, its oldest entry) left with it, `KEEP_FOR` is 4 seconds and no longer 5, and "another copy may show the old page for five seconds" became "another copy shows a change at once". The tests now also start one Redis in a container, and every test gets a numbered part of it.
+**Every earlier test still passes.** Changed openly: in the tests of the cache, `make` for a search now also says whether its answer is complete. The tests start a second Postgres that follows the first.
 
 ## What's Missing
 
-- **A cache that is only slow.** Our one line skips Redis for a second after a failure. Real time limits, careful retries and a circuit breaker for every part, and the check of QR-04 while one hangs, are Challenge 16.
-- **Every search still starts anew after any change.** A search that has not been asked before costs the database its full price. Challenge 12 moves reading to copies of the data, and Challenge 17 keeps ready-made views.
-- **One Redis.** If it is gone, so is the limit on requests. The PRD asks for no second one, and nothing would be lost that matters.
-- **An attack from many addresses,** or a flood of files, passes a limit like ours. That is work for the door or for whoever stands in front of it. No challenge names it.
-- **Going live:** HTTPS, the `Secure` flag, backups and the demo sandboxes are still open, as Challenge 10 said, and so are the single door and the single database.
+- **Writing is as it was.** Every booking still goes to one database, and more replicas would not change that. Challenge 13 splits the items over several.
+- **Searches are cheaper for the main one and not cheap.** The replica runs the same long questions. Challenge 17 keeps ready-made views.
+- **Somebody else's news may come late.** Ben reads the notice "Confirmed", which comes from the main one, and for up to 4 seconds his Activity may not show Ana's approval. PRD and QR-05 allow this, and it is not Ben's change. In the same 4 seconds, a search can also go back a step: a kept answer already had Ana's new item, and the next one comes from the replica, which does not have it yet. And if somebody asks for Ana's drill and withdraws at once, her Pickup and return may still name the ending before that one.
+- **One gap of Challenge 11 is still there.** If Redis misses the new version, an old search can be found for up to 4 seconds, also by the member who made the change. Lag plays no part in it.
+- **Time limits and "leave it alone" now exist twice,** for Redis and for the replica, each written by hand. Challenge 16 makes one careful tool of them.
+- **The main database is still the only one that decides.** If it is gone, the product stands still until it is back. No challenge of ResourceHub changes that.
+- **A replica is no backup.** It repeats a wrong `DELETE` as faithfully as everything else. Backups, HTTPS and the demo sandboxes are still open, as Challenge 10 said.
 
 ## Notes
 
-- **Share what copies must agree on.** First the truth, then the recent answers and the counts. Now a copy can be thrown away and nothing is missed.
-- **Do not chase old answers. Move the place where people look.** Deleting is a race against everybody who still holds an old answer. A version in the key ends the race.
-- **Ask for the version before you read.** The other way round, an old page gets a new name.
-- **Two guards, again.** The version makes a change show at once, when all goes well. The 4 seconds hold when something does not.
-- **A helper must be allowed to fail.** Give it a short time limit, treat "no answer" as "I do not know", and test the product without it.
+- **A replica repeats the log.** It is not a second opinion. It is the same database, a moment ago.
+- **For every read, ask: does a moment ago matter, and to whom?** The same history may be old for one reader and must not be for another.
+- **Let the proof travel with the change.** The number and the booking are one transaction, so whoever has one has the other. No clock is needed, and it works on every device.
+- **Never keep an old answer under a new name.** Two places that may each be a little old can add up, unless one of them says so.
 
 ### What we chose not to do
 
 | Idea | What it buys | Why not here |
 |---|---|---|
-| Keep each page *and* its version in one entry | one trip to Redis instead of two | a slow reader would overwrite a good entry. Correct, but harder to see through |
-| Write the new page into the cache at each change | no miss after a change | two changes at once could store the older one last, and most pages are never read again |
-| Redis tells all copies about each change, and they keep dictionaries | hits without the network | a copy that misses one message shows old pages, and must notice that itself |
-| Let searches only run out, with no version | far fewer misses while many items change | Ana would not see her own new item in the search for up to 4 seconds. Worth another look if real visitors make the misses expensive |
-
-### Looking back at Phase 3
-
-- **Challenge 9** ran a second copy with its own file, and both confirmed the same slot. Each copy was right by its own data.
-- **Challenge 9.5** packed the program into an image, so that every copy is the same on every machine. The double booking came along.
-- **Challenge 10** gave all copies one Postgres. The row lock makes them take turns, and the constraint refuses what must never be saved.
-- **Challenge 11** gave them one cache, which they may lose at any time.
-
-Together they deliver QR-01 on several machines (each a container here), QR-06 for the cache, and the program for Release 1. That completes **M4**, which the PRD defines as "Several copies keep every rule". The rules in `LendingDesk` did not change in the whole phase.
-
-Look at the shape we ended with. The copies in the middle own nothing. What must never be wrong is in one place, which is careful and slower. What may be wrong for a moment is in another, which is fast and may vanish. **For every piece of data, ask what happens if it is lost, and what happens if it is old.** The answers tell you where it belongs.
-
-What is left is one database that does all the work. Phase 4 takes that on, and Challenge 12 begins with reading from copies that are seconds behind.
+| Read from the main one for some seconds after a member's change | no number to count | it guesses the lag. At 5 seconds it breaks the promise if you guessed 3, and with a paused replay it always does |
+| Keep the place in the log of the last change in the member's cookie | no question to the main one for the number | the member's phone does not know what the laptop did. And a busy replica would have to repeat everybody's changes up to there |
+| Wait until the replica has caught up | the main one reads even less | the request takes as long as the lag |
+| Synchronous replication | no confirmed booking is lost with the machine | every booking waits for a second machine, and stops with it |
+| More replicas | more reading | two replicas are behind by different amounts, so a list could go back in time between two clicks. The number would still protect each member |
+| A slot for the replica | it can be away for as long as it likes | it can fill the disk of the main one |
 
 ### Toward the final architecture
 
 | Today | Becomes | In challenge |
 |---|---|---|
-| `cache`, one Redis with pages, searches and counts | Shared cache: "Recent item pages and search results, and limits on excessive requests" | this is its final shape |
-| Copies that keep nothing | App copies, several identical | their final shape |
-| Every miss, list and history asks the one Postgres | Read replicas, then Read views | 12, 17 |
-| One Postgres for all items | Item shards | 13 |
-| `ask_again_at`, one line | time limits and a circuit breaker around every helper | 16 |
+| `replica`, seconds behind, serves browsing and history | Read replicas: "Copies, seconds behind. Serve browsing and history" | this is its final job. 13 decides how replicas and shards go together |
+| `db`, one Postgres for all items | Item shards | 13 |
+| `Replica.read` chooses for each list | Read queries: "Members always see their own changes right away" | 13 asks several databases, 17 asks Read views |
+| Activity is read from the tables of the items | Activity history, built from the Event log | 15 |
+| Searches run over all items at the replica | Read views | 17 |

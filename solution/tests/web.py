@@ -71,10 +71,10 @@ def programs(url, count, folder, *options, start=("main.py",)):
             program.wait()
 
 
-def demo_app(url, start=FRIDAY_10AM, database=None, log=None, cache_url=None, most_requests=MANY):
+def demo_app(url, start=FRIDAY_10AM, database=None, log=None, cache_url=None, most_requests=MANY, **more):
     """One copy of the program. Call it again with the same address for another copy."""
     database = database or open_database(url)
-    return build(database, DemoClock(database, start), demo_codes(database), "op", log and Log(log), cache_url or cache_of(url), most_requests)
+    return build(database, DemoClock(database, start), demo_codes(database), "op", log and Log(log), cache_url or cache_of(url), most_requests, **more)
 
 
 class Person:

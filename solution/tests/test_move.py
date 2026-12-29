@@ -1,6 +1,10 @@
 """From a file of Challenge 8 or 9 to Postgres. The three files here were made by the programs of those challenges."""
 import json
+import os
 import sqlite3
+import subprocess
+import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -8,8 +12,10 @@ import psycopg
 import pytest
 from psycopg.errors import ExclusionViolation
 
+from clock import SystemClock
 from helpers import open_database, saved
 from main import check_kind
+from members import Members
 from move import TABLES, move
 from web import Person, demo_app, running
 
@@ -136,3 +142,22 @@ def test_a_demo_never_becomes_the_real_product(new_url):
         db.execute("DELETE FROM demo_clock")
     with pytest.raises(SystemExit, match="holds real data"):
         check_kind(database, demo=True)
+
+
+def test_a_copy_with_the_wrong_clock_does_not_start(new_url, tmp_path, record_property):
+    """It says why, and then it ends at once. The threads of its pool would hold it for a long time."""
+    def start(url, *options):
+        began = time.monotonic()
+        done = subprocess.run([sys.executable, HERE.parent / "main.py", *options], cwd=tmp_path, capture_output=True, text=True, timeout=90,
+                              env=os.environ | {"DATABASE_URL": url})
+        took.append(time.monotonic() - began)
+        return done.returncode, done.stderr
+    demo, real, took = new_url(), new_url(), []
+    demo_app(demo)
+    assert start(demo) == (1, "This database holds a demo. Give the product one of its own.\n")
+    people = open_database(real)
+    Members(people, SystemClock()).sign_up("Dan", "dan@example.com", "a long password", "")
+    assert start(real, "--demo") == (1, "This database holds real data. Give the demo one of its own.\n")
+    record_property("seconds until it had ended", round(max(took), 1))
+    assert people.ask("SELECT * FROM demo_clock") == []
+    assert max(took) < 10

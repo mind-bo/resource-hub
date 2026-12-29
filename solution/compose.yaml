@@ -6,12 +6,23 @@ services:
     environment:
       POSTGRES_USER: resourcehub
       POSTGRES_PASSWORD: ${DB_PASSWORD:-demo}   # from your shell or .env. It counts when the volume is new
+    command: ["postgres", "-c", "hba_file=/etc/pg_hba.conf", "-c", "wal_keep_size=1GB"]
     ports: ["127.0.0.1:5432:5432"]              # only for tools on this machine. The copies do not need it
-    volumes: ["db-data:/var/lib/postgresql"]
-    healthcheck:
+    volumes: ["db-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
+    healthcheck: &answers
       test: ["CMD", "pg_isready", "-U", "resourcehub", "-h", "127.0.0.1"]
+      interval: 10s
       start_period: 30s
       start_interval: 1s
+
+  replica:                                      # repeats what db does. Nobody waits for it, as for the cache
+    image: postgres:18-alpine
+    user: postgres
+    entrypoint: ["sh", "/replica.sh"]
+    environment: { PGPASSWORD: "${DB_PASSWORD:-demo}" }
+    volumes: ["replica-data:/var/lib/postgresql", "./replica.sh:/replica.sh:ro"]
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck: *answers
 
   cache:                                        # nobody waits for it, and nobody needs it to start
     image: redis:8-alpine
@@ -23,6 +34,8 @@ services:
     command: ["--demo", "--name", "a"]
     environment:
       DATABASE_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@db/resourcehub
+      REPLICA_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@replica/resourcehub
+      REPLICA_MAY_LAG: ${REPLICA_MAY_LAG:-4}    # seconds. Older than that, and the main one reads
       CACHE_URL: redis://cache:6379
       OPERATOR_KEY:                             # passed on, if it is set
       REQUEST_LIMIT: ${REQUEST_LIMIT:-100}      # of one person in 10 seconds
@@ -49,4 +62,5 @@ services:
 
 volumes:
   db-data:
+  replica-data:
   logs:

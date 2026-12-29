@@ -1,4 +1,4 @@
-"""The whole product in six containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000 and 5432 free."""
+"""The whole product in seven containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000 and 5432 free."""
 import hashlib
 import json
 import random
@@ -140,6 +140,8 @@ FAULTS = {
     "the cache is stopped": [("stop", "cache")],
     "the cache hangs": [("pause", "cache"), 4, ("unpause", "cache")],
     "the cache starts again": [("restart", "cache")],
+    "the replica is stopped": [("stop", "replica")],
+    "the replica hangs": [("pause", "replica"), 4, ("unpause", "replica")],
 }
 
 
@@ -297,6 +299,139 @@ def test_the_product_starts_without_the_cache_and_finds_it_later(product, record
     kept = product.compose("exec", "-T", "cache", "redis-cli", "KEYS", "page:EQ-1002:*").split()
     record_property("pages kept afterwards", len(kept))
     assert kept
+
+
+# --- the replica ----------------------------------------------------------------------------------------
+
+def at_replica(product, *questions) -> str:
+    return product.compose("exec", "-T", "replica", "psql", "-U", "resourcehub", "-Atq",
+                           *(word for question in questions for word in ("-c", question))).strip()
+
+
+def behind(product, seconds):
+    at_replica(product, f"ALTER SYSTEM SET recovery_min_apply_delay = '{seconds}s'", "SELECT pg_reload_conf()")
+
+
+def caught_up(product):
+    [(place,)] = saved(DATABASE, "SELECT pg_current_wal_flush_lsn()")
+    for _ in range(200):
+        if at_replica(product, f"SELECT pg_last_wal_replay_lsn() >= '{place}'") == "t":
+            return
+        time.sleep(0.1)
+    raise AssertionError("the replica does not catch up")
+
+
+def book(ben, record_property=None) -> str:
+    """Ben borrows a new drill, and at once looks into his activity, six times, so at all copies."""
+    [drill] = prepare([DOOR], 1)
+    assert ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
+    seen = [ben.ask("GET", "/api/activity")[1]["lines"][0] for _ in range(6)]
+    has_it = [(newest["item"], newest["what"]) == (drill, "borrowed now") for newest in seen]
+    if record_property:
+        record_property("answers with the booking", f"{sum(has_it)} of {len(has_it)}")
+    assert all(has_it)
+    return drill
+
+
+@pytest.fixture
+def any_age(product):
+    """The replica may be as old as it likes, so that only the member's own number can help."""
+    settings = product.folder / ".env"
+    usual = settings.read_text()
+    settings.write_text(usual + "REPLICA_MAY_LAG=1000000\n")
+    product.up()
+    yield product
+    settings.write_text(usual)
+    behind(product, 0), at_replica(product, "SELECT pg_wal_replay_resume()")
+    product.up()
+
+
+def test_with_the_replica_5_seconds_behind_a_new_booking_shows_at_once(any_age, record_property):
+    ben = Person("Ben", [DOOR])
+    caught_up(any_age)
+    behind(any_age, 5)
+    drill = book(ben, record_property)
+    there = f"SELECT count(*) FROM reservations WHERE item_id = {drill[3:]}"
+    began = time.monotonic()
+    assert at_replica(any_age, there) == "0"
+    while at_replica(any_age, there) == "0":
+        time.sleep(0.05)
+    waited = time.monotonic() - began
+    record_property("seconds until the replica had it", f"{waited:.1f}")
+    assert 3 < waited < 6
+
+
+def test_with_the_replay_paused_too(any_age, record_property):
+    ben = Person("Ben", [DOOR])
+    at_replica(any_age, "SELECT pg_wal_replay_pause()")
+    for _ in range(3):
+        book(ben, record_property)
+
+
+@pytest.mark.parametrize("fault, back", [("stop", "start"), ("pause", "unpause")])
+def test_without_the_replica_everything_goes_on_and_it_catches_up(product, fault, back, record_property):
+    cal, times, failed = Person("Cal", [DOOR]), [], 0
+    cal.ask("GET", "/api/past")
+    product.compose(fault, "replica")
+    try:
+        over = time.monotonic() + 12
+        while time.monotonic() < over:
+            began = time.monotonic()
+            failed += cal.ask("GET", "/api/past")[0] != 200
+            times.append(time.monotonic() - began)
+        book(Person("Ben", [DOOR]))
+    finally:
+        product.compose(back, "replica")
+    began = time.monotonic()
+    caught_up(product)
+    slow = [t for t in times if t > 0.4]
+    record_property("answers", len(times))
+    record_property("answers that failed", failed)
+    record_property("answers that took over 0.4 seconds", len(slow))
+    record_property("longest in seconds", f"{max(times):.2f}")
+    record_property("seconds until it had caught up", f"{time.monotonic() - began:.1f}")
+    assert failed == 0 and max(times) < 2.6 and len(slow) <= 12 and cal.again == 0
+
+
+def test_the_main_one_starts_again_and_the_replica_follows(product):
+    product.compose("restart", "db")
+    book(Person("Ben", [DOOR]))
+    caught_up(product)
+
+
+def test_the_main_one_stops_and_nobody_takes_over(product, record_property):
+    """What it had confirmed is at the replica too. But the replica takes no booking, and without sessions nobody is let in."""
+    book(Person("Ben", [DOOR]))
+    caught_up(product)
+    count = "SELECT count(*) FROM reservations"
+    [(there,)] = saved(DATABASE, count)
+    ben = Person("Ben", [DOOR])
+    product.compose("stop", "db")
+    try:
+        kept = at_replica(product, count)
+        record_property("bookings in the main one", there)
+        record_property("bookings at the replica", kept)
+        assert kept == str(there)
+        assert "read-only" in product.compose("exec", "-T", "replica", "psql", "-U", "resourcehub", "-c", "DELETE FROM sessions", ok=False)
+        opener = twice.urllib.request.build_opener(twice.urllib.request.ProxyHandler({}))
+        assert opener.open(DOOR, timeout=30).status == 200
+        for path in ("/api/items", "/api/activity", "/api/past"):       # the replica could answer these, and does not know who asks
+            with pytest.raises(twice.urllib.error.HTTPError) as error:
+                opener.open(twice.urllib.request.Request(DOOR + path, headers={"Cookie": ben.cookie}), timeout=30)
+            said = json.load(error.value)["refused"]
+            assert error.value.status == 503 and "cannot reach its data" in said
+        record_property("the product says", f"{error.value.status}: {said}")
+    finally:
+        product.up()
+    caught_up(product)
+
+
+def test_a_replica_that_lost_its_volume_copies_everything_again(product):
+    product.compose("rm", "-s", "-f", "replica")
+    product.docker("volume", "rm", "resourcehub-test_replica-data")
+    product.up()
+    book(Person("Ben", [DOOR]))
+    caught_up(product)
 
 
 def test_the_cache_is_only_for_the_copies_and_keeps_nothing(product, record_property):

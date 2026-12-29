@@ -6,7 +6,7 @@ from clock import Clock
 from database import Database
 from log import note
 from models import OPERATOR, PRODUCT, Member, NotSignedIn, Refused, TooManyTries
-from storage import from_row, insert, next_number, to_row
+from storage import count_change, from_row, insert, next_number, to_row
 
 MOST_WRONG_SIGN_INS = 5
 PAUSE = timedelta(minutes=15)
@@ -77,6 +77,7 @@ class Members:
         with self.database.writing() as db:
             db.execute("UPDATE members SET name = %s, general_area = %s, profile = %s WHERE id = %s",
                        (name, general_area, profile, member_id))
+            count_change(db, member_id)
         return self.get(member_id)
 
     def get(self, member_id: str) -> Member:

@@ -28,8 +28,9 @@ def eager():
 def server():
     """One Postgres in a container for all tests, with its data in memory. Gives the address of an empty product."""
     name = subprocess.run(["docker", "run", "-d", "--rm", "-e", "POSTGRES_USER=resourcehub", "-e", "POSTGRES_PASSWORD=test",
+                           "-e", "POSTGRES_INITDB_ARGS=-c max_connections=500", "-v", f"{web.HERE}/pg_hba.conf:/etc/pg_hba.conf:ro",
                            "-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql", "postgres:18-alpine",
-                           "-c", "max_connections=500"], capture_output=True, text=True, check=True).stdout.strip()
+                           "-c", "hba_file=/etc/pg_hba.conf"], capture_output=True, text=True, check=True).stdout.strip()
     try:
         port = subprocess.run(["docker", "port", name, "5432"], capture_output=True, text=True, check=True).stdout.split(":")[-1]
         address = f"postgresql://resourcehub:test@127.0.0.1:{port.strip()}"
@@ -42,6 +43,75 @@ def server():
         yield address
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+
+
+@pytest.fixture(scope="session")
+def follower(server):
+    """A replica of that Postgres, started with our own script. It follows every database of the server."""
+    main = next(line.split()[0] for line in subprocess.run(
+        ["docker", "ps", "--format", "{{.ID}} {{.Ports}}"], capture_output=True, text=True, check=True).stdout.splitlines()
+        if f":{server.rpartition(':')[2]}->" in line)
+    address = subprocess.run(["docker", "inspect", main, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+    name = subprocess.run(["docker", "run", "-d", "--rm", "-e", "PGPASSWORD=test", "--add-host", f"db:{address}", "--user", "postgres",
+                           "-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql", "-v", f"{web.HERE}/replica.sh:/replica.sh:ro",
+                           "--entrypoint", "sh", "postgres:18-alpine", "/replica.sh"], capture_output=True, text=True, check=True).stdout.strip()
+    try:
+        port = subprocess.run(["docker", "port", name, "5432"], capture_output=True, text=True, check=True).stdout.split(":")[-1]
+        follower = Follower(server, f"postgresql://resourcehub:test@127.0.0.1:{port.strip()}")
+        for _ in range(200):
+            with suppress(psycopg.OperationalError):
+                follower.tell("SELECT 1")
+                break
+            time.sleep(0.1)
+        yield follower
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+
+
+class Follower:
+    """The replica, and how to hold it back."""
+
+    def __init__(self, server, address):
+        self.server, self.address = server, address
+
+    def of(self, url) -> str:
+        """The same database, at the replica."""
+        return url.replace(self.server, self.address)
+
+    def tell(self, question):
+        with psycopg.connect(f"{self.address}/postgres", autocommit=True) as db:
+            return db.execute(question).fetchone()
+
+    def pause(self):
+        """Everything still arrives, and nothing shows."""
+        self.tell("SELECT pg_wal_replay_pause()")
+        while self.tell("SELECT pg_get_wal_replay_pause_state()") != ("paused",):
+            time.sleep(0.001)
+
+    def resume(self):
+        self.tell("SELECT pg_wal_replay_resume()")
+
+    def stay_behind(self, seconds):
+        with psycopg.connect(f"{self.address}/postgres", autocommit=True) as db:
+            db.execute(f"ALTER SYSTEM SET recovery_min_apply_delay = '{seconds}s'")
+            db.execute("SELECT pg_reload_conf()")
+        time.sleep(0.1)
+
+    def catch_up(self):
+        with psycopg.connect(f"{self.server}/postgres", autocommit=True) as db:
+            place, = db.execute("SELECT pg_current_wal_flush_lsn()").fetchone()
+        while not self.tell(f"SELECT pg_last_wal_replay_lsn() >= '{place}'::pg_lsn")[0]:
+            time.sleep(0.002)
+
+
+@pytest.fixture
+def replica(follower, new_url):
+    """The replica with nothing in its way, before the test and after it."""
+    yield follower
+    follower.stay_behind(0)
+    follower.resume()
+    follower.catch_up()
 
 
 @pytest.fixture(scope="session", autouse=True)

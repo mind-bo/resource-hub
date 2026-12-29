@@ -11,7 +11,7 @@ from api import make_app
 from cache import Recent
 from catalog import Catalog
 from clock import Clock, DemoClock, SystemClock
-from database import Database
+from database import Database, ReplicaDatabase
 from limit import Limit
 from lists import Lists
 from log import Log
@@ -19,6 +19,7 @@ from members import Members
 from models import Category, Member
 from notifications import Notifications
 from notifier import Notifier
+from replica import Replica
 from sessions import Sessions
 from shared import Shared
 from sweep import start_sweep
@@ -68,7 +69,8 @@ def add_demo(catalog: Catalog, members: Members) -> list[str]:
 
 
 def build(database: Database, clock: Clock, new_code: Callable[[], str], operator_key: str,
-          log: Log | None = None, cache_url: str = CACHE_URL, most_requests: int = 100) -> Tracing:
+          log: Log | None = None, cache_url: str = CACHE_URL, most_requests: int = 100,
+          replica_url: str | None = None, may_lag: float = 4) -> Tracing:
     """Wire everything together. Everything worth keeping is in the database, and the cache may be lost."""
     members = Members(database, clock)
     shared = Shared(cache_url)
@@ -78,9 +80,11 @@ def build(database: Database, clock: Clock, new_code: Callable[[], str], operato
     if isinstance(clock, DemoClock):
         with database.alone():                  # three copies start together, and one of them adds the people
             accounts = add_demo(catalog, members)
+    lists = Lists(database, clock)
+    replica = Replica(lists, ReplicaDatabase(replica_url) if replica_url else None, may_lag)
     app = make_app(catalog, members, Sessions(database, clock), Notifications(database),
-                   Lists(database, clock), recent, Limit(shared, most_requests), operator_key, accounts, log)
-    app.state.catalog, app.state.members, app.state.recent = catalog, members, recent
+                   lists, replica, recent, Limit(shared, most_requests), operator_key, accounts, log)
+    app.state.catalog, app.state.members, app.state.recent, app.state.replica = catalog, members, recent, replica
     return app
 
 
@@ -102,9 +106,15 @@ def main() -> None:
     given = options.parse_args()
     log = None if given.no_log else Log(f"{given.name}.log")
     database = Database(os.environ.get("DATABASE_URL", DATABASE_URL))
-    check_kind(database, given.demo)
+    try:
+        check_kind(database, given.demo)
+    except SystemExit:
+        database.pool.close()                   # its threads would hold us for a while
+        raise
     limits = {"cache_url": os.environ.get("CACHE_URL", CACHE_URL),
-              "most_requests": int(os.environ.get("REQUEST_LIMIT", 100))}      # of one person in 10 seconds
+              "most_requests": int(os.environ.get("REQUEST_LIMIT", 100)),      # of one person in 10 seconds
+              "replica_url": os.environ.get("REPLICA_URL"),                    # none? Then the main one reads everything
+              "may_lag": float(os.environ.get("REPLICA_MAY_LAG", 4))}          # seconds
     if given.demo:
         app = build(database, DemoClock(database, DEMO_START), demo_codes(database), "demo-operator", log, **limits)
         print(f"Demo. Sign in as ana@example.com, ben@example.com or cal@example.com with {DEMO_PASSWORD}")

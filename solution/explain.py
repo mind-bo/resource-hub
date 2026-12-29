@@ -5,7 +5,7 @@ python explain.py *.log                       counts, times, the slowest request
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -45,6 +45,16 @@ def step(line: dict) -> str:
             return f"Redis did not answer ({error}), so go on without it"
         case {"event": "cache-back"}:
             return "Redis answers again"
+        case {"event": "read", "where": "replica", "age": age}:
+            return "read from the replica, which had everything" if not age else f"read from the replica, {age} s behind at most"
+        case {"event": "read", "why": why}:
+            return "read from the main database, because the replica " + {
+                "own change": "did not have this member's last change", "too old": "was too far behind",
+                "away": "did not answer", "gave up": "gave up on the question", "not there": "did not know that"}[why]
+        case {"event": "replica-away"}:
+            return "the replica did not answer, so go on without it"
+        case {"event": "replica-back"}:
+            return "the replica answers again"
         case {"event": "searched", "lines": lines}:
             return f"the database found {lines} lines"
         case {"event": "began"}:
@@ -160,6 +170,10 @@ def summary(log: list[dict]) -> str:
                     + (f"  {target}: {'met' if faster_than(times, 0.95) < target else 'MISSED'}" if target else ""))
     if looked := [line["kept"] for line in log if line["event"] == "cache"]:
         text += ["", f"Found in the cache: {sum(looked):,} of {len(looked):,}, so {len(looked) - sum(looked):,} times the database was asked"]
+    if read := [line for line in log if line["event"] == "read"]:
+        where = Counter(line.get("why", "replica") for line in read)
+        text += ["", f"Lists read from the replica: {where.pop('replica', 0):,} of {len(read):,}. From the main one: "
+                 + (", ".join(f"{count:,} ({why})" for why, count in where.most_common()) or "none")]
     for title, some in [("The slowest", sorted(ended, key=lambda end: -end[1]["ms"])[:5]),
                         ("The last that broke", [end for end in ended if end[1]["status"] >= 500][-5:])]:
         text += ["", f"{title}:"] + [f"  {line['id']}  {line['status']} {line['ms']:>9,.1f} ms  {what}" for what, line in some]

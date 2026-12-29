@@ -29,6 +29,7 @@ from members import Members
 from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
                     Reservation, ReservationKind, ReservationState, TooManyTries, TooOften)
 from notifications import Notifications
+from replica import Replica
 from sessions import SESSION_LENGTH, Sessions
 from text import show_next
 from tracing import Tracing
@@ -221,7 +222,7 @@ def shown(page: Page, line: Callable[[Any], dict]) -> dict:
 
 
 def make_app(catalog: Catalog, members: Members, sessions: Sessions, notifications: Notifications,
-             lists: Lists, recent: Recent, limit: Limit, operator_key: str, demo_accounts: list[str] = [],
+             lists: Lists, replica: Replica, recent: Recent, limit: Limit, operator_key: str, demo_accounts: list[str] = [],
              log: Log | None = None) -> Tracing:
     def counted(request: Request, session: Annotated[str | None, Cookie()] = None) -> str | None:
         """Who asks? Every request counts, for the member, or before sign-in for the address it comes from."""
@@ -272,7 +273,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
                 return Answer(200, json.dumps(show.reservation(desk, result, change.who)))
             return Answer(200, json.dumps(show.details(desk, change.who)))
 
-        with catalog.desk(code) as desk:
+        with catalog.desk(code, change.who) as desk:
             note("key", mark=mark(change.who, change.key), repeated=(change.who, change.key) in desk.first_results)
             first = desk.once(change.who, change.key, asked, answer)
         return send(first)                  # the with block has ended, so everything is saved
@@ -349,9 +350,9 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
         filters = Filters(name.casefold(), category, area.casefold(), start, end, available_now)
         near = members.get(who).general_area.casefold()
 
-        def make() -> tuple[list, str | None]:
-            page = lists.search(filters, near, after)
-            return [(row["owner_id"], views.found(row)) for row in page.lines], page.next
+        def make() -> tuple[tuple[list, str | None], bool]:
+            page, complete = replica.read(who, lambda lists: lists.search(filters, near, after))
+            return ([(row["owner_id"], views.found(row)) for row in page.lines], page.next), complete
 
         found, more = recent.search([*astuple(filters), near, after], make)         # not who
         return {"lines": [line | {"mine": owner == who} for owner, line in found], "next": more}
@@ -386,7 +387,8 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     @app.get("/api/items/{code}/activity")
     def item_activity(who: Who, code: str, after: After = None) -> dict:
         catalog.apply_deadlines(who)            # a deadline is in the history once it is saved
-        return shown(lists.activity(who, code, after), views.entry)
+        page, _ = replica.read(who, lambda lists: lists.activity(who, code, after))
+        return shown(page, views.entry)
 
     @app.get("/api/borrowing")
     def borrowing(who: Who) -> list[dict]:
@@ -410,12 +412,14 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     @app.get("/api/activity")
     def activity(who: Who, after: After = None) -> dict:
         catalog.apply_deadlines(who)
-        return shown(lists.activity(who, after=after), views.entry)
+        page, _ = replica.read(who, lambda lists: lists.activity(who, after=after))
+        return shown(page, views.entry)
 
     @app.get("/api/past")
     def past(who: Who, after: After = None) -> dict:
         catalog.apply_deadlines(who)
-        return shown(lists.past(who, after), views.past)
+        page, _ = replica.read(who, lambda lists: lists.past(who, after))
+        return shown(page, views.past)
 
     @app.get("/api/notifications")
     def notices(who: Who, after: After = None) -> dict:

@@ -706,9 +706,11 @@ async function lastEnded(code) {
   const line = last && (await get("/api/past")).lines.find(x => x.item === code && x.id === last.record);
   // The past list has no times of its own for these. A loan is due when its reservation ends, and the history knows the others:
   // when the loan started, and for a pickup that did not happen the deadline itself.
-  return line && { ...line, ...(wasLoan(line)
-    ? { due_at: line.end, picked_up_at: log.find(e => e.record === line.id && e.what === "started")?.at }
-    : ["pickup missed", "item not ready"].includes(line.reason) && { pickup_deadline: last.at }) };
+  const at = what => log.find(e => e.record === line.id && e.what.endsWith(what))?.at;
+  if (!line || wasLoan(line)) return line && { ...line, due_at: line.end, picked_up_at: at("started") };
+  if (!["pickup missed", "item not ready"].includes(line.reason)) return line;
+  const pickup_deadline = at(line.reason);        // the history may come from the replica, and not know this ending yet
+  return pickup_deadline && { ...line, pickup_deadline };
 }
 
 // What is looked at when the item changes hands. A cleared box is sent as missing.
