@@ -13,7 +13,9 @@ import pytest
 from clock import TestClock
 from crash import Server
 from database import Database
+from explain import read
 from helpers import ALL_COMMANDS, BORROWER, DETROIT, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, saved, snapshot
+from log import Log
 from models import Refused, ReservationState
 from sweep import start_sweep
 from test_api import RESERVE, book, lend
@@ -160,7 +162,7 @@ def test_a_late_sweep_never_changes_an_answer(new_file, seed):
     assert results[0] == results[1]
 
 
-def test_the_sweep_goes_on_when_one_item_fails(new_database, capsys, record_property):
+def test_the_sweep_goes_on_when_one_item_fails(new_database, tmp_path, record_property):
     catalog = catalog_on(new_database(), 3)
     for code in catalog.codes():
         with catalog.desk(code) as desk:
@@ -175,15 +177,19 @@ def test_the_sweep_goes_on_when_one_item_fails(new_database, capsys, record_prop
         return tell(desk)
     catalog.tell = fail_on_the_second
     catalog.clock.advance(timedelta(days=2))
-    stop = start_sweep(catalog, every=60)
+    stop = start_sweep(catalog, every=60, log=(log := Log(tmp_path / "x.log")))
     assert seen.wait(10)
     stop.set()
+    lines = list(read(log.path))
+    broken = next(n for n, line in enumerate(lines) if line["event"] == "failed")
+    assert lines[broken]["error"] == "ZeroDivisionError"
+    assert [line.get("item") for line in lines[broken - 2:broken]] == ["EQ-1002", None]     # loaded, undone, failed
+    assert len({line["id"] for line in lines}) == 1
     with catalog.database.writing() as db:                      # its turn comes when the third is saved
         done = [code for code, in db.execute("SELECT display_code FROM items JOIN reservations ON item_id = items.id"
                                              " WHERE reservations.state = 'Expired' ORDER BY display_code")]
     record_property("items finished", ", ".join(done))
     assert done == ["EQ-1001", "EQ-1003"]
-    assert "EQ-1002" in capsys.readouterr().err
 
 
 def test_the_program_starts_the_sweep(new_file, record_property):

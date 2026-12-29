@@ -80,7 +80,7 @@ class LendingDesk:
         for reservation in self.reservations:
             if reservation.id == reservation_id:
                 return reservation
-        raise NotFound(f"{self.item.display_code} has no reservation {reservation_id}.")
+        raise NotFound(f"{self.item.display_code} has no reservation {{}}.", typed=reservation_id)
 
     def at_risk(self) -> tuple[Reservation, str] | None:
         """The next Confirmed reservation and why its item may be late. Worked out, never stored."""
@@ -209,7 +209,7 @@ class LendingDesk:
         self._check_owner(actor, "change its calendar")
         rest = [p for p in self.availability if p.id != period_id]
         if len(rest) == len(self.availability):
-            raise NotFound(f"{self.item.display_code} has no window or block {period_id}.")
+            raise NotFound(f"{self.item.display_code} has no window or block {{}}.", typed=period_id)
         for r in self._promised(now):
             if not in_one_window(rest, r.start, r.end):
                 raise Refused(f"{r.id} is {r.state} and needs {period_id}, so it cannot be removed.")
@@ -423,7 +423,7 @@ class LendingDesk:
         now = self.apply_deadlines()
         issue = next((i for i in self.issues if i.id == issue_id), None)
         if actor == OPERATOR or issue is None or not self.sees(actor, issue_id):
-            raise NotFound(f"You have no issue {issue_id} on {self.item.display_code}.")
+            raise NotFound(f"You have no issue {{}} on {self.item.display_code}.", typed=issue_id)
         issue.add_account(account, from_owner=actor == self.item.owner_id)
         self._note(now, actor, "gave their account", issue.id)
         return issue
@@ -624,7 +624,7 @@ class LendingDesk:
         for r in self.reservations:
             if r.id == reservation_id and r.borrower_id == actor:
                 return r
-        raise NotFound(f"You have no reservation {reservation_id} on {self.item.display_code}.")
+        raise NotFound(f"You have no reservation {{}} on {self.item.display_code}.", typed=reservation_id)
 
     def _own_loan(self, actor: str) -> Loan:
         if self.loans:
@@ -656,7 +656,7 @@ class LendingDesk:
     def _accessories_present(self, without: Sequence[str]) -> list[str]:
         for name in without:
             if name not in self.item.accessories:
-                raise Refused(f"{self.item.display_code} is not listed with {name}.")
+                raise Refused(f"{self.item.display_code} is not listed with {{}}.", typed=name)
         return [name for name in self.item.accessories if name not in without]
 
 

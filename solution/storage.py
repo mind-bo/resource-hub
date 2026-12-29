@@ -76,7 +76,7 @@ def load(db: Connection, code: str, clock: Clock, new_code: Callable[[], str], r
     """The desk of one item, as it was saved, and the ID of the item."""
     item = db.execute("SELECT * FROM items WHERE display_code = ?", (code,)).fetchone()
     if item is None:
-        raise NotFound(f"There is no item {code}.")
+        raise NotFound("There is no item {}.", typed=code)
     desk = LendingDesk(from_row(Item, item), clock, new_code, rules)
     for name in COUNTS:
         setattr(desk, name, item[name])

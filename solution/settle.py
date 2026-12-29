@@ -18,7 +18,8 @@ def ask(method: str, path: str, body: dict | None = None):
         with urllib.request.urlopen(request, timeout=10) as answer:
             return json.load(answer)
     except urllib.error.HTTPError as error:
-        sys.exit(f"Refused: {json.load(error)['refused']}")
+        why = json.load(error)["refused"] if error.code < 500 else "something broke"
+        sys.exit(f"Refused: {why} (request {error.headers['X-Request-ID']})")
 
 
 def main() -> None:

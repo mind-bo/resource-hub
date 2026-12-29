@@ -1,11 +1,16 @@
 """The real pages in a real browser, one browser context per person."""
 import os
 import re
+import subprocess
+import sys
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
+import explain
+from lists import Lists
 from main import DEMO_PASSWORD
 from web import SLOT, Person
 
@@ -341,11 +346,10 @@ def test_a_page_that_does_not_come_is_said_beside_the_button(open_browser, peopl
     page = open_browser("cal", viewport=PHONE)
     rows, more, wrong = page.locator(ROWS), page.get_by_role("button", name="Show more"), page.locator("main [role=alert] .msg")
     more.scroll_into_view_if_needed()                           # at the lower edge, so the message has no room below the list
-    shot(page, "show-more-phone", full_page=False)
     page.route("**/api/items?*", lambda route: route.abort())
     more.focus()
     page.keyboard.press("Enter")
-    expect(wrong).to_have_text('More lines could not be loaded. Press "Show more" to try again.')
+    expect(wrong).to_have_text(re.compile('^More lines could not be loaded. Press "Show more" to try again. Request [0-9a-f]{16}$'))
     record_property("message in view", in_view := wrong.evaluate(IN_VIEW))
     assert in_view and more.evaluate(IN_VIEW)
     expect(rows).to_have_count(20)
@@ -365,7 +369,7 @@ def test_a_page_that_does_not_come_is_said_beside_the_button(open_browser, peopl
 
     page.route("**/api/items?*", lambda route: route.fulfill(status=422, json={"refused": "That is not a place in this list."}))
     more.click()
-    expect(wrong).to_have_text("More lines could not be loaded. That is not a place in this list.")        # the server's own words
+    expect(wrong).to_have_text(re.compile("^More lines could not be loaded. That is not a place in this list. Request [0-9a-f]{16}$"))     # the server's own words
     page.unroute("**/api/items?*")
     more.click()
     expect(rows).to_have_count(47)
@@ -661,9 +665,9 @@ def test_the_loser_can_take_the_next_free_time_with_one_press(open_browser, peop
     choose(page, "Saturday, January 9", "16:00", "17:00")
     expect(page.locator("main")).to_contain_text(
         "That time is not free. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.")
-    shot(page, "time-not-free-phone")
     press(page, "Send request")                                 # the page only informs, so it can be sent all the same
-    says(page, "The slot is taken for part of that time. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.")
+    says(page, "The slot is taken for part of that time. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM. Request [0-9a-f]{16}$")
+    shot(page, "time-not-free-phone")
     page.get_by_role("button", name="Use Sat, Jan 9").click()
     expect(page.get_by_label("Pickup time")).to_have_value("17:30")
     expect(page.get_by_label("Return time").first).to_have_value("18:30")
@@ -723,6 +727,219 @@ def test_signing_up_listing_and_signing_out(open_browser):
     expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
     page.goto("/#/equipment")
     expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    assert page.problems == []
+
+
+# --- the number of a request ------------------------------------------------------------------
+
+def test_a_failure_shows_its_id_and_the_tool_explains_it(open_browser, app, record_property):
+    def explained(page):
+        id = re.search(r"Request ([0-9a-f]{16})", page.locator("body").inner_text())[1]
+        page.wait_for_timeout(50)
+        return explain.explain(list(explain.read(app.log.path)), id)
+
+    ben = open_browser("ben", viewport=PHONE)
+    ben.goto("/#/reserve/EQ-1001")
+    choose(ben, "Saturday, January 9", "14:00", "17:00")
+    press(ben, "Send request")
+    says(ben, "EQ-1001 has no window that holds the whole period.* Request [0-9a-f]{16}$")
+    record_property("Ben reads", ben.locator("#message").text_content())
+    record_property("the tool says", said := explained(ben))
+    assert "refused (NotFree): EQ-1001 has no window" in said
+    ben.goto("/#/item/EQ-9999")
+    expect(ben.get_by_text("There is no item EQ-9999. Request")).to_be_visible()
+    assert "There is no item EQ-9999." in explained(ben)
+    app.state.catalog.tell = lambda desk: 1 / 0
+    ben.goto("/#/reserve/EQ-1001")
+    choose(ben, "Saturday, January 9", "14:00", "17:00")
+    press(ben, "Send request")
+    expect(ben.locator("#message")).to_have_text(re.compile("No answer.* Request [0-9a-f]{16}$"), timeout=15_000)
+    shot(ben, "no-answer-phone")
+    record_property("Ben reads after the fault", ben.locator("#message").text_content())
+    record_property("the tool says of the fault", said := explained(ben))
+    assert "Something unexpected broke: ZeroDivisionError" in said
+    assert "Nothing was saved, so it is safe to ask again." in said
+    visit(ben, "Notifications")
+    expect(ben.locator("#message")).to_have_text("")
+
+
+def test_a_request_that_the_network_lost_has_an_id_too(open_browser, app, record_property):
+    ben = open_browser("ben")
+    ben.route("**/api/borrowing", lambda route: route.abort())
+    visit(ben, "My borrowing")
+    expect(ben.get_by_text(re.compile("No answer. Try again. Request [0-9a-f]{16}$"))).to_be_visible()
+    id = ben.locator("main small").inner_text().split()[-1]
+    record_property("Ben reads", ben.locator("main .msg").text_content())
+    record_property("the tool says", said := explain.explain(list(explain.read(app.log.path)), id))
+    assert f"No request {id} arrived since" in said
+
+
+def test_the_number_can_be_taken_from_the_screen(open_browser, app, people, monkeypatch, record_property):
+    """One press selects the number and nothing else, and the real program explains what was selected."""
+    ana, ben, cal = people
+    list_items(ana, 45)
+    page = open_browser("ben", viewport=PHONE)
+
+    def take(place):
+        place.locator("small code").click()
+        selected = page.evaluate("getSelection().toString()")
+        assert re.fullmatch("[0-9a-f]{16}", selected)
+        page.wait_for_timeout(50)                               # the last line is written just after the answer
+        printed = subprocess.run([sys.executable, Path(explain.__file__), app.log.path, selected], capture_output=True, text=True).stdout
+        assert printed.startswith(f"Request {selected}, ")
+        return selected, printed
+
+    page.goto("/#/reserve/EQ-1001")
+    choose(page, "Saturday, January 16", "14:00", "17:00")
+    press(page, "Send request")
+    says(page, "Not sent. EQ-1001 has no window")
+    selected, printed = take(page.locator("#message"))
+    record_property("selected", selected)
+    record_property("the program prints", printed)
+    assert "The product said no: EQ-1001 has no window that holds the whole period." in printed
+
+    show(page, "explore")
+    monkeypatch.setattr(Lists, "search", lambda *_: 1 / 0)
+    press(page, "Show more")
+    wrong = page.locator("main [role=alert] .msg")
+    expect(wrong).to_have_text(re.compile("^More lines could not be loaded.* Request [0-9a-f]{16}$"))
+    selected, printed = take(wrong)
+    record_property("the program prints of Show more", printed)
+    assert "GET /api/items, with after" in printed and "Something unexpected broke: ZeroDivisionError" in printed
+
+
+def test_a_failed_page_can_be_tried_again(open_browser, people, record_property):
+    ana, ben, cal = people
+    ben.post("/api/items/EQ-1001/reservations", SLOT)
+    page = open_browser("ben", viewport=PHONE)
+    page.route("**/api/borrowing", lambda route: route.abort())
+    visit(page, "My borrowing")
+    heading, number = page.get_by_role("heading", name="This page did not load."), page.locator("main .msg small code")
+    expect(heading).to_be_focused()
+    expect(page.locator("main .msg")).to_have_text(re.compile("^No answer. Try again. Request [0-9a-f]{16}$"))
+    record_property("Ben reads", page.locator("main").inner_text())
+    shot(page, "page-failed-phone")
+    first = number.inner_text()
+    press(page, "Try again")                                    # still cut off: another request, so another number
+    expect(number).not_to_have_text(first)
+    page.unroute("**/api/borrowing")
+    press(page, "Try again")
+    expect(page.get_by_role("heading", name="My borrowing")).to_be_focused()
+    expect(page.get_by_role("link", name="Cordless power drill")).to_be_visible()
+    record_property("Ben reads after Try again", page.locator("h1").inner_text())
+    expect(heading).to_have_count(0)
+    expect(page.locator("main .msg, main small.request")).to_have_count(0)
+    assert page.problems == []
+
+
+def test_a_number_ends_every_other_no_too(open_browser, people):
+    """A search, the question whether a time is free, and a session that has ended."""
+    page = open_browser("ben", viewport=PHONE)
+    ends_with_number = re.compile(" Request [0-9a-f]{16}$")
+    page.route("**/api/items?*", lambda route: route.abort())
+    page.locator(".search summary").click()
+    fill(page, "Search", name="tent")
+    says(page, "^The search did not finish.* Request [0-9a-f]{16}$")
+    page.route("**/free?*", lambda route: route.abort())
+    page.goto("/#/reserve/EQ-1001")
+    choose(page, "Saturday, January 9", "14:00", "17:00")
+    unsure = page.locator("form [role=status]").first
+    expect(unsure).to_contain_text("We could not check this time.")
+    expect(unsure).to_have_text(ends_with_number)
+    page.unroute("**/free?*")
+    page.get_by_label("Return time").first.fill("13:00")        # before the pickup: the server's own sentence
+    expect(unsure).not_to_contain_text("We could not check")
+    expect(unsure).to_have_text(ends_with_number)
+    page.context.clear_cookies()
+    visit(page, "My borrowing")
+    says(page, "^You are signed out. Sign in first. Request [0-9a-f]{16}$")
+    assert page.problems == []
+
+
+def test_how_often_each_screen_asks(open_browser, people, record_property):
+    """The speed targets hold only if a screen asks for little. The demo's own clock is not counted."""
+    ana, ben, cal = people
+    list_items(ana, 25)
+    given_up = list_in_state(ana, ben, "Confirmed")
+    ben.post(f"/api/items/{given_up}/reservations/R-1/cancel")
+    ben.post("/api/items/EQ-1001/reservations", SLOT)
+    asked, counted, seen = [], [], []
+
+    def note(request):
+        path = request.url.split("/api/")[-1]
+        if "/api/" in request.url and not path.startswith("demo"):
+            (counted if path == "notifications" else asked).append(f"{request.method} {path.split('?')[0]}")     # without "?": the count
+
+    def now(what, *expected):
+        page.clock.run_for(1000)                                # what a screen would ask for a little later
+        page.wait_for_timeout(100)
+        seen.append(f"{what}: {len(asked)}" + (f" ({', '.join(asked)})" if asked else ""))
+        assert sorted(asked) == sorted(expected), what
+        asked.clear()
+
+    page = open_browser("ben", prepare=lambda page: page.clock.install())
+    page.on("request", note)
+    page.reload()
+    page.locator("main:not([aria-busy]) h1").wait_for()
+    now("opening the page", "GET me", "GET items")
+    show(page, "borrowing")
+    now("My borrowing", "GET borrowing")
+    show(page, "explore")
+    now("Explore", "GET items")
+    fill(page, "Search", name="tent")
+    expect(page.locator(".list > li")).to_have_count(20)
+    now("a search", "GET items")
+    press(page, "Available now")
+    expect(page.get_by_role("heading", name="Nothing fits")).to_be_visible()
+    now("Available now", "GET items")
+    press(page, "Show all items")
+    expect(page.locator(".list > li")).to_have_count(20)
+    now("Show all items", "GET items")
+    press(page, "Show more")
+    expect(page.locator(".list > li")).to_have_count(26)
+    now("Show more", "GET items")
+    page.locator(".list a").first.click()
+    expect(page.get_by_role("heading", name="About this item")).to_be_visible()
+    asked.clear()
+    page.go_back()
+    expect(page.locator(".list > li")).to_have_count(26)
+    now("back to the result")
+    for screen, name, *expected in [
+            ("item/EQ-1001", "Item details", "GET items/EQ-1001"), ("equipment", "My equipment", "GET equipment"),
+            ("requests", "Incoming requests", "GET requests"), ("manage/EQ-1002", "Manage", "GET items/EQ-1002"),
+            ("notifications", "Notifications", "GET notifications"), ("activity", "Activity", "GET past", "GET activity"),
+            ("profile", "Profile"),
+            ("pickup/EQ-1001", "Pickup and return, something open", "GET items/EQ-1001"),
+            ("pickup/EQ-1002", "Pickup and return, nothing ever", "GET items/EQ-1002", "GET items/EQ-1002/activity"),
+            (f"pickup/{given_up}", "Pickup and return, something ended", f"GET items/{given_up}", f"GET items/{given_up}/activity", "GET past"),
+            ("reserve/EQ-1001", "Reserve", "GET items/EQ-1001")]:
+        show(page, screen)
+        now(name, *expected)
+
+    choose(page, "Saturday, January 9", "10:00", "11:00")
+    now("Reserve, a day and both times", "GET items/EQ-1001/free")
+    for time in ("11:30", "12:00", "12:30"):                    # as fast as a held key
+        page.get_by_label("Return time").first.fill(time)
+    now("Reserve, three quick changes", "GET items/EQ-1001/free")
+    page.get_by_role("button", name="Send request").evaluate("button => { button.click(); button.click(); }")
+    says(page, "Request sent.")
+    now("Send request, pressed twice", "POST items/EQ-1001/reservations", "GET borrowing")
+    press(page, "+10 minutes")
+    now("the demo bar", "GET borrowing")
+
+    page.clock.run_for(2000)                                    # the count after the demo bar
+    page.wait_for_timeout(100)
+    counted.clear()
+    page.clock.run_for(30_000)
+    page.wait_for_timeout(100)
+    seen.append(f"the count, in 30 seconds: {len(counted)}")
+    assert len(counted) == 3
+    page.evaluate("Object.defineProperty(document, 'hidden', { value: true })")
+    page.clock.run_for(30_000)
+    page.wait_for_timeout(100)
+    seen.append(f"the count, in 30 seconds of a hidden tab: {len(counted) - 3}")
+    assert len(counted) == 3 and asked == []
+    record_property("requests", "; ".join(seen))
     assert page.problems == []
 
 
@@ -1380,7 +1597,6 @@ def test_both_accounts_after_48_hours(open_browser, people, record_property):
         says(page, "Your account cannot be changed any more.")
         expect(both).to_contain_text(f"You said{account}")
         expect(both.locator("form")).to_have_count(0)
-    shot(page, "both-accounts-phone")
     record_property("Ben reads", both.locator("dl").inner_text().replace("\n", " "))
     operator = Person(ana.web.base_url)
     operator.web.headers["authorization"] = "Bearer op"

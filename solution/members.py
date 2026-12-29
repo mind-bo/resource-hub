@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from clock import Clock
 from database import Database
+from log import note
 from models import OPERATOR, PRODUCT, Member, NotSignedIn, Refused, TooManyTries
 from storage import from_row, insert, to_row
 
@@ -32,7 +33,7 @@ RESERVED = (OPERATOR, PRODUCT, "the operator", "resourcehub")
 
 def refuse_a_reserved(name: str) -> None:
     if " ".join(name.split()).lower() in RESERVED:              # a browser shows two spaces as one
-        raise Refused(f"Nobody can be called {name}.")
+        raise Refused("Nobody can be called {}.", typed=name)
 
 
 class Members:
@@ -64,7 +65,9 @@ class Members:
                 raise TooManyTries("Too many wrong sign-ins. Try again in 15 minutes.")
             self.tries[who] = [*tries, now]               # counted first, checked after
         member = self._with_email(email)
-        if not is_password(password, member.password if member else NOBODYS_PASSWORD) or not member:
+        right = is_password(password, member.password if member else NOBODYS_PASSWORD) and member is not None
+        note("sign-in", who=member and member.id, right=right)
+        if not right:
             raise NotSignedIn("The email or the password is not right.")
         with self.lock:
             self.tries.pop(who, None)

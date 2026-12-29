@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from clock import Clock
+from log import note
 
 KEEP_FOR = timedelta(seconds=5)
 
@@ -30,9 +31,12 @@ class Cache:
     def get(self, key: Hashable, make: Callable[[], Any]) -> Any:
         """The answer kept under this key. If there is none, make it and keep it."""
         if found := self._find(key):
+            note("cache", kept=True)
             return found.answer
         with self.turns[hash(key) % len(self.turns)]:       # the same key always means the same turn
-            if found := self._find(key):            # someone else made it while we waited
+            found = self._find(key)                 # someone else may have made it while we waited
+            note("cache", kept=bool(found))
+            if found:
                 return found.answer
             changes, made_at = self.changes, self.clock.now()
             answer = make()                         # reads the file, and takes its time
@@ -70,7 +74,7 @@ class Recent:
 
     def __init__(self, clock: Clock):
         self.pages = Cache(clock, limit=1000)               # one at a time: a desk is many small reads
-        self.searches = Cache(clock, limit=1000, turns=4)   # one long read each: four can go on at once
+        self.searches = Cache(clock, limit=1000, turns=64)  # one long read each: a quick one must not wait for a slow one
 
     def item_changed(self, code: str) -> None:
         """An item can enter or leave any search result, so all of them go."""

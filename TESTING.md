@@ -1,9 +1,9 @@
-# Testing Challenge 7: Pagination
+# Testing Challenge 8: Observability
 
 We tested this program, and the results are saved. You do not have to run anything again to read them.
 
 - [results/behavior.md](results/behavior.md): what was done, what was expected and what happened.
-- [results/test-report.md](results/test-report.md): every test with its result and time. 1,945 tests, all passed.
+- [results/test-report.md](results/test-report.md): every test with its result and time. 1,980 tests, all passed.
 - `results/raw/`: the output of pytest, and `run.json` with the fingerprint of the code that was tested.
 
 ## Set up once
@@ -21,7 +21,7 @@ pip install -r testing/requirements.txt
 ## Run all tests
 
 ```bash
-python testing/run.py 7
+python testing/run.py 8
 ```
 
 This takes about 5 minutes on a computer with 4 processors. It tests a copy of `solution` and writes new reports to `my-results`. The saved results stay as they are. A test that fails is tried a second time, and the report says so.
@@ -34,7 +34,7 @@ python -m pytest tests/test_accounts.py
 ```
 
 ```bash
-python testing/run.py 7 --code path/to/your/program --results path/to/your/results
+python testing/run.py 8 --code path/to/your/program --results path/to/your/results
 ```
 
 Our tests call the functions of our program by name. They fit your own program only if it has the same files and functions.

@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -7,10 +8,17 @@ from zoneinfo import ZoneInfo
 OPERATOR = "operator"       # acts from outside the loan; not a member
 PRODUCT = "product"         # who acted when a deadline passed
 MOST_WRONG_CODES = 5
+A_RECORD = re.compile(r"[A-Z]{1,2}-\d{1,18}")      # the ID of a record, or the code of an item
 
 
 class Refused(Exception):
     """A step the rules do not allow. Nothing has changed."""
+
+    def __init__(self, sentence: str, typed: str | None = None):
+        """If the sentence repeats what somebody typed, give that apart, and write {} where it belongs."""
+        super().__init__(sentence if typed is None else sentence.replace("{}", typed, 1))
+        hidden = typed is not None and not A_RECORD.fullmatch(typed)
+        self.for_log = sentence.replace("{}", "(what was typed)", 1) if hidden else str(self)
 
 
 class WrongCode(Refused):

@@ -1,70 +1,54 @@
-# Challenge 7 — Pagination
+# Challenge 8 — Observability
 
-**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 1,945 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md)
+**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 1,980 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md)
 
-**Other branches:** Before this: `challenge-06-caching`. Next: `challenge-08-observability`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
+**Other branches:** Before this: `challenge-07-pagination`. Next: `challenge-09-multiple-servers`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
 
 Run every command on this page in the folder `solution`.
 
 ## Problem
 
-The PRD measures speed with 100,000 items and 1 million past reservations. So the first thing you write in this challenge is `fill.py`, which makes such a file in 18 seconds. Then ask the program from Challenge 6 for its first page, before anything is in its cache:
+Ben calls. "I pressed Send request, and it said No answer. What happened?"
 
-| Challenge 6, on 100,000 items | Time |
-|---|---|
-| One search, which opens the desk of every item | 30 seconds |
-| One sweep, which should run every 10 seconds | 95 seconds |
+Today you cannot say. The terminal shows nothing, or a page of Python errors that may belong to anybody. Did his request arrive? Was the drill reserved? Did the program break, or was it only slow? The activity history does not help, because it holds what changed. A request that failed changed nothing.
 
-And the answer to that search would be a list of 98,400 items. Nobody reads that, and a phone could not show it.
+The second thing we cannot say is whether the product is fast enough. The PRD wants 95% of searches under 300 ms and 95% of confirmations under 500 ms. We have measured pages, but never many people who search and book at the same time.
 
-It is not only search. "My borrowing", "My equipment", "Incoming requests" and "Activity" open every item too, to find the few that belong to one person. The cache cannot help with any of this. It makes the second visit fast, and here the first one never ends.
-
-Two ideas solve it. **Send one page at a time**, and **let the database find the lines**, so that the program never looks at an item that is not on the page. Both sound easy, and each hides a trap. Pages get slow and wrong if you number them. And a database knows only what was saved, while our deadlines count from the moment they pass, saved or not.
+Both questions have one answer: **the program must write down what it does**, in a form in which one request can be found again among thousands. The property we want is called **observability**: you can tell from the outside what went on inside, without changing the program and trying again.
 
 ## Product
 
-Long lists show 20 lines, and a button **Show more** that adds the next 20 below. You stay where you are. If the next lines cannot be loaded, the page says so beside the button, and what you have stays. Whoever opens an item from a long result and goes back finds the same lines, at the same place. No other screen or rule changes.
-
-| List | Comes in pages? | Order |
-|---|---|---|
-| Explore and every search | yes | items in your general area first, then the others; the oldest listing first |
-| My equipment | yes | the newest listing first, so that what you just listed is on the first page |
-| Notifications | yes | the newest first |
-| Activity: the log, and the history of one item | yes | the newest first |
-| Activity: "Past lending and borrowing" | yes | what started last comes first |
-| My borrowing, Incoming requests, the operator's disputes | no | their lines go away by themselves: a request is answered or expires within 24 hours |
-
-The routes stay, with one more parameter, and a new shape for the answer. `GET /api/past` is new, because two long lists cannot share one `after`:
+A member sees one small thing. Every refusal, and every request without an answer, now ends with the number of the request. It is small, and stands on a line of its own:
 
 ```
-GET /api/items?available_now=true                    200 {"lines": [... 20 items], "next": "near,1157"}
-GET /api/items?available_now=true&after=near,1157    200 {"lines": [... 20 items], "next": "near,1313"}
-...                                                  200 {"lines": [... the rest], "next": null}
-GET /api/items?after=near,x                          422 {"refused": "That is not a place in this list."}
+The slot is taken for part of that time. No later time of that length is free. Request b2fadd1a93494b3f
+No answer. Your request may have arrived. Press again: it will not be done twice. Request 66b2e1c512f24121
 ```
 
-`after` goes with `/api/items`, `/api/equipment`, `/api/notifications`, `/api/activity`, `/api/past` and `/api/items/{code}/activity`. A program sends back what it got as `next`, and never makes one up.
+One press selects the whole number, so it can be copied without an error. A page that did not load shows it too, and has a button **Try again**. An answer such as "That time is not free" has no number: the page asked a question and got a true answer, so nothing went wrong.
+
+There is no button that sends the number to somebody, and no page that shows the log. The product has nobody yet who would read it, and the log holds member IDs.
+
+You, who run the program, get a log and a tool:
+
+| Command | What it does |
+|---|---|
+| `python main.py --demo` | as before, and writes `demo.log` beside `demo.db` |
+| `python explain.py demo.log <ID>` | explains one request, from its ID alone |
+| `python explain.py demo.log` | counts and times for each kind of request, the slowest, and the last that broke |
+| `python check.py <a copy of big.db>` | 100 invented people search and book, and the result is compared with QR-03 and QR-04 |
 
 ### The strict rules
 
-**"No repeats or gaps" (FR-11).** A person walks through a list, and meanwhile the list changes. This is what we promise, for one walk with the same filters:
-
-| An item that, during the walk ... | is shown |
-|---|---|
-| fits the search all the time | exactly once |
-| is added, or begins to fit | at most once: yes if its place is still ahead, no if the reader has passed it |
-| stops fitting | at most once: yes if its page was read before that, no if after |
-| is moved to another area by its owner | once, twice or not at all |
-
-Every line that is shown was right when its page was read. The last row is the one exception, and it has a reason. "Near you" is part of the order, so an owner who edits the area moves the item to another place in the list. Everything else in the order is a number that never changes.
-
-**A page is as true as the desk (BR-08).** A search answers as if every desk had been opened at that moment, also for a deadline that passed a second ago and that no sweep has saved. As in Challenge 6, a search may be up to five seconds old, and it never decides (BR-14).
-
-**An old file keeps everything.** The program changes a file from Challenge 5 or 6 to the new form when it starts, completely or not at all.
+1. **Every request has an ID**, and every answer carries it in the header `X-Request-ID`. That includes refusals, unknown addresses and errors.
+2. **The browser makes the ID and sends it along.** So the screen can show one even if no answer ever came. The server takes it over if it is exactly 16 characters of `0-9a-f`. Otherwise it makes its own.
+3. **The log never holds what a person wrote.** No password, cookie, pickup code, address, email, name, search word or operator key. The PRD asks for this: "Internal records of problems never contain names, emails or addresses."
+4. **The log never stops a request.** If the disk takes no more lines, the lines wait or are lost, and the request goes on.
+5. **The log is not the activity history.** The history (BR-17) belongs to the product: it is saved with the change, shown to members, and kept for good. The log belongs to whoever runs the program. It may lose lines, it is thrown away after a while, and no rule ever reads it.
 
 ### What this delivers
 
-FR-11, and FR-09 for a large catalog. It is a big step toward QR-03 (95% of searches under 300 ms). "Run It" shows what we measured, and Challenge 8 checks it properly.
+The first check of QR-03 and QR-04. It adds no FR, and the PRD's exception table has no row for it. With it, milestone M3 (Measured) and Phase 2 are complete.
 
 ## Programming
 
@@ -72,430 +56,477 @@ The thinking order stays the same: **run-time first** (data, process, infrastruc
 
 ### Run-time — What's Actually Happening
 
-![Ben, Ana and Cal use browsers that send HTTP requests to the ResourceHub process. Ben borrows EQ-1001 and Ana opens the page of her own drill, as in Challenge 6, through a desk made from the file. When Ben's change is saved, the desk now also saves wake_at, the moment at which it must be opened next. Cal has pressed Show more: his request says after=near,1157, and the answer holds 20 lines and the next place, near,1313. His thread asks the cache Recent, which keeps a page of results by filters, area and place. If it is not kept, a new part called Lists asks the database for 21 lines with an id greater than 1157, and opens no desk. The sweep asks the database which items are due and opens only those. The file has user_version 2, the column wake_at and six new indexes; the rest is carried over.](./diagram.png)
+![Cal, Ana and Ben use browsers that send HTTP requests to the ResourceHub process, as before. Cal asks for EQ-1001. His request carries the header X-Request-ID: b2fadd1a93494b3f, and the answer, 409 The slot is taken, carries the same ID, which his screen shows. Inside the process a new part, Tracing, stands before everything else: it gives each request its ID and writes how it ended. Every part writes with note() into the new file demo.log, one JSON object per line. Each round of the sweep has an ID as well. You start a second program, python explain.py demo.log and the ID, which reads only the log and prints the steps with their times. The rest is carried over; in the cache, a quick search no longer waits for a slow one. The activity history stays in demo.db, because it belongs to the product.](./diagram.png)
 
 #### Data
 
-**By number or by place?** The first idea for pages is a number: page 3 is "skip 40 lines, then give me 20". SQL has words for it, `LIMIT 20 OFFSET 40`. It has two faults:
+**One line for each step.** A **structured log** is a log whose lines are data and not sentences. Ours are JSON objects. This is Cal's request, shortened (`at`, the time of day, is on every line):
 
-![Three rows of boxes show the same list. First, at 10:00, Cal gets page 1 with four items: drill and tent from his area, camera and ladder from elsewhere. At 10:01 Ana lists a new saw in Cal's area, which belongs after the tent and moves four items to the right. Second, page 2 by number skips four lines, and the ladder comes again. If the drill had been retired instead, the kayak would never be shown. Third, page 2 by place asks what comes after far,1004, and gets kayak and stove: nothing twice, nothing missing. At the bottom, the work for page 1,000 of 98,400 items: by number 19,980 lines are read, sorted and thrown away in 88 milliseconds; by place one look into the index leads to the 20 lines in 0.08 milliseconds.](./concept.png)
+```
+{"id": "b2fadd1a93494b3f", "ms": 0.1, "event": "arrived", "method": "POST", "path": "/api/items/EQ-1001/reservations", "filters": []}
+{"id": "b2fadd1a93494b3f", "ms": 1.3, "event": "member", "who": "M-103"}
+{"id": "b2fadd1a93494b3f", "ms": 2.2, "event": "turn", "behind": null}
+{"id": "b2fadd1a93494b3f", "ms": 2.5, "event": "loaded", "item": "EQ-1001"}
+{"id": "b2fadd1a93494b3f", "ms": 2.6, "event": "key", "mark": "0f41ebe4d76e0295", "repeated": false}
+{"id": "b2fadd1a93494b3f", "ms": 2.7, "event": "refused", "kind": "NotFree", "why": "The slot is taken for part of that time."}
+{"id": "b2fadd1a93494b3f", "ms": 3.7, "event": "saved", "rows": 1}
+{"id": "b2fadd1a93494b3f", "ms": 4.3, "event": "answered", "status": 409, "gone": false}
+```
 
-1. **It is wrong while the list changes.** The number counts from the start. Whatever is added or removed before your place moves every line after it.
-2. **It gets slower with every page.** To skip 19,980 lines, the database must first find them.
+`ms` counts from the arrival of the request. A line is written when its step is **done**, so the gap before a line is the time that this step took. No step needs a stopwatch of its own.
 
-So we do not say how many lines to skip. We say which line we saw last: "what comes after EQ-1004?" This is a **cursor**, also called keyset pagination. On this page we call it a **place**. For it to work, the order must be **total**: no two lines may share a place. The time of an entry is not enough, because two things can happen in the same moment. So each place ends in something unique:
+Why a line for each step, and not one long line at the end? One line would be smaller. But if the program is killed in the middle, the end never comes, and that is a request you want to explain. With a line for each step you see how far it got.
 
-| List | Place | Example |
+These are all the events:
+
+| Event | Written when | With |
 |---|---|---|
-| search | near or far, item number | `near,1157` |
-| My equipment, Notifications | number | `1490` |
-| Activity | time, item number, entry number | `2026-12-23T03:18:00.000000+00:00,65905,62` |
-| Past | start, item number, reservation | `2026-12-22T02:38:00.000000+00:00,80888,R-9` |
+| `arrived`, `answered` | the request comes, and its answer has been sent | method, path, which filters; status, was the browser `gone`? |
+| `member`, `sign-in` | we know who asks; a password was checked | member ID; was it right? |
+| `cache`, `searched` | the cache was asked; the database answered | `kept` or not; how many lines |
+| `turn`, `loaded` | this thread may write now; a desk is made | the ID of the request it waited `behind`; item |
+| `key`, `decided`, `refused` | the request key was looked up; the desk said yes, or no | a mark of the key; record and state; kind and sentence |
+| `saved`, `undone`, `failed` | commit; rollback; an unexpected error | rows; nothing; kind of error and the way to it |
+| `swept` | deadlines were saved | how many items |
 
-There is a price. You cannot jump to page 1,000, because nobody knows which line it begins with until someone has walked there. And we do not say "page 3 of 4,920", since counting all lines costs as much as finding them. For a list with a "Show more" button neither is missed.
+**What must never be written.** A log gets copied, searched and sent to others when something is wrong. It is the easiest place to lose a secret. "Do not log the password" is not enough, because people type anything anywhere: an address in the search box, an email in the address bar. So our rule is about the source, not the word: **text that a person wrote stays out**. Two choices follow:
 
-**Indexes.** "What comes after 1004" is fast only if the database can go straight to it. An **index** is a sorted copy of one or a few columns, each with a pointer to its row, like the index of a book. The primary key has one already. Without another one, "all items of Ana" means reading 100,000 rows; with it, one look finds the first and the rest lie beside it. Every index must be kept right at each change, so we add one for each question we ask, and no more. This challenge has six.
+- For a search we write *which* boxes were filled in (`"filters": ["name", "start"]`), not what was in them.
+- For an unexpected error we write its kind and its place in the code, not its message. `KeyError: '12 Example Street'` is a real kind of message.
 
-**What the file does not know.** The row says that R-1 is Confirmed. It is 2:31 PM, the pickup deadline was 2:30, and the sweep comes in eight seconds. Is the drill free? By BR-08 it is. So the question to the database must hold the time in it: a Confirmed reservation blocks only if its pickup deadline is still ahead. The same goes for a return that nobody answered for 48 hours: the item counts as Missing from then on.
-
-**When to open an item next.** The desk knows the next moment at which time alone changes something: an approval deadline, the start of a pickup, a due time, a reminder. It now saves that moment with the item, in the new column `wake_at`. For most items there is none.
+What is left is still about people. M-103 is Cal, for anyone who has the database. So the file is readable by its owner only (mode 600), and old lines go away.
 
 #### Process
 
-One page of a search:
+![Above, Cal's request goes through seven steps: Tracing, signed_in, Database, Catalog, LendingDesk, Database and Tracing. Nobody hands the ID on as an argument; it lies in the context, and note() finds it there. Each step writes one line with the ID b2fadd1a, what happened and the time: arrived, member M-103, turn, loaded EQ-1001, refused NotFree, saved 1 row, answered 409. In the middle, demo.log holds the lines of all requests, mixed. Below, python explain.py with the ID picks out the lines of this one and prints them in order, and then the sentence: The product said no, the slot is taken for part of that time.](./concept.png)
 
-1. Cal presses "Show more". His browser sends the filters again, and the `next` of the last page as `after`.
-2. His thread looks into the cache. The key holds the filters, Cal's area and the place. All three change the answer.
-3. Not there? The thread works out what "2 PM" means in each time zone that occurs in the catalog, because a pickup time is typed on the clock of the item (BR-16).
-4. It asks for 21 items after this place, in the area that Cal lives in. If fewer come, it asks for the others.
-5. 20 are shown. The 21st is only a sign that there is more. The place of the 20th becomes `next`.
+One failed request:
 
-**The sweep** asks which items have a `wake_at` that has passed, and opens those. Each one saves its deadline, tells its people, and writes down its next moment. On the large file, asking when nothing is due took about 0.01 ms.
+1. Cal's browser makes an ID and sends it with the request.
+2. `Tracing` stands around the whole app. It takes the ID, puts it where all code of this request can find it, and writes `arrived`.
+3. The request goes its usual way. Whatever part has done something worth knowing writes a line.
+4. The desk refuses. The desk itself writes nothing, because it knows nothing about requests. The line about the refusal comes from `api.py`, where every refusal becomes an answer.
+5. The answer leaves with the ID in its header, and `Tracing` writes `answered` with the status and the whole time.
+6. The screen shows the sentence and the ID.
 
-**Activity** has a problem that search has not: an entry that is not in the file cannot be on a page. A deadline that has passed is an entry that is still missing. So before one member's Activity is read, the program saves what is due on the items that this member owns or has ever asked for. Mostly that is nothing. My borrowing and Incoming requests need no such step. The database only names the items that may have a line, and the desk of each has the last word.
+**How does the ID get everywhere?** `Database.writing()` must write it, and it has no idea what a request is. Handing the ID down as an argument would change nearly every function we have. A global variable would be wrong at once: 40 threads work at the same time. Python has something in between, the **context variable** (`contextvars`). It is a variable with a value of its own for each request. When FastAPI gives a request to a thread of the pool, the thread gets a copy of the context, and so the ID comes along. A thread that you start yourself with `threading.Thread` does not get it. That is why every round of the sweep makes its own ID.
 
-**One search at a time?** That was a rule in Challenge 6, because four at once were a hundred times slower than one. Is it still needed? We measured both kinds of work again, with 20 threads that never pause, one or four of them at a time:
+**What if the browser is gone?** The browser gives up after 10 seconds. The program does not notice while a thread is working, and finishes the job. So `Tracing` looks just before it sends: has the connection been closed? If yes, the line says `"gone": true`. The change may be saved all the same, and this is exactly what Ben wanted to know.
 
-| 20 threads, 95% are faster than | one at a time | four at a time |
-|---|---|---|
-| an item page, which loads a desk | 29 ms | 451 ms |
-| a rare search, which reads 100,000 names and finds nothing | 449 ms | 310 ms |
-| the slowest search we found: a time at which nothing is free | 4,469 ms | 3,096 ms |
-| the plain first pages | 11 ms | 184 ms |
-
-(100,000 items, one run.) The reason is the hand-over. Python runs one thread at a time, but SQLite works on its own while it searches, and four cores can do that side by side. At every row that it hands to Python, the thread must wait for its turn again. A desk of the large file is about 100 rows, and a search that finds little hands over almost none. So **loading desks stays one at a time, and searches may go on four at a time**. The small ones lose a little by this. The slow ones no longer hold everybody up.
+**What if the disk is full?** The database cannot save, and the log cannot either, if it lies on the same disk. The lines then wait in memory, up to a megabyte, and go to the file as soon as there is room. After that megabyte new lines are counted and dropped, and the log says how many.
 
 #### Infrastructure
 
-Nothing new. The same machine, process and file.
-
 ```
-                 ┌──────────────────────────────────────────────────────────┐
-                 │                    Your Machine + OS                     │
-   Ana           │  ┌─────────────┐          ┌───────────────────────────┐  │
-    O  ◄───────► │  │ browser     │◄──┐      │ ResourceHub process       │  │
-   /|\           │  └─────────────┘   │ HTTP │ (python main.py)          │  │
-   Ben           │  ┌─────────────┐   ├─────►│                           │  │
-    O  ◄───────► │  │ browser     │◄──┤:8000 │ search ► Recent ► Lists   │  │
-   /|\           │  └─────────────┘   │      │ change ► Catalog, a desk  │  │
-   Cal           │  ┌─────────────┐   │      │ sweep  ► which are due?   │  │
-    O  ◄───────► │  │ browser     │◄──┘      │                           │  │
-   /|\           │  └─────────────┘          └───────┬───────────▲───────┘  │
-                 │                            writes │           │ 21 rows  │
-                 │                            ┌──────▼───────────┴───────┐  │
-                 │                            │ disk: demo.db, version 2 │  │
-                 │                            │ and its indexes          │  │
-                 │                            └──────────────────────────┘  │
-                 └──────────────────────────────────────────────────────────┘
+                 ┌───────────────────────────────────────────────────────────┐
+                 │                    Your Machine + OS                      │
+   Cal           │  ┌─────────────┐          ┌────────────────────────────┐  │
+    O  ◄───────► │  │ browser     │   HTTP   │ ResourceHub process        │  │
+   /|\           │  │ makes an ID │◄────────►│ (python main.py)           │  │
+   Ana, Ben      │  │             │  :8000   │                            │  │
+    O  ◄───────► │  └─────────────┘          │ Tracing ► everything else  │  │
+   /|\           │                           └──────┬──────────────┬──────┘  │
+                 │                         note()   │              │         │
+                 │                           ┌──────▼─────┐  ┌─────▼──────┐  │
+   You           │  ┌─────────────┐  reads   │ demo.log   │  │ demo.db    │  │
+    O  ◄───────► │  │ explain.py  │◄─────────│ demo.log.1 │  │ (truth)    │  │
+   /|\           │  └─────────────┘          └────────────┘  └────────────┘  │
+                 └───────────────────────────────────────────────────────────┘
 ```
 
-This challenge grows **data**: three columns, six indexes, and a place in every long list. **Process** does less than before, with the same threads. **Infrastructure** does not grow.
+This challenge grows **data**: one more file, that nobody needs to be right. **Process** gets one step before and one after each request. **Infrastructure** does not grow. `explain.py` runs only while you look.
 
 ### Compile-Time — How to Implement It
 
 The run-time asks these things of the code:
 
-1. A second version of the schema, and a way to get there from the first.
-2. A question to the database that knows as much about "free" as the desk does.
-3. One way to cut and continue every long list.
-4. The next moment of each item.
-5. A large file, and proof at that size.
+1. A file that takes lines from many threads and never gets in the way.
+2. A place for the ID that every layer can reach.
+3. One gate that every request goes through.
+4. A mark on each sentence that repeats what a person typed.
+5. A program that turns lines back into a story, and one that measures.
 
-#### The model: `schema_2.sql`
+#### The library: `Log`
 
-Never edit `schema.sql` again. Files out there were made with it. The change is a second file, a **migration**:
-
-```sql
-ALTER TABLE items ADD COLUMN name_folded TEXT NOT NULL DEFAULT '';      -- without capitals, for searching
-ALTER TABLE items ADD COLUMN area_folded TEXT NOT NULL DEFAULT '';
-ALTER TABLE items ADD COLUMN wake_at TEXT;      -- the next moment at which time alone changes something, or NULL
-
-UPDATE items SET name_folded = casefold(name), area_folded = casefold(general_area),
-                 wake_at = '2000-01-01T00:00:00.000000+00:00';      -- long ago: the first sweep opens every item once
-
-CREATE INDEX items_by_area  ON items (area_folded);                 -- nearby first
-CREATE INDEX items_by_owner ON items (owner_id);                    -- My equipment, Incoming requests, Activity
-CREATE INDEX items_by_zone  ON items (time_zone);                   -- which zones are there?
-CREATE INDEX items_to_wake  ON items (wake_at) WHERE wake_at IS NOT NULL;               -- the sweep
-CREATE INDEX reservations_by_borrower ON reservations (borrower_id, "start");           -- My borrowing, Activity
-CREATE INDEX reservations_that_block  ON reservations (item_id, blocked_until)          -- search by time
-    WHERE state IN ('Confirmed', 'Fulfilled');
-
-PRAGMA user_version = 2;
-```
-
-And in `Database`, all steps that a file is missing, in one transaction:
+New file `log.py`. The heart of it is one method:
 
 ```python
-STEPS = [HERE / "schema.sql", HERE / "schema_2.sql"]        # step n makes version n out of version n - 1
-...
-        db.create_function("casefold", 1, str.casefold, deterministic=True)
-        with self.writing():                        # all missing steps, or none
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > len(STEPS):
-                raise SystemExit(f"{path} has schema {version}, and this program knows {len(STEPS)}.")
-            for step in STEPS[version:]:            # a new file has version 0, so it takes every step
-                db.executescript(step.read_text())
+    def write(self, line: dict) -> None:
+        with self.lock:
+            if len(self.waiting) > self.most_waiting:
+                self.lost += 1
+            else:
+                self.waiting += json.dumps(line).encode() + b"\n"
+            try:
+                written = os.write(self.file, self.waiting)     # the system has it now, even if we are killed
+                self.waiting = self.waiting[written:]
+                self.size += written
+                ...
+            except OSError:
+                pass                            # no room: the lines wait, and the request goes on
 ```
 
 Things worth noticing:
 
-1. **A new file takes the same steps as an old one.** There is no second, complete schema that could differ from what a migrated file looks like.
-2. **We store the folded text.** SQLite's own `lower` knows only the letters A to Z. `str.casefold` makes `Äpfel` and `ÄPFEL` equal, as search has done since Challenge 4. SQLite can borrow a Python function, and we need that only once, for the old rows. After that, `rows_of` in `storage.py` writes the columns together with the name.
-3. **We do not compute `wake_at` in SQL.** That would be a second copy of the desk's rules, for one use. Instead every item is due at once, and the first sweep lets each desk work it out. On 100,000 items the migration took 1.3 seconds and that first sweep 2 minutes, one small transaction after another, while people go on working.
-4. **There is no way back.** The program of Challenge 6 refuses the new file: `demo.db has schema 2, and this program needs 1.` Copy the file before the first start.
+1. **A full disk may take half a line.** `os.write` says how many bytes it took. The rest stays in `waiting` and goes first next time, so no line is ever broken.
+2. **`os.write` hands the line to the operating system.** If our process is killed now, the line is safe. If the power fails, the last lines may be lost. We do not call `fsync` as we do for a commit: a log is not worth that wait.
+3. **The dots are the size limit.** Beyond 50 MB the file is renamed to `demo.log.1`, and the old `.1` is gone. So the log never takes more than two files of that size.
+4. **Why not Python's `logging`?** It could do all of this. But it is made for sentences with values put in, and those are what we want to avoid. Here a line is a dictionary, and one short class is enough. This is a choice made here.
 
-#### The model: `Page` and `Filters`
-
-New file `lists.py`:
+#### The model: `Trace`, in a context variable
 
 ```python
 @dataclass(frozen=True)
-class Page:
-    lines: list
-    next: str | None        # the place of the last line, if there are more lines after it
+class Trace:
+    """One request, or one round of the sweep: everything written while it runs carries its ID."""
+    id: str
+    start: float
+    log: Log | None
+
+
+current: ContextVar[Trace | None] = ContextVar("current", default=None)
+
+def note(event: str, **facts) -> None:
+    """Write one line about the request that this code runs for, if it runs for one."""
+    trace = current.get()
+    if trace and trace.log:
+        trace.log.write({"at": datetime.now(UTC).isoformat(timespec="milliseconds"), "id": trace.id,
+                         "ms": round((time.perf_counter() - trace.start) * 1000, 1), "event": event} | facts)
 ```
 
-`Filters` is frozen too, with `name, category, area, start, end, available_now`. A frozen dataclass can be the key of a dictionary, so it goes into the cache's key as it is.
+`with tracing(log, id):` sets the variable and puts the old value back at the end. Outside such a block `note` does nothing, so tests that use a desk or a catalog alone need no log.
 
-#### The library: cutting and continuing
+**This is the one place that does not use our `Clock`.** The rule since Challenge 0 is that only the clock knows the time. That is the time of the *product*, and in the demo it stands still. The log is about the machine, so it takes the machine's time.
 
-Two functions serve all six lists:
+#### The library: `Tracing`
+
+New file `tracing.py`. FastAPI is a function that is called for every request (the standard for this is called ASGI). `Tracing` has the same form and calls FastAPI inside. Code that wraps an app like this is called **middleware**.
 
 ```python
-def cut(rows: list, place: Callable) -> Page:
-    """We always ask for one line more than a page holds. If it came, there is a next page."""
-    more = len(rows) > PAGE
-    return Page(rows[:PAGE], ",".join(str(part) for part in place(rows[PAGE - 1])) if more else None)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        ...
+        async def answer(message: Message) -> None:
+            nonlocal status, gone
+            if message["type"] == "http.response.start":
+                status, gone = message["status"], await has_left(receive)
+                message["headers"] = [*message["headers"], (b"x-request-id", id.encode())]
+            await send(message)
 
-
-def read_place(text: str, *kinds: Callable) -> list:
-    """near,1040 -> ["near", 1040]. Anyone can write anything here, so check it."""
-    try:
-        return [kind(part) for kind, part in zip(kinds, text.split(","), strict=True)]
-    except ValueError:
-        raise NotUnderstood("That is not a place in this list.") from None
+        with tracing(self.log, given if A_REQUEST_ID.fullmatch(given) else None) as id:
+            note("arrived", method=scope["method"], path=self.clean(scope["path"]), filters=...)
+            try:
+                await self.app(scope, receive, answer)
+            except Exception as error:
+                note_failure(error)     # FastAPI has answered 500 already, and passes the error on to us
+            note("answered", status=status, gone=gone)
 ```
-
-This is what a list looks like with them:
-
-```python
-    def equipment(self, who: str, after: str | None = None) -> Page:
-        """The codes of a member's items, the newest first, so that what you just listed is on the first page."""
-        [last] = read_place(after, number) if after else [2**62]
-        rows = self._all("SELECT id, display_code FROM items WHERE owner_id = :who AND id < :last"
-                         " ORDER BY id DESC LIMIT :count", who=who, last=last)
-        return cut(rows, lambda row: [row["id"]])
-```
-
-If a place has several parts, compare them together. SQL can: `(a.at, a.item_id, a.id) < (:at, :item, :id)`, with the same three columns in `ORDER BY ... DESC`.
-
-**A place gives no rights.** It says where to continue, never whose list it is. `who` always comes from the session, so Ana's place in Ben's request shows Ben his own lines.
-
-#### The library: the search
-
-One long question, in three layers. The first two say how each item stands *now*:
-
-```sql
-standing AS (
-    SELECT items.*,
-        EXISTS (SELECT * FROM loans WHERE item_id = items.id AND closed_at IS NULL) AS on_loan,
-        CASE WHEN EXISTS (SELECT * FROM loans WHERE item_id = items.id AND closed_at IS NULL
-                          AND state = 'Return claimed' AND return_claimed_at <= :claimed_by)
-             THEN 'Missing' ELSE state END AS state_now,
-        EXISTS (SELECT * FROM issues WHERE item_id = items.id AND type = 'damage' AND outcome IS NULL) AS damaged
-    FROM items),
-lines AS (
-    SELECT *, state_now = 'In service' AND NOT on_loan AS ready,
-        state_now IN ('In service', 'Awaiting inspection') AND NOT paused AND NOT damaged AS open_to_requests
-    FROM standing)
-```
-
-`:claimed_by` is 48 hours ago. The third layer picks and continues:
-
-```sql
-SELECT * FROM lines
-WHERE state <> 'Retired' AND instr(name_folded, :name) AND instr(area_folded, :area)
-  AND (:category IS NULL OR category = :category)
-  AND id > :last AND area_folded {same_area} :near {time}
-ORDER BY id LIMIT :count
-```
-
-`{same_area}` is `=` for the first part of the list and `<>` for the second. `{time}` is empty unless the search has a time. Then it is this, with `AND ready` in front for "available now":
-
-```sql
-  AND open_to_requests AND EXISTS (SELECT * FROM asked WHERE zone = lines.time_zone
-      AND EXISTS (SELECT * FROM availability a WHERE item_id = lines.id AND kind = 'window'
-                  AND a."start" <= asked."start" AND asked."end" <= a."end")
-      AND NOT EXISTS (SELECT * FROM availability a WHERE item_id = lines.id AND kind = 'owner block'
-                      AND a."start" < asked."end" AND asked."start" < a."end")
-      AND NOT EXISTS (SELECT * FROM reservations r WHERE item_id = lines.id AND state IN ('Confirmed', 'Fulfilled')
-                      AND r."start" < asked.blocked_until AND asked."start" < r.blocked_until
-                      AND (state = 'Fulfilled' OR pickup_deadline > :now)))
-```
-
-`asked` is a small table with one line per time zone: the period, as UTC text, and its end with the inspection buffer. Python makes it with `to_utc` and hands it over as JSON, which SQLite reads with `json_each`.
 
 Things worth noticing:
 
-1. **Two questions instead of one sorted one.** "Near first" as one `ORDER BY` would sort all 98,400 lines for every page. Asked one after the other, each part follows an index that is already in order. Both run in one `reading()` block, so they see the same moment.
-2. **This is a second copy of rules that the desk already has.** We said since Challenge 1 that rules live in one place. A search cannot ask 100,000 desks, so here we pay for speed with a copy, and then we must prove that both say the same. That is the most important test of this page. The copy decides nothing. If it were wrong, a line would be wrong, and the booking would still be right.
-3. **No desk is opened, not even for the 20 lines.** Opening 20 took 8 ms, and 0.8 seconds with four people at once. `views.found` makes the line from the row, with the same fields as before.
-4. **A time that does not exist** in one zone, because the clocks skip it that night, leaves out the items there. Until now, it refused the whole search. This is a choice made here.
+1. **It stands outside of FastAPI,** not between its layers. Our first version was added with `add_middleware`, and a body over 64 KB was refused before it got there. `make_app` now returns `Tracing(app, log, words)`.
+2. **`clean` keeps only what we know.** A path is written part by part: words from our own routes and IDs of records stay, everything else becomes `?`. `/api/items/ana@example.com` is written as `/api/items/?`.
+3. **The ID is in the header, not in the body.** The body is a first result (BR-11). It is saved, and sent again for a repeated key. The ID belongs to this one request.
+4. **Someone could send the ID of another request on purpose.** Then the lines are mixed, and the tool says so. This confuses the log and gives nobody a right.
 
-#### The desk: `next_moment`
+`has_left` asks for the next message of the connection with `asyncio.timeout(0)`, which means: if there is none right now, do not wait.
 
-The only new method of the desk. No rule changes:
+#### The model: `Refused`, with a sentence for the log
 
-```python
-    def next_moment(self, after: datetime) -> datetime | None:
-        """The next moment at which a deadline passes or a reminder may be due. Until then, time changes nothing."""
-        moments = [at for at, _ in self._deadlines()]
-        for r in self.reservations:
-            if r.state is ReservationState.CONFIRMED:
-                moments += [r.start - self.rules.reminder, r.start]     # at its start, an item not ready is a risk
-        ...
-        return min((m for m in moments if m > after), default=None)
-```
-
-The dots stand for the open loan: an hour before its due time and the due time itself, or 24 hours after the claim. `Catalog.desk` saves the result with everything else:
+Our refusals are good explanations, because we wrote them. But a few of them repeat what was typed, such as `There is no item ana@example.com.` These now give the typed part separately:
 
 ```python
-            opened = desk.apply_deadlines()
-            yield desk
-            for notice in self.tell(desk):
-                storage.add_notification(db, notice)
-            desk.wake_at = desk.next_moment(after=opened)
+class Refused(Exception):
+    def __init__(self, sentence: str, typed: str | None = None):
+        """If the sentence repeats what somebody typed, give that apart, and write {} where it belongs."""
+        super().__init__(sentence if typed is None else sentence.replace("{}", typed, 1))
+        hidden = typed is not None and not A_RECORD.fullmatch(typed)
+        self.for_log = sentence.replace("{}", "(what was typed)", 1) if hidden else str(self)
+...
+raise NotFound("There is no item {}.", typed=code)
 ```
 
-Why `after=opened`, and not "after now"? A deadline could pass while the block runs. Asked with a later "now", the desk would leave it out, and nobody would ever wake for it. A moment too early costs one visit for nothing. A moment too late costs a reminder.
+The screen shows what it always showed. The log gets `for_log`. An ID like `EQ-9999` is no secret and stays readable. In `desk.py` only four such sentences change, and one about accessories. No rule does.
 
-The sweep is the same loop as before, over fewer codes:
+#### The notes in the other files
+
+They are few, and each is one line. `Database.writing()` has the most to tell:
 
 ```python
-    def apply_deadlines(self, member_id: str | None = None) -> None:
-        """Save every deadline that has passed and send every reminder that is due. For one member: on their items."""
-        due = self.database.connection.execute(
-            "SELECT display_code FROM items WHERE wake_at <= :now AND (:who IS NULL OR owner_id = :who OR EXISTS"
-            " (SELECT * FROM reservations WHERE item_id = items.id AND borrower_id = :who)) ORDER BY wake_at",
+        behind = self.writer if self.turn.locked() else None
+        with self.turn:
+            self.writer = (trace := current.get()) and trace.id
+            db.execute("BEGIN IMMEDIATE")           # take the write lock before reading anything
+            note("turn", behind=behind)
 ```
 
-Write `ORDER BY id` there, and SQLite reads every item, because it wants to save itself the sorting. `EXPLAIN QUERY PLAN` in front of a question tells you such things. `SCAN items` is the line to look for.
+`behind` is the ID of the request that had the turn when we came. A slow request often waits for another one, and now the log names it.
 
-#### What changes in `cache.py`, `api.py` and `app.js`
+- `decide` in `api.py` writes `key`, with `mark(who, key)`. That is a hash, because the key is text from outside. The same key gives the same mark, so the tool can find the request whose answer was repeated. `refused()` is where every refusal becomes an answer, so one `note` there covers them all.
+- `Members.sign_in` writes whether an account was found, and whether the password was right. The screen never says which of the two was wrong.
+- The sweep no longer prints its errors. It writes `failed`, like everything else.
 
-The one lock `turn` becomes a few, and the key chooses one. The same question always gets the same lock, so 40 people who miss at once still make one answer:
+One old number changed. If another program was writing in the file, SQLite waited 30 seconds before it gave up, but the browser leaves after 10. Now it waits 5, so that the browser gets an answer and can try again with the same key.
 
-```python
-        with self.turns[hash(key) % len(self.turns)]:       # the same key always means the same turn
-```
+#### The number on the screen
 
-`pages` keeps one turn, `searches` gets four. The limit of `searches` goes from 50 to 1,000, because an entry is now 20 lines, about 24 KB in memory. In `api.py` the search route becomes shorter: the function `fits` is gone, and the key is `(filters, near, after)`. The near area is new in it, because the order now comes from the database. So the popular searches are shared by people of one area.
-
-`each_desk` stays for the short lists and for the 20 items of My equipment, and gets the codes as a parameter. In the browser one function, `pages`, makes the button and asks for the next page. All the long lists use it.
-
-The button is off while a page is on its way. This is not decoration. A place makes the answer of the server right, but `after` in the browser changes only when that answer comes, so two quick presses would ask twice with the same place, and get the same 20 lines twice:
+In `web/app.js`, `call` makes the ID before it asks. If anything goes wrong, it puts the ID on the error, and whoever shows the error can add it:
 
 ```js
-  async function next() {
-    more.disabled = true;                       // two quick presses have the same place, so they would bring the same lines twice
+async function call(method, path, body, key) {
+  const id = crypto.randomUUID().replaceAll("-", "").slice(0, 16);      // made here, so we know it even if no answer comes
+  try { return await once(id, method, path, body, key); }
+  catch (problem) { problem.request = id; throw problem; }
+}
+...
+const withId = problem => problem.request && el("small", { class: "request" }, " Request ", el("code", {}, problem.request));
 ```
 
-"No repeats" is a promise of the whole product, so the button has to keep it as well as the database. After a failure `after` is still the old one, and the next press asks for the same page.
+`withId` is always the last thing in a message. A change is tried up to four times with the same `Idempotency-Key`, and each try has an ID of its own. The screen shows the one of the last try. The tool finds the others through the key, because their lines have the same `mark`.
 
-The way back works without a request. `draw` keeps the last list of Explore: its elements, how far it was scrolled, and what had the focus. When the browser goes back to that step of its history, `draw` puts them there again. The list can be as old as the visit to the item. That is allowed, since a list never decides. A press on "Explore" always makes a new one.
+There is no "Copy" button. A browser gives a page the clipboard only on `localhost` or with HTTPS. One line in `style.css`, `user-select: all`, does the job everywhere.
 
-#### The tools: `fill.py` and `walk.py`
+#### The tools: `explain.py` and `check.py`
 
-**`fill.py`** must be fast, and its rows must be possible. Rows written by hand in SQL are fast, and soon wrong. Desks make right rows, but 100,000 of them take too long. So do both: 500 real desks live ten reservations each, on a `TestClock` in the past, and some have something going on now. Then SQL copies these patterns until there are 100,000 items. Only what differs is replaced:
+`explain.py` reads the log and picks the lines with this ID. `step(line)` turns each into words with `match`, and `in_short(lines, log)` answers "why?". It looks for the strongest reason first: something broke, then a refusal, then a repeated answer, then a status that only the framework knows (404, 405, 413). Afterwards it adds what is also true: it never ended, the browser had gone, it was slow and here is where the time went.
 
-```python
-        "items": {"id": "c.item_id", "display_code": "'EQ-' || c.item_id", "owner_id": role("t.owner_id"),
-```
+Without an ID it prints a table. **Look at the 95% column, not at the average.** In our run of `check.py`, half of all searches took under 8 ms, and one in twenty took more than 226 ms. The average was 24 ms, a time that hardly anybody had. "95% took at most 226 ms" is a promise you can compare with a target. For a figure like that you need all the times, and `faster_than(times, 0.95)` simply sorts them.
 
-It uses a random generator with a fixed start, so the same moment gives the same file. It leaves out the request keys, which a real file would have.
-
-**`walk.py`** measures pages by number and by place on that file. Then it starts the server and walks through all pages over HTTP, while two people list, move, borrow and retire about 20 items a second.
+`check.py` starts the server, signs everybody in, and lets each person do one thing, read for about two seconds, and do the next. With `--screens` a person also asks for everything that our pages ask for around it.
 
 ### Build order
 
-1. Copy `challenge-6-lending-desk` to `challenge-7-lending-desk` and run its tests. Keep a file that Challenge 5 or 6 made, for step 2.
-2. Write `schema_2.sql` and the steps in `Database`. Test that the old file keeps every row, and that a step that fails leaves version 1.
-3. Write `fill.py`. Open some of the copies as desks and check them.
-4. Write pages by number first, with `OFFSET`. Measure page 1,000, and see a line twice. Then write `cut`, `read_place` and `Lists.search` for the plain list.
-5. Add the filters and the time. Keep the old way, which opens every desk, in the tests, and compare both after random commands and waits.
-6. Move the other lists over, one at a time, against the same comparison. Then the "Show more" button.
-7. Add `next_moment` and `wake_at`, and let the sweep use it. Test that an item that is not due has nothing to save.
-8. Put the place into the cache's key. Run `walk.py` and `browse.py`, and decide with numbers how many searches may run at once.
+1. Copy `challenge-7-lending-desk` to `challenge-8-lending-desk` and run its tests.
+2. Write `log.py`. Test many threads, `/dev/full` (a file in Linux that always says "no space left") and the renaming.
+3. Write `Tracing` and wrap the app. Every answer now has an ID, and every request two lines.
+4. Add the notes one file at a time. Send 120 requests at once and test that no line stands under the wrong ID.
+5. Add `typed` to `Refused`. Write the test that puts the word SECRET into every field of every request and looks for it in the log. Do this before you add more notes.
+6. Write `explain.py`. Cause one failure after another and stop when the log alone tells you why.
+7. Show the ID on the screen, in `app.js`, as the last thing of every message, and in what `settle.py` prints.
+8. Write `check.py`, run it on a copy of the large file, and follow the slowest requests with your own tool.
 
 ## Run It
 
-```
-$ python fill.py big.db
-members            10,000
-items             100,000
-reservations    1,019,800
-loans             807,600
-activity        6,248,600
-notifications     249,600
-1.2 GB in 18 s
-$ python main.py --file big.db
-```
-
-Sign in as `p6@example.com` with `demo-password`. Explore shows 20 items in Ann Arbor. Press "Available now", then "Show more". The network tab of the browser shows `after=near,1157`. Stop the server, and walk to the end:
+Start `python main.py --demo`. As Ana, give the drill a window on Saturday, January 9, from 9 AM to 6 PM. Ben asks for 2 to 5 PM, Ana approves, and then Cal asks for the same time. Copy the ID from his screen:
 
 ```
-$ python walk.py big.db
-98,400 items on 4,920 pages of 20. Milliseconds in the database, the median of 15:
-  page   by number    by place
-     1       16.15        0.09
-    10       16.58        0.09
-   100       22.83        0.09
-  1000       87.75        0.08
-  4920      197.29        0.08
-Explore, by place, over HTTP:
-  4,922 pages in 9 s, 185 items changed or added. Median of the first 100: 1.7 ms, of the last 100: 1.3 ms
-  Of 98,277 items that nobody changed, 0 repeated and 0 missing
-Available now, by place, over HTTP:
-  4,288 pages in 22 s, 427 items changed or added. Median of the first 100: 4.7 ms, of the last 100: 4.9 ms
-  Of 85,566 items that nobody changed, 0 repeated and 0 missing
-Explore, pages 701 to 1,000 by number, in the database:
-  300 pages in 27 s, 517 items changed or added. Median of the first 100: 76.6 ms, of the last 100: 89.8 ms
-  Of 5,738 items that nobody changed, 46 repeated and 20 missing
+$ python explain.py demo.log b2fadd1a93494b3f
+Request b2fadd1a93494b3f, Dec 24, 2026, 04:15:00
+      0.1 ms  POST /api/items/EQ-1001/reservations
+      1.3 ms  a thread took it: M-103 is signed in
+      2.2 ms  got the turn to write
+      2.5 ms  made the desk of EQ-1001
+      2.6 ms  a new request key
+      2.7 ms  refused (NotFree): The slot is taken for part of that time.
+      3.7 ms  committed, 1 row
+      4.3 ms  answered 409
+
+The product said no: The slot is taken for part of that time.
 ```
 
-(Python 3.13 on 4 cores. Your numbers will differ, the shape should not.) Then `browse.py`, with more kinds of clicks than in Challenge 6, run in both folders: 20 people, 60 seconds, a change every 10 seconds.
+Now break something. In a second terminal, hold the file for a minute:
 
-| 20 people, 60 s | Challenge 6, 1,000 items: answers | median | 95% | Now, 1,000 items: answers | median | 95% | Now, 100,000 items: answers | median | 95% |
-|---|---|---|---|---|---|---|---|---|---|
-| all items | 10 | 351 ms | 1,108 ms | 131 | 3 ms | 4 ms | 121 | 3 ms | 4 ms |
-| a later page | 7 | 11 ms | 823 ms | 56 | 3 ms | 4 ms | 55 | 4 ms | 5 ms |
-| a popular search | 5 | 6 ms | 685 ms | 87 | 3 ms | 4 ms | 93 | 4 ms | 15 ms |
-| a search by time | 4 | 598 ms | 917 ms | 49 | 4 ms | 5 ms | 55 | 8 ms | 11 ms |
-| a rare search | 1 | 977 ms | 977 ms | 25 | 3 ms | 4 ms | 25 | 25 ms | 36 ms |
-| an item page | 32 | 12 ms | 121 ms | 218 | 3 ms | 5 ms | 217 | 4 ms | 6 ms |
-| my activity | 1 | 19,730 ms | 19,730 ms | 34 | 3 ms | 4 ms | 30 | 6 ms | 26 ms |
+```
+$ python -c "import sqlite3, time; db = sqlite3.connect('demo.db', autocommit=True); db.execute('BEGIN IMMEDIATE'); time.sleep(60)"
+```
 
-Challenge 6 gave 60 answers here, and all 20 people were waiting at the end. Now nobody waits, with a hundred times as many items. (Challenge 6 does not know `after`, so its "later page" is the whole list.) With 100 people and a change every second for 40 seconds, still nobody was left waiting, and 95% of the rare searches took under 31 ms.
+Let Cal ask again. His browser tries four times and then shows "No answer" with an ID:
 
-So with this mix of clicks, 95% of every kind of search are far under the 300 ms of QR-03. That says nothing about the worst search. If 20 people ask at the same moment for a time at which nothing is free, they wait much longer than 300 ms: see "What's Missing".
+```
+      0.0 ms  POST /api/items/EQ-1001/reservations
+      1.2 ms  a thread took it: M-103 is signed in
+  5,012.6 ms  failed: OperationalError SQLITE_BUSY, at api.py:430 reserve > api.py:262 decide > catalog.py:61 desk > database.py:52 writing
+  5,012.6 ms  answered 500
 
-Your old `demo.db` works too. Start `python main.py --demo` in the new folder, and your loans are where you left them.
+Another program was writing in the database file and did not let go of it in time.
+Nothing was saved, so it is safe to ask again.
+It took 5,013 ms. 5,011 ms went by before "failed: OperationalError SQLITE_BUSY".
+```
+
+Make a mistake on purpose: write `if desk.reservations: 1 / 0` as the first line of `Notifier.tell`, start again, and let Ben ask for the drill.
+
+```
+      2.3 ms  decided: R-1 is Pending
+      2.9 ms  rolled back, nothing is saved
+      3.4 ms  failed: ZeroDivisionError, at api.py:430 reserve > api.py:262 decide > catalog.py:67 desk > notifier.py:51 tell
+      3.5 ms  answered 500
+
+Something unexpected broke: ZeroDivisionError at notifier.py:51 tell.
+Nothing was saved, so it is safe to ask again.
+```
+
+With `time.sleep(2)` there instead, and a client that waits one second:
+
+```
+      2.4 ms  decided: R-1 is Pending
+  2,005.0 ms  committed, 5 rows
+  2,005.5 ms  answered 200, but nobody was there any more
+
+The browser had closed the connection before the answer was ready. The change is saved all the same.
+It took 2,006 ms. 2,003 ms went by before "committed, 5 rows".
+```
+
+### Are we fast enough?
+
+Fill a file with `fill.py` as in Challenge 7, and work on a copy.
+
+**The load.** 100,000 items and 1,019,800 past reservations. 100 people, each with about 2 seconds between two clicks, for 2 minutes: 6,374 requests, 53 a second. Of the clicks 60% are searches, 20% item pages, 10% "borrow now" and 10% a request for later that the owner approves at once. The mix is ours, not the PRD's. Server and people ran on one machine with 4 cores. Times are measured from outside, by the people.
+
+```
+$ python check.py copy.db --seconds 120
+100 people, 2 s between two clicks, 120 s: 6,374 requests, 53 a second. Answers with 5xx: 0
+milliseconds                    count  average  median     95%   worst
+  all items                       740      5.3     3.7     9.4   324.5
+  a later page                    557      5.3     3.6     9.4   274.0
+  a popular word                  697     10.2    11.0    18.6   242.4
+  available now                   373      9.8     8.7    14.5   237.7
+  a time                          698     11.1     8.9    15.1   282.8
+  a rare word                     345     28.8    28.1    33.1   170.5
+  a time when nothing is free     173    284.1   270.3   348.2  1189.7
+  item page                     1,177      5.5     4.3    11.3    56.6
+  (request for later)             605      8.0     6.7    15.0    67.3
+  borrow now                      603      8.2     6.9    15.8    39.7
+  approve                         406      6.9     5.6    13.5    43.9
+QR-03, every search             3,583     23.6     7.7   226.2  1189.7
+  target 300 ms: met, 98.4% were faster
+QR-04, every confirmation       1,009      7.7     6.4    15.3    43.9
+  target 500 ms: met, 100.0% were faster, 915 confirmed
+```
+
+| Load | Requests a second | QR-03: 95% of searches, target under 300 ms | QR-04: 95% of confirmations, target under 500 ms |
+|---|---|---|---|
+| 20 people, 2 s between clicks | 10 | 31 ms, met | 9 ms, met |
+| 100 people, 2 s between clicks | 53 | 226 ms, met | 15 ms, met |
+| 200 people, 2 s between clicks | 105 | 264 ms, met | 66 ms, met |
+| 20 people who never pause | 169 to 175 | 290 to 307 ms in four runs: **not reliably met** | 424 to 457 ms, met |
+
+(The last row is all that this one process can do. Your numbers will differ.)
+
+**Whole screens.** The four rows above count single requests: a search, a booking. A real page asks for more. Before a booking it asks for the item and whether the time is free, and afterwards it shows My borrowing. The owner opens Incoming requests before the approval. And every open page asks every 10 seconds for the number beside "Notifications", which we call the count. With `--screens` the people ask for all of this too. We ran it on December 26, 2026, for 2 minutes each time, on another day than the table above:
+
+| Load | Requests a second | QR-03: 95% of searches, target under 300 ms | QR-04: 95% of confirmations, target under 500 ms |
+|---|---|---|---|
+| 100 people, single requests, two runs | 53 | 222 and 231 ms, met | 15 and 17 ms, met |
+| 100 people, whole screens, three runs | 90 to 92 | 164, 234 and 252 ms, met | 97, 99 and 446 ms, met |
+| 200 people, single requests | 106 | 238 ms, met | 51 ms, met |
+| 200 people, whole screens | 96 | 1,662 ms: **missed** | 2,335 ms: **missed** |
+
+So one process carries 100 people who use the real pages, and not many more: one of the three runs came close to 500 ms. **200 people are too many for it.** The two rows "met" for 200 people are true, but only for people who never see a whole page.
+
+Without an ID, the tool shows at once what the pages ask for. Look at the column "count", here from one of the three runs:
+
+```
+$ python explain.py copy.log
+milliseconds                                     count    4xx   5xx  average  median     95%  target
+GET /api/items                                   3,482      0     0     32.8     9.4   232.4  300: met
+GET /api/items/…                                 2,341      0     0     58.6     4.1   360.8
+GET /api/notifications                           1,193      0     0      9.8     3.4    43.7
+GET /api/items/…/free                            1,170      0     0     15.0     3.0    78.9
+POST /api/items/…/reservations                   1,170    301     0     25.3     6.0   114.2  500: met
+GET /api/borrowing                                 869      0     0     39.4     6.9   239.7
+GET /api/requests                                  382      0     0     29.7     4.0   122.5
+POST /api/items/…/reservations/…/approve           382      0     0     25.9     5.1    98.1  500: met
+```
+
+The count is one request in nine, because the page asks for it every 10 seconds. If every screen asked for it, it would be nearly every second request, since most screens ask only once for themselves. **The cheapest request is the one that a page does not send.** That is why the number of requests of each screen is a test of its own.
+
+One more thing we found by a mistake. At first our invented people kept what they booked. After two minutes each had about ten open reservations, My borrowing made ten desks each time, and 100 people missed both targets, with 400 to 490 ms for searches and more than a second for confirmations. Hardly anybody borrows ten things at once, so with `--screens` each booking is now made by somebody else. But it shows where this program is weak: a list that opens a desk for each line.
+
+**What does not pass.** One kind of search misses the target by itself: a time at which nothing is free, 348 ms. SQLite must look at all 100,000 items to learn that none fits. Such searches were 5% of our mix, and that is why the figure for all searches is as high as 226 ms. If people ask for hopeless times more often, QR-03 gets close to missed. Making this search cheap needs another index or a prepared view, and that is no small fix, so we left it (see What's Missing).
+
+**What the log found.** The first run gave 278 ms for QR-03, met, but only just. More surprising was the plain list of all items: 169 ms at 95%, though it needs 0.1 ms in the database. The table names the slowest requests, and the tool explains one:
+
+```
+      0.0 ms  GET /api/items
+      0.9 ms  a thread took it: M-1076 is signed in
+  1,032.1 ms  no kept answer, so ask the file
+  1,033.2 ms  the database found 21 lines
+  1,034.2 ms  answered 200
+```
+
+It waited in the *cache*, for its turn to make the answer. Challenge 7 gave the searches four turns, and the key chooses one. So one quick search in four stood behind a slow one, when a slow one was running. Of 440 searches that took more than 150 ms, 234 had spent most of the time there. The fix is one number: `turns=64`. All items went from 169 to 9 ms at 95%, and QR-03 from 278 to 226. With 20 people who never pause it went from 570 to about 300.
+
+This has a price. More searches at once leave less of Python's time for everything else, and under that heaviest load the confirmations went from 262 to about 450 ms. We take it, because both targets matter and only one was missed.
+
+**What the log costs.** One line takes about 7 microseconds, and a request writes four to eight. One person alone, 20,000 times each, with and without `--no-log`: a kept search 1.36 and 1.27 ms, an item page 2.14 and 2.04 ms (medians). Under the heaviest load, in three pairs of runs, the program gave 169 to 175 answers a second with the log, and 178 to 179 without: about 3% fewer. Each request writes about 750 bytes, so 100 MB hold the last 130,000 requests.
 
 ## Done When
 
-The PRD's check is: **with 100,000 items, page 1,000 is about as fast as page 1, with no repeats or gaps.** The table and the walk above show both, at that size. In a test, time is a poor judge, so there we count the steps that SQLite needs for a page. That number is the same on every machine: for each kind of search, no page costs four times as much as the usual one, in lists of up to 200 pages.
+What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The times from `check.py` are measurements, and they are not part of the saved run.
+
+The PRD's check is: **any failed request can be explained from its ID alone.** Each row below is a test over HTTP. It causes the failure, and then gives the tool the log and the ID, and nothing else.
+
+| Failure, caused on purpose | What the explanation says |
+|---|---|
+| a refusal of each kind: 401, 403, 404, 409, 422, 429, a wrong pickup code | the sentence from the screen; for a sign-in also what the screen hides: no such account, or a wrong password |
+| a bad request: no key, no JSON, a wrong time, an unknown field, too large, unknown address, wrong method | which field, or which rule |
+| 2,000 random requests by everybody | every one that failed gives the reason that was on the screen |
+| an error in the middle of a command | kind, file and line; "Nothing was saved", and the database agrees |
+| an error after the commit | "The change had been saved before that." |
+| a full disk, and a file that another program holds | which of the two, and nothing was saved |
+| a slow request, and one that waits behind it | where the time went, and the ID of the one it waited for |
+| an answer repeated from a request key | the ID of the first request and its reason; an attempt that broke does not count as first |
+| a client that gave up | "nobody was there any more", and the change is saved |
+| the program killed in the middle | "It never ended", the last step, and nothing is saved |
+| a request that the network lost | "No request ... arrived since ..." |
+
+We also ran the real program on a disk of 700 KB until it was full: the commit failed, the tool said why, and searching went on.
 
 | Area | Test |
 |---|---|
-| The same answers as opening every desk | random commands and waits, often to the exact moment of a deadline or just before it, and no sweep. After each, four searches with random filters, alone and together, are walked to the end. Every line and every field equals what the old way says. 60 long runs, 48,000 searches, no difference. The personal lists are compared in the same way |
-| No repeats or gaps | 144 walks while items are added, changed, retired and moved. The table in "The strict rules" is checked for every item, and so is "right when its page was read" |
-| Newest first | new lines arrive on top during a walk of the other five lists: the walk gives exactly the lines that were there when it began |
-| Places | 11 texts that are no place are refused with 422; Ana's place shows Ben nothing of hers |
-| Due items | at random moments, every item that is not due is opened as a test: no row would change, and nobody would be told anything. After a sweep nothing is due |
-| Migration | a file made by Challenge 5 keeps every row and has the same schema as a new file; a failing step leaves version 1 as it was; 8 starts at the same moment upgrade it once; its people go on with their loan |
-| The large file | the copies are valid desks without overlaps; the same moment gives the same rows; no list reads a whole table |
-| The browser | 25 tents: 20 lines, one press, the rest below, also when one is added in between. Two presses at once bring one page. A page that does not come is said beside the button, all lines stay, and the next press asks again. A person walks to the end of 60 items while their owner lists, retires and moves some. Back from an item leads to the same lines, words and place |
-| What ended last | Pickup and return finds it with two first pages, also after a reload. If the past list does not have it on its first page, nothing is shown, and never an older one |
+| Secrets | recognizable text in every field, path, query, key and header; none of it is in the log or on the terminal. Nor are the cookies, the pickup code, the password, the addresses, the emails, the names and the operator's header |
+| The right ID | 120 requests at once in the thread pool: every line stands under its own request |
+| Never in the way | `/dev/full` as the log: answers go on, and the lines arrive when there is room; half a line is finished later; the files stay under their limit |
+| The browser | a refusal, an error, a lost request and a "Show more" that failed each show a number on the screen, and the tool explains it. One press selects the 16 characters and nothing else. A page that failed can be tried again |
+| Names | nobody can take the name "operator" or "product", nor "The operator" or "ResourceHub", neither with a new account nor later in the profile. In the history they stand for whoever is no member |
+| How often a screen asks | every screen is opened once, and its requests are counted. A quick change of the times, a second press on "Send request" and the buttons of the demo bar add no more than they should |
 
-**The tests must be able to fail.** Take one rule out of the question to the database, such as `pickup_deadline > :now` or the buffer, and the comparison finds a wrong line. We tried five. One test found a real mistake of ours, the `ORDER BY id` above.
+**The tests must be able to fail.** We wrote the error's message into the log, then the raw path, then the full sentence, and we made the context variable a plain global. Each time at least one test failed.
 
-**Every earlier test still passes.** Those that read a list now read its `lines`. "A second search opens no item" now counts questions to the database, once for each area. The walkers of Challenge 6 collect their 50 items from three pages.
-
-What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The walk on 100,000 items and the table of times are measurements with `walk.py` and `browse.py`, and they are not part of the saved run.
+**Every earlier test still passes.** Two changed openly: the failing item of a sweep is now looked for in the log and not on the terminal, and the message of a failed "Show more" now has to end with a number.
 
 ## What's Missing
 
-- **Seeing it.** We measured from outside, with invented people. Which request was slow, and why? And do we meet QR-03 and QR-04 under real use? Challenge 8.
-- **The slowest search** has to read all items to find that nothing fits. A time at which nothing is free took 0.22 seconds, and 1.5 seconds (median) when 20 people ask for different ones at once. Challenge 8 measures whether this matters. Challenge 17 has a read view for search.
-- **One item with a very long history.** Its desk still loads everything. With 1,000 past reservations, opening its page took 164 ms for a stranger and a change 86 ms. The usual item has ten, so we left it. Pages do not suffer: they open no desk for a search.
-- **Your own long history.** A page of Activity reads all entries of your items and sorts them, because they lie with their items and not with you. For the usual member that is under a millisecond in the database, for an owner of 500 items 10 ms. The read views of Challenge 17 keep them ready.
-- **First results are kept for good.** Every change leaves its answer in the file, for request keys that nobody will use again. No challenge names a cleaning.
-- **Numbers that are given out late.** Our item numbers are given inside the only transaction that writes, so a higher number is never visible before a lower one. With many writers that is not true, and a line could appear behind a reader's place. Think of it in Challenge 10.
+- **A search that finds nothing** still reads the whole catalog. The read view for search of Challenge 17 is made for this. Until then more machines do not make one such search faster.
+- **One process has an end.** About 170 requests a second is all it gives, and fewer when the pages ask for whole lists, because Python runs one thread at a time. 200 people with real pages are already too many. A second copy of the program would help, and Challenge 9 shows what then goes wrong.
+- **My borrowing makes a desk for each line.** For a few lines that is cheap. Challenge 17 keeps such lists ready.
+- **A second log.** Two copies mean two logs. The IDs still work, but you must know where to look. Nothing in the PRD collects them.
+- **Nobody is told.** The log answers when you ask. It wakes nobody when half of all requests fail. No challenge names this.
+- **What came before us.** Text that is not HTTP is refused by uvicorn itself and gets no ID. And our clock starts when Python takes the request, so a wait before that shows only from outside. In our run the two figures agreed: 226 and 226 ms.
+- **A disk that hangs.** A full disk is handled, but `os.write` could still wait if the disk stops answering. Writing from a thread of its own would solve this, and would lose the last lines when the program is killed.
+- **Still open from Challenge 7:** the item with a very long history, and first results that are kept for good.
 
 ## Notes
 
-- **A place, not a number.** "Skip 19,980" depends on everything that happened before your place. "After EQ-20980" does not.
-- **The order is a promise.** Sort by something that never changes and is unique, and paging is easy. We have one part that can change, the area, and it is the one exception in our promise.
-- **An index is an answer prepared for one question.** Without it the answer is still right, only slow. So tests of results are not enough, and one test asks the database for its plan.
-- **A copy of a rule needs a judge.** The search repeats what the desk knows. The random comparison is what makes that acceptable.
-- **The cache matters less now.** Challenge 6 made the popular pages fast. This challenge made all of them cheap, and a cheap miss is worth more than a frequent hit. We keep the cache, since it still saves work when many people ask for the same page.
+- **Write for the question, not for the program.** "Entering function X" helps nobody. "Got the turn, after waiting behind 74624195bb425838" answers why it was slow.
+- **The gap is the measurement.** Lines with a time at the end of each step tell how long everything took, without a stopwatch in any function.
+- **A log is a place where secrets get lost.** Decide by where text comes from, and test it with a word that must never appear.
+- **Say what was saved.** After a failure this is the first thing people want to know. It is also what the program knows best, because of the transactions of Challenge 5.
+- **Measure from both sides.** Inside you see why, outside you see what people feel.
+- **Know your mix.** A 95% figure for all searches depends on how many of them are the slow kind. So show the kinds as well.
+- **Copying a file can spoil a measurement.** In an early run one commit took 490 ms. The likely cause was our fresh copy of the large file, still on its way to the disk. `check.py` now waits for that before it starts, and the worst confirmation fell to 44 ms.
 
-### Three other ways we did not take
+### Looking back at Phase 2
 
-| Way | What it would buy | Why not now |
-|---|---|---|
-| Save all due deadlines before each search, and ask only about saved states | no time in the question to the database | a search would have to wait for its turn to write, and Challenge 5 promised that looking waits for nobody |
-| Remember the whole result for each person who walks | not even the exception for a moved item | memory for every reader, and old results; the PRD asks for less |
-| A full-text index for names | rare words found without reading 100,000 names | the reading takes 20 ms, and it finds parts of words as before |
+- **Challenge 6** kept recent answers for a few seconds. A second visit became fast, and an old copy never decides.
+- **Challenge 7** let the database find 20 lines among 100,000 items. The first visit became fast too.
+- **Challenge 8** shows what happens inside, and compared the product with its targets for the first time.
+
+Together they deliver FR-11 and the first check of QR-03 and QR-04, which hold for up to 100 people who use the real pages. That completes **M3**: speed is known, and any failure can be explained. No rule in `LendingDesk` changed in this phase. The only new method was `next_moment`.
+
+Notice how the three depend on each other. The cache hid that searches were slow until we asked for something rare. The index made them fast, and the rule "four at a time", which we chose for the cache with those numbers, then became the slowest part. We found that only when we could follow a single request. **A cure for one bottleneck uncovers the next**, so you need to see before you speed up.
+
+Phase 3 leaves the one machine. The program is now correct, quick and explainable, and all three rest on one process and one file. Challenge 9 starts a second copy with its own file, and the double booking comes back.
 
 ### Toward the final architecture
 
+The architecture diagram shows no log, because it draws the product. The log stands beside each part of it.
+
 | Today | Becomes | In challenge |
 |---|---|---|
-| `Lists` asks the same file that takes the changes | Read replicas answer browsing and history | 12 |
-| `standing` and `lines`, worked out for each question | Read views for search, My borrowing, My equipment, Incoming requests and the activity history | 17 |
-| `schema_2.sql`, run when the program starts | the same idea for the shared Central Postgres, before the new program starts | 10 |
-| `wake_at`, and a sweep that asks every 10 seconds | Job queue for reminders and expiring requests, then a Reservation workflow for each reservation | 14, 18 |
-| Items in order of one number for the whole catalog | Item shards: each has its own order, and lists must be put together | 13 |
-| `walk.py` and `browse.py`, started by hand | measurements the running program makes itself | 8 |
+| One process that writes one log | App copies, several identical, each with its log | 9, 10 |
+| `X-Request-ID`, made in the browser | the same ID, handed on whenever one part calls another | 11 to 16 |
+| `turn`, one line of waiting for the whole file | a wait for one item in Central Postgres, then in its item shard | 10, 13 |
+| `failed`, with SQLITE_BUSY after 5 seconds | time limits and a circuit breaker for every part that can hang | 16 |
+| `swept`, one ID for each round | an ID for each job in the Job queue, then each step of a Reservation workflow | 14, 18 |
+| `check.py` against one process | the same check while email, cache or search hang: confirming must still meet QR-04 | 16 |
+| `activity`, separate from the log | an activity history built from the event log, which is no log of this kind: it must not lose a line | 15 |

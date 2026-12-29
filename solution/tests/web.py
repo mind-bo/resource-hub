@@ -10,6 +10,7 @@ import uvicorn
 from clock import DemoClock
 from database import Database
 from helpers import FRIDAY_10AM
+from log import Log
 from main import DEMO_PASSWORD, build, counted_codes, next_code
 
 WINDOW = {"start": "2027-01-09T09:00", "end": "2027-01-09T18:30"}
@@ -32,9 +33,10 @@ def running(app, **settings):
         thread.join(timeout=10)
 
 
-def demo_app(file, start=FRIDAY_10AM):
-    database = Database(file)
-    return build(database, DemoClock(database, start), counted_codes(next_code(database)), "op")
+def demo_app(file, start=FRIDAY_10AM, database=None, new_code=None):
+    database = database or Database(file)
+    return build(database, DemoClock(database, start), new_code or counted_codes(next_code(database)), "op",
+                 Log(file.with_suffix(".log")))
 
 
 class Person:

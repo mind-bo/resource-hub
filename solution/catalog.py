@@ -1,5 +1,3 @@
-import sys
-import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
@@ -7,6 +5,7 @@ import storage
 from clock import Clock
 from database import Database
 from desk import LendingDesk, TimeRules
+from log import mark, note, note_failure
 from models import Item, Notification, NotUnderstood
 
 
@@ -29,6 +28,7 @@ class Catalog:
         with self.database.writing() as db:
             first = db.execute("SELECT asked, display_code FROM listing_keys JOIN items ON items.id = item_id"
                                " WHERE actor = ? AND key = ?", (actor, key)).fetchone()
+            note("key", mark=mark(actor, key or ""), repeated=first is not None)
             if first and first["asked"] != repr(details):
                 raise NotUnderstood("That request key already belongs to a different request.")
             if first:
@@ -40,6 +40,7 @@ class Catalog:
             if key:
                 storage.insert(db, "listing_keys", {"actor": actor, "key": key, "asked": repr(details),
                                                     "item_id": item_id})
+            note("decided", record=item.display_code, state=item.state)
         self.changed(item.display_code)
         return item.display_code
 
@@ -59,6 +60,7 @@ class Catalog:
         """The desk of one item, to change it. One transaction: all of it is saved, or nothing."""
         with self.database.writing() as db:
             desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules)
+            note("loaded", item=display_code)
             before = storage.rows_of(desk)
             opened = desk.apply_deadlines()
             yield desk
@@ -75,6 +77,7 @@ class Catalog:
         """A copy of the desk, only to look at. Passed deadlines count in it, and nothing is saved."""
         with self.database.reading() as db:
             desk, _ = storage.load(db, display_code, self.clock, self.new_code, self.rules)
+        note("loaded", item=display_code)
         desk.apply_deadlines()
         yield desk
 
@@ -88,6 +91,7 @@ class Catalog:
             try:
                 with self.desk(code):
                     pass                        # opening the desk applies its deadlines
-            except Exception:
-                print(f"The sweep could not finish {code}:", file=sys.stderr)
-                traceback.print_exc()
+            except Exception as error:
+                note_failure(error)
+        if due:
+            note("swept", items=len(due))

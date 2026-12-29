@@ -1,4 +1,4 @@
-title = "Challenge 7, pagination"
+title = "Challenge 8, observability"
 
 [groups.browser]
 files = ["test_browser.py"]
@@ -9,6 +9,128 @@ files = ["test_lists.py", "test_upgrade.py", "test_fill.py"]
 
 [groups.races]
 files = ["test_races.py", "test_crash.py", "test_api.py", "test_same_request.py"]
+
+[[checks]]
+name = "From the number to the reason"
+test = "test_browser.py::test_a_failure_shows_its_id_and_the_tool_explains_it"
+done = "Ben asked for a time that is not offered. Then the program broke while he asked again. Each time the number was read from his screen and given to the tool, together with the log and nothing else."
+expected = "The first time the tool gives the sentence of his screen. The second time it names what broke, and says: Nothing was saved, so it is safe to ask again."
+pictures = ["no-answer-phone"]
+
+[[checks]]
+name = "The same by hand"
+test = "test_browser.py::test_the_number_can_be_taken_from_the_screen"
+done = "On a phone, one press on the number of a refusal. What was selected was given to explain.py, started as a program. The same after a Show more that failed because the program broke."
+expected = "16 characters are selected and nothing else, and the program prints the reason."
+
+[[checks]]
+name = "A page that failed"
+test = "test_browser.py::test_a_failed_page_can_be_tried_again"
+done = "On a phone, the connection was cut and Ben opened My borrowing. He pressed Try again, first without the connection and then with it."
+expected = "The page says that it did not load, with a number and the button Try again. In the end his list is there, and the message is gone."
+pictures = ["page-failed-phone"]
+
+[[checks]]
+name = "Another way on after a reload without an answer"
+test = "test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out"
+done = "Ben loaded the page anew, and the question who he is got no answer. Then he pressed \"ResourceHub\" at the top, and not \"Try again\"."
+expected = "The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in."
+
+[[checks]]
+name = "A request that the network lost"
+test = "test_browser.py::test_a_request_that_the_network_lost_has_an_id_too"
+done = "The request of a page never left the browser."
+expected = "There is a number all the same. The tool says that no such request arrived, and since when the log goes back."
+
+[[checks]]
+name = "How often each screen asks"
+test = "test_browser.py::test_how_often_each_screen_asks"
+done = "Every screen was opened once, and all requests to the server were counted. Then the times on Reserve were changed quickly, the button was pressed twice, and the clock of the browser was moved by 30 seconds, also in a hidden tab. The clock of the demo is not counted."
+expected = "One request for most screens, two for Activity, none for Profile and for the way back to a result, and at most three for Pickup and return. The count is asked for every 10 seconds, and never in a hidden tab."
+
+[[checks]]
+name = "A refusal of each kind"
+test = "test_explain.py::test_a_refusal_of_each_kind"
+done = "14 refusals were caused over HTTP: 401, 403, 404, 409, 422, 429 and a wrong pickup code. The tool got the log and the number."
+expected = "For each, the sentence of the screen. For a sign-in also what the screen hides."
+
+[[checks]]
+name = "Bad requests"
+test = "test_explain.py::test_a_bad_request_of_each_kind"
+done = "No request key, no JSON, a wrong time, an unknown field, too large, an unknown address and more."
+expected = "The tool says which field, or which rule."
+
+[[checks]]
+name = "2,000 random requests"
+test = "test_explain.py::test_every_no_that_random_requests_get_is_explained"
+done = "Three people and the operator sent 2,000 requests of every kind."
+expected = "Every one that failed is explained with the reason that was on the screen."
+
+[[checks]]
+name = "An error in the middle"
+test = "test_explain.py::test_an_unexpected_error_in_the_middle_of_a_command"
+done = "The program broke after the desk had said yes and before the commit. Counted are the rows of reservations, history and notifications."
+expected = "The tool says that nothing was saved, and the rows are the same as before."
+
+[[checks]]
+name = "An error after the commit"
+test = "test_explain.py::test_an_error_after_the_commit"
+done = "The step after the commit broke."
+expected = "The tool says that the change had been saved, and there is one reservation more."
+
+[[checks]]
+name = "A full disk"
+test = "test_explain.py::test_a_full_disk"
+done = "The database file could not grow any more."
+expected = "The tool says that the disk is full and nothing was saved."
+
+[[checks]]
+name = "A file that another program holds"
+test = "test_explain.py::test_a_file_that_another_program_holds"
+done = "A second program held the turn to write."
+expected = "The tool says so, and that nothing was saved."
+
+[[checks]]
+name = "A slow request and the one behind it"
+test = "test_explain.py::test_a_slow_request_and_the_one_that_waits_behind_it"
+done = "A command held the turn to write for 0.6 seconds, and a second one came meanwhile."
+expected = "The second one names the number of the first, and both say where the time went."
+
+[[checks]]
+name = "A repeated request key"
+test = "test_explain.py::test_an_answer_repeated_from_a_request_key"
+done = "One change was sent twice with the same key."
+expected = "The tool names the number of the first request, and gives its reason."
+
+[[checks]]
+name = "A browser that gave up"
+test = "test_explain.py::test_a_client_that_gave_up"
+done = "The browser waited 0.2 seconds for an answer that took 0.5."
+expected = "The tool says that nobody was there any more, and that the change is saved."
+
+[[checks]]
+name = "A program that was killed"
+test = "test_explain.py::test_a_program_that_was_killed"
+done = "The real program was killed while a request waited."
+expected = "The tool says that the request never ended, and that nothing is saved."
+
+[[checks]]
+name = "No secrets"
+test = "test_explain.py::test_what_people_write_never_reaches_the_log"
+done = "The word SECRET was put into every field, path, query and header. The log and the terminal were searched for it, and for cookies, names, emails, addresses and codes."
+expected = "0 found."
+
+[[checks]]
+name = "The right number"
+test = "test_log.py::test_the_id_follows_its_request_through_the_thread_pool"
+done = "120 requests of three people at once, in 40 threads. Every line of the log was compared with who had sent the request of that number."
+expected = "No line stands under a wrong number."
+
+[[checks]]
+name = "Never in the way"
+test = "test_log.py::test_a_full_disk_costs_nobody_a_request"
+done = "The disk of the log took no line. Ben made a request, and later there was room again."
+expected = "He gets his answer, and its lines come later."
 
 [[checks]]
 name = "A walk to the end, by a person"
@@ -26,14 +148,8 @@ expected = "40 lines, and all of them different."
 name = "A page that does not come"
 test = "test_browser.py::test_a_page_that_does_not_come_is_said_beside_the_button"
 done = "On a phone, the connection was cut before the second page. Then the button was pressed again, with the connection back."
-expected = "The message is in the visible part of the page, and the 20 lines stay. The next press brings the page, and no line moves."
-pictures = ["show-more-phone", "lines-not-loaded-phone"]
-
-[[checks]]
-name = "Another way on after a reload without an answer"
-test = "test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out"
-done = "Ben loaded the page anew, and the question who he is got no answer. Then he pressed \"ResourceHub\" at the top, and not \"Try again\"."
-expected = "The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in."
+expected = "The message is in the visible part of the page, with the number of the request, and the 20 lines stay. The next press brings the page, and no line moves."
+pictures = ["lines-not-loaded-phone"]
 
 [[checks]]
 name = "Back from an item"
@@ -225,7 +341,7 @@ pictures = [
 [[checks]]
 name = "A time that is taken"
 test = "test_browser.py::test_the_loser_can_take_the_next_free_time_with_one_press"
-done = "Cal asked for a time inside Ben's reservation, and then took the next free time that the page offered."
+done = "Cal asked for a time inside Ben's reservation. He sent it all the same and was refused, and then took the next free time that the page offered."
 expected = "The reservation begins at 5:30 PM."
 pictures = ["time-not-free-phone"]
 
@@ -234,7 +350,6 @@ name = "Both sides of a disputed return"
 test = "test_browser.py::test_both_accounts_after_48_hours"
 done = "Nobody answered for 48 hours. Then Ana and Ben each gave their account."
 expected = "Each reads what the other wrote."
-pictures = ["both-accounts-phone"]
 
 [[checks]]
 name = "The name operator"

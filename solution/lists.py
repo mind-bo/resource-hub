@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from clock import Clock, to_utc
 from database import Database
 from desk import TimeRules
+from log import note
 from models import NotFound, NotUnderstood, Refused
 from storage import to_column
 
@@ -157,6 +158,7 @@ class Lists:
                     rows += db.execute(SEARCH.format(same_area=same_area, time=time),
                                        values | {"last": last, "count": PAGE + 1 - len(rows)}).fetchall()
                     where, last = "far", 0
+        note("searched", lines=len(rows))
         return cut(rows, lambda row: ("near" if row["area_folded"] == near else "far", row["id"]))
 
     def _periods(self, db: Connection, filters: Filters, now: datetime) -> list[tuple[str, str, str, str]]:
@@ -183,7 +185,7 @@ class Lists:
     def activity(self, who: str, code: str | None = None, after: str | None = None) -> Page:
         """What happened to this member's items and borrowings, or to one item. The newest first."""
         if code and not self._codes("display_code = :who", code):
-            raise NotFound(f"There is no item {code}.")
+            raise NotFound("There is no item {}.", typed=code)
         at, item, id = read_place(after, str, number, number) if after else (AFTER_ALL, 0, 0)
         rows = self._all(ACTIVITY.format(items=ONE_ITEM if code else MY_ITEMS),
                          who=who, code=code, at=at, item=item, id=id)
@@ -212,8 +214,12 @@ class Lists:
                            " AND state IN ('Disputed', 'Return claimed'))")
 
     def _codes(self, where: str, who: str | None = None) -> list[str]:
-        return [code for code, in self.database.connection.execute(
-            f"SELECT display_code FROM items WHERE {where} ORDER BY id", {"who": who})]
+        rows = self.database.connection.execute(f"SELECT display_code FROM items WHERE {where} ORDER BY id", {"who": who})
+        codes = [code for code, in rows]
+        note("searched", lines=len(codes))
+        return codes
 
     def _all(self, question: str, **values) -> list:
-        return self.database.connection.execute(question, values | {"count": PAGE + 1}).fetchall()
+        rows = self.database.connection.execute(question, values | {"count": PAGE + 1}).fetchall()
+        note("searched", lines=len(rows))
+        return rows

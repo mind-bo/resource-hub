@@ -1,5 +1,6 @@
 """The way in: HTTP requests become calls on the right desk, and answers become JSON."""
 import json
+import os
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,12 +21,14 @@ from catalog import Catalog
 from clock import DemoClock, to_utc
 from desk import LendingDesk, check_length
 from lists import Filters, Lists, Page
+from log import Log, mark, note
 from members import Members
 from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
                     Reservation, ReservationKind, ReservationState, TooManyTries)
 from notifications import Notifications
 from sessions import SESSION_LENGTH, Sessions
 from text import show_next
+from tracing import Tracing
 from views import STRANGER, Views
 
 WEB = Path(__file__).parent / "web"
@@ -174,6 +177,7 @@ def refused(refusal: Refused, desk: LendingDesk | None = None) -> Answer:
         body["refused"] += f" {show_next(refusal.next_free, zone)}"
         body["next_free"] = refusal.next_free and {
             "start": views.in_zone(refusal.next_free[0], zone), "end": views.in_zone(refusal.next_free[1], zone)}
+    note("refused", kind=type(refusal).__name__, why=refusal.for_log)
     return Answer(status, json.dumps(body))
 
 
@@ -214,12 +218,15 @@ def shown(page: Page, line: Callable[[Any], dict]) -> dict:
 
 
 def make_app(catalog: Catalog, members: Members, sessions: Sessions, notifications: Notifications,
-             lists: Lists, recent: Recent, operator_key: str, demo_accounts: list[str] = []) -> FastAPI:
+             lists: Lists, recent: Recent, operator_key: str, demo_accounts: list[str] = [],
+             log: Log | None = None) -> Tracing:
     app = FastAPI(title="ResourceHub", dependencies=[Depends(from_our_pages)], max_body_size=64 * 1024)
     show = Views(members)
 
     def signed_in(session: Annotated[str | None, Cookie()] = None) -> str:
-        return sessions.member(session)
+        who = sessions.member(session)
+        note("member", who=who)
+        return who
 
     def change(request: Request, who: Annotated[str, Depends(signed_in)], key: RequestKey) -> Change:
         return Change(who, key, f"{request.method} {request.url.path}")
@@ -227,6 +234,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     def operator(authorization: Annotated[str, Header()] = "") -> str:
         if not secrets.compare_digest(authorization.encode(), f"Bearer {operator_key}".encode()):
             raise NotSignedIn("That is not the operator's key.")
+        note("member", who=OPERATOR)
         return OPERATOR
 
     def operator_change(request: Request, who: Annotated[str, Depends(operator)], key: RequestKey) -> Change:
@@ -245,11 +253,14 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
                 result = act(desk)
             except Refused as refusal:
                 return refused(refusal, desk)               # no is an answer too, so it is kept as well
+            now = result if isinstance(result, Reservation) else desk.item
+            note("decided", record=getattr(now, "id", code), state=now.state)
             if isinstance(result, Reservation):
                 return Answer(200, json.dumps(show.reservation(desk, result, change.who)))
             return Answer(200, json.dumps(show.details(desk, change.who)))
 
         with catalog.desk(code) as desk:
+            note("key", mark=mark(change.who, change.key), repeated=(change.who, change.key) in desk.first_results)
             first = desk.once(change.who, change.key, asked, answer)
         return send(first)                  # the with block has ended, so everything is saved
 
@@ -269,7 +280,8 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     @app.exception_handler(RequestValidationError)
     def not_understood(request: Request, error: RequestValidationError) -> Response:
         first = error.errors()[0]
-        return send(Answer(422, json.dumps({"refused": f"{first['loc'][-1]}: {first['msg']}."})))
+        field, typed = str(first["loc"][-1]), first["type"] == "extra_forbidden"      # a name that we did not give it
+        return send(refused(NotUnderstood(f"{'{}' if typed else field}: {first['msg']}.", field if typed else None)))
 
     # --- accounts ---
 
@@ -474,7 +486,8 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
             return demo()
 
     app.mount("/", Pages(directory=WEB, html=True))       # last, because it takes every other path
-    return app
+    words = {part for route in app.routes for part in route.path.split("/") if not part.startswith("{")}
+    return Tracing(app, log, words | {*ITEM_STEPS, *RESERVATION_STEPS, *REPORTS, *os.listdir(WEB)})
 
 
 def read_period(desk: LendingDesk, start, end):
@@ -485,5 +498,5 @@ def read_period(desk: LendingDesk, start, end):
 
 def find_step(steps: dict, name: str):
     if name not in steps:
-        raise NotFound(f"There is no step {name}.")
+        raise NotFound("There is no step {}.", typed=name)
     return steps[name]

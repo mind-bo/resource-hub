@@ -9,13 +9,19 @@ class Refusal extends Error {
 }
 
 async function call(method, path, body, key) {
-  const headers = { "Content-Type": "application/json" };
+  const id = crypto.randomUUID().replaceAll("-", "").slice(0, 16);      // made here, so we know it even if no answer comes
+  try { return await once(id, method, path, body, key); }
+  catch (problem) { problem.request = id; throw problem; }
+}
+
+async function once(id, method, path, body, key) {
+  const headers = { "Content-Type": "application/json", "X-Request-ID": id };
   if (key) headers["Idempotency-Key"] = key;
   const response = await fetch(path, {
     method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
   if (response.status >= 500) throw new Error("The server did not decide.");
   const answer = response.status === 204 ? null : await response.json();
-  if (response.status === 401 && me) { me = null; go("explore", "You are signed out.", "info", answer.refused); }
+  if (response.status === 401 && me) { me = null; go("explore", "You are signed out.", "info", answer.refused, withId({ request: id })); }
   if (!response.ok) throw new Refusal(answer, response.status);
   for (const one of [answer].flat()) if (one?.now) one.came = Date.now();      // so that nowAt can add the time since then
   return answer;
@@ -146,6 +152,9 @@ const toggle = (text, hint, on, pathOn, pathOff) => el("div", {}, field("", text
   place.disabled = false;
 } }), el("p", { class: "small" }, hint));
 
+// The number of the request, for explain.py. It ends every refusal and every message about a request without an answer.
+const withId = problem => problem.request && el("small", { class: "request" }, " Request ", el("code", {}, problem.request));
+
 // The one message of the page. kind is ok, info, warn or bad. Without a title there is none.
 function say(title = "", kind = "ok", ...more) {
   const place = document.getElementById("message"), message = title && msg(kind, title, ...more);
@@ -162,9 +171,9 @@ async function attempt(work, no = "Not done.") {
   const slow = setTimeout(() => waiting = say("Still waiting for an answer.", "info"), 3000);
   try { await work(); }
   catch (problem) {
-    if (problem instanceof Refusal) say(problem.no ?? no, "bad", problem.message);
-    else if (problem.no) say(problem.no, "warn", "No answer came. Sign in with your email and your password.");
-    else say("No answer.", "warn", "Your request may have arrived. Press again: it will not be done twice.");
+    if (problem instanceof Refusal) say(problem.no ?? no, "bad", problem.message, withId(problem));
+    else if (problem.no) say(problem.no, "warn", "No answer came. Sign in with your email and your password.", withId(problem));
+    else say("No answer.", "warn", "Your request may have arrived. Press again: it will not be done twice.", withId(problem));
   } finally { clearTimeout(slow); }
   if (waiting?.isConnected) say();
   const place = document.getElementById("message");
@@ -200,7 +209,7 @@ async function pages(path, values, line, nothing, box = el("ul", { class: "list"
       wrong.replaceChildren();                  // not before: without the message the page is shorter, and it would jump
     } catch (problem) {
       wrong.replaceChildren(msg("bad", "More lines could not be loaded.",
-        problem instanceof Refusal ? problem.message : 'Press "Show more" to try again.'));
+        problem instanceof Refusal ? problem.message : 'Press "Show more" to try again.', withId(problem)));
     }
     more.disabled = false;
     if (![more, document.body].includes(document.activeElement)) return;         // the reader is somewhere else by now
@@ -261,7 +270,7 @@ async function explore() {
     catch (problem) {
       if (problem instanceof Refusal) throw problem;
       return say("The search did not finish.", "warn", "Your search is kept. The list below is from before. ",
-        el("button", { type: "button", class: "btn sec", onclick: () => attempt(() => search(values)) }, "Try again"));
+        el("button", { type: "button", class: "btn sec", onclick: () => attempt(() => search(values)) }, "Try again"), withId(problem));
     }
     if (matchMedia("(max-width: 900px)").matches) box.open = false;
     results.querySelector("h1").focus();        // the pressed button may be folded away
@@ -343,7 +352,7 @@ function freeOrNot(code, period, use) {
       show = () => free ? place.replaceChildren(msg("ok", "Free for this whole time.")) : tell(next_free);
     } catch (problem) {
       show = () => place.replaceChildren(p(problem instanceof Refusal ? problem.message
-        : "We could not check this time. You can send the request all the same."));
+        : "We could not check this time. You can send the request all the same.", withId(problem)));
     }
     if (turn === asked) show();                 // not if a newer time was chosen in the meantime
   };
@@ -1025,8 +1034,8 @@ function arrive() {
 
 // A screen that did not come. After a refusal such as "There is no item EQ-9999." trying again does not help.
 const failed = (problem, again) => problem instanceof Refusal
-  ? [head("This page did not load."), msg("bad", "", p(problem.message)), link("explore", "Explore", "btn")]
-  : [head("This page did not load."), msg("warn", "", p("No answer. Try again.")), el("button", { class: "btn", onclick: again }, "Try again")];
+  ? [head("This page did not load."), msg("bad", "", p(problem.message, withId(problem))), link("explore", "Explore", "btn")]
+  : [head("This page did not load."), msg("warn", "", p("No answer. Try again.", withId(problem))), el("button", { class: "btn", onclick: again }, "Try again")];
 
 // The last list of Explore, for the way back from an item: its elements, how far it was scrolled, and what had the focus.
 // The browser keeps a note with each step of its history. mark is the note of the step that this list belongs to.

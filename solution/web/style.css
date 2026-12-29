@@ -90,6 +90,9 @@ summary{padding:10px 0;cursor:pointer}
 .msg.bad{background:var(--bad-tint);border-color:var(--bad);color:var(--bad)}
 .msg.info{background:var(--tint);border-color:var(--slate);color:var(--ink)}
 .msg a{color:inherit;font-weight:700}
+/* The number of a request: quiet, on a line of its own, and one press selects the whole of it. */
+.request{display:block;font-size:14px;font-weight:400}
+.request code{font:inherit;user-select:all}
 .empty{border:2px dashed var(--line);border-radius:var(--radius);padding:40px 24px;text-align:center}
 .empty p{margin:6px auto 18px}
 
