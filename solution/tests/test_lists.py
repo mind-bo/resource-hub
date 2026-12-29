@@ -8,7 +8,7 @@ import pytest
 
 import lists
 from clock import TestClock
-from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes
+from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes, in_shards
 from lists import Filters
 from main import build
 from models import Category, Member, Refused
@@ -28,12 +28,12 @@ def world(new_database):
     """A program without the web around it, and beside it the slow way that opens every desk."""
     def make(items=5, start=FRIDAY_10AM, page=2):
         lists.PAGE = page
-        database = new_database()
-        with database.writing() as db:
+        shards = new_database()
+        with shards.people.writing() as db:
             for id, name, area in [(OWNER, "Ana", AREAS[0]), (BORROWER, "Ben", AREAS[2]), (OTHER, "Cal", AREAS[3]),
                                    ("M-104", "Dee", AREAS[0]), ("M-105", "Eli", AREAS[0])]:
                 insert(db, "members", to_row(Member(id, name, f"{id}@example.com", area, "no:password")))
-        app = build(database, TestClock(start), counted_codes(4821), "op")
+        app = build(shards, TestClock(start), counted_codes(4821), "op")
         dice, catalog = random.Random(items), app.state.catalog
         for n in range(items):
             list_one(catalog, dice)
@@ -103,7 +103,7 @@ def something_happens(catalog, dice) -> None:
 def time_passes(catalog, dice) -> None:
     """Often to the very moment of a deadline, or to just before it. Nobody sweeps."""
     now = catalog.clock.now()
-    deadlines = [row["wake_at"] for row in catalog.database.ask("SELECT wake_at FROM items WHERE wake_at > %s ORDER BY wake_at, id", [now])]
+    deadlines = [row["wake_at"] for row in in_shards(catalog, "SELECT id, wake_at FROM items WHERE wake_at > %s ORDER BY wake_at, id", [now])]
     if deadlines and dice.random() < 0.5:
         catalog.clock.advance(dice.choice(deadlines) - now - dice.choice([TICK, 0 * TICK]))
     else:
@@ -118,8 +118,8 @@ def any_filters(catalog, dice) -> Filters:
         start = catalog.clock.now().astimezone(CHICAGO).replace(tzinfo=None, second=0, microsecond=0) + dice.randint(
             -3, 200) * timedelta(minutes=30)
         end = start + dice.choice([-1, 0, 1, 2, 6, 60]) * timedelta(minutes=30)
-        booked = catalog.database.ask('SELECT "start", blocked_until FROM reservations'
-                                      " WHERE state = 'Confirmed' ORDER BY pickup_code DESC LIMIT 1")
+        booked = in_shards(catalog, 'SELECT "start", blocked_until FROM reservations'
+                                    " WHERE state = 'Confirmed' ORDER BY pickup_code DESC LIMIT 1")
         if booked and dice.random() < 0.4:              # right before a reservation, or right after its buffer
             before, after = (t.astimezone(CHICAGO).replace(tzinfo=None) for t in booked[0].values())
             start, end = dice.choice([(before - HOUR, before), (before - 2 * HOUR, before - HOUR / 2),
@@ -276,9 +276,9 @@ def test_page_numbers_repeat_and_skip(world, record_property):
     app, catalog, _ = world(0, page=2)
     for area in ("Ann Arbor, MI", "Chicago, IL", "Chicago, IL", "Chicago, IL"):
         catalog.list_item(OWNER, **DRILL | {"general_area": area})
-    number = lambda page: [row["display_code"] for row in catalog.database.ask(
-        "SELECT display_code FROM items WHERE state <> 'Retired' ORDER BY area_folded <> 'ann arbor, mi', id"
-        " LIMIT 2 OFFSET %s", [2 * page])]
+    number = lambda page: [row["display_code"] for row in sorted(in_shards(
+        catalog, "SELECT id, display_code, area_folded <> 'ann arbor, mi' AS far FROM items WHERE state <> 'Retired'"),
+        key=lambda row: (row["far"], row["id"]))][2 * page:2 * page + 2]
     get = browser(app)
     first = get("M-104", "/api/items", {})
     assert number(0) == [line["code"] for line in first["lines"]] == ["EQ-1001", "EQ-1002"]
@@ -369,13 +369,13 @@ def test_an_item_that_is_not_due_has_nothing_to_save(world, seed, record_propert
     for _ in range(300):
         (time_passes if dice.random() < 0.4 else something_happens)(catalog, dice)
         now = catalog.clock.now()
-        rows = catalog.database.ask("SELECT display_code, coalesce(wake_at > %s, TRUE) FROM items", [now])
+        rows = in_shards(catalog, "SELECT display_code, coalesce(wake_at > %s, TRUE) FROM items", [now])
         for code, later in [row.values() for row in rows]:
             if later:
                 with catalog.look(code) as desk:
                     after = rows_of(desk)
                     assert catalog.tell(desk) == [] and rows_of(desk) == after
-                with catalog.database.reading() as db:
+                with catalog.shards.reading(int(code[3:])) as db:
                     saved, _ = lists_load(db, catalog, code)
                 to_save += rows_of(saved) != after
                 assert rows_of(saved) == after
@@ -383,7 +383,7 @@ def test_an_item_that_is_not_due_has_nothing_to_save(world, seed, record_propert
         if dice.random() < 0.2:
             catalog.apply_deadlines()
             swept += 1
-            assert catalog.database.ask("SELECT * FROM items WHERE wake_at <= %s", [now]) == []
+            assert in_shards(catalog, "SELECT * FROM items WHERE wake_at <= %s", [now]) == []
     record_property("opened", skipped)
     record_property("with something to save", to_save)
     assert skipped > 300 and swept > 20

@@ -1,38 +1,20 @@
-from dataclasses import replace
-from zoneinfo import ZoneInfo
-
-from database import Database
-from lists import PAGE, Page, cut, number, read_place
-from models import Notification
-from storage import from_row
+from shards import Shards
+from storage import item_number
 
 
 class Notifications:
-    """What each member has been told, and what they have read. Kept for good."""
+    """What a member has read. The notifications themselves are in the shards, each with its item, see Lists.notices."""
 
-    def __init__(self, database: Database):
-        self.database = database
+    def __init__(self, shards: Shards):
+        self.shards = shards
 
-    def of(self, member_id: str, after: str | None = None) -> Page:
-        """Newest first. The database gives the times in UTC; here each is on the clock of its item again (BR-16)."""
-        [last] = read_place(after, number) if after else [2**62]
-        rows = self.database.ask(
-            "SELECT notifications.*, items.time_zone FROM notifications JOIN items ON items.display_code = notifications.item"
-            " WHERE member_id = %s AND notifications.id < %s ORDER BY notifications.id DESC LIMIT %s",
-            [member_id, last, PAGE + 1])
-        page = cut(rows, lambda row: [row["id"]])
-        return Page([self._notice(row) for row in page.lines], page.next)
-
-    def unread(self, member_id: str) -> int:
-        return self.database.ask(
-            "SELECT count(*) AS unread FROM notifications WHERE member_id = %s AND NOT read", [member_id])[0]["unread"]
-
-    def _notice(self, row: dict) -> Notification:
-        notice = from_row(Notification, row)
-        return replace(notice, id=f"N-{row['id']}", sent_at=notice.sent_at.astimezone(ZoneInfo(row["time_zone"])))
-
-    def mark_read(self, member_id: str, up_to: str) -> None:
-        """Up to the newest one on the screen. One that arrived since then stays unread."""
-        with self.database.writing() as db:
-            db.execute("UPDATE notifications SET read = TRUE WHERE member_id = %s AND id <= %s AND NOT read",
-                       (member_id, int(up_to.removeprefix("N-"))))
+    def mark_read(self, member_id: str, shown: list[tuple[str, int]]) -> None:
+        """Exactly these, by item and number. "All up to this one" could mark one that nobody has seen:
+        two shards commit at different moments, so one can appear below the newest."""
+        numbers = {}
+        for code, number in shown:
+            numbers.setdefault(item_number(code), []).append(number)
+        for item_id in sorted(numbers):
+            with self.shards.writing(item_id) as db:
+                db.execute("UPDATE notifications SET read = TRUE WHERE item_id = %s AND id = ANY(%s) AND member_id = %s AND NOT read",
+                           (item_id, numbers[item_id], member_id))

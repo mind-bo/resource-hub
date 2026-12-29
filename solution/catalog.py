@@ -1,3 +1,4 @@
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
@@ -5,66 +6,91 @@ from psycopg.errors import ExclusionViolation
 
 import storage
 from clock import Clock
-from database import Database
 from desk import LendingDesk, TimeRules
 from log import mark, note, note_failure
-from models import Item, Notification, NotUnderstood, Refused
+from models import Item, NotFound, Notification, NotUnderstood, Refused
+from shards import ALONE, Shards
+from storage import item_number
+
+LISTING = 11                # the number of the lock for listing, the same in every copy
 
 
 class Catalog:
     """The way to the desk of an item. The desk is made from its rows, and lives as long as the with block."""
 
-    def __init__(self, database: Database, clock: Clock, new_code: Callable[[], str],
+    def __init__(self, shards: Shards, clock: Clock, new_code: Callable[[], str],
                  rules: TimeRules = TimeRules(),
                  tell: Callable[[LendingDesk], list[Notification]] = lambda desk: [],
                  changed: Callable[[str], None] = lambda code: None):
-        self.database = database
+        self.shards = shards
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
         self.tell = tell                    # makes the notifications of one item, see Notifier
         self.changed = changed              # called after a commit that changed an item, see Recent
+        self.listing = threading.Lock()     # one listing at a time in this copy, so that few connections wait for the next
 
     def list_item(self, actor: str, key: str | None = None, **details) -> str:
-        """List one physical unit and return its code. The same key again returns the same code."""
-        with self.database.writing() as db:
-            db.execute("SELECT * FROM counters WHERE name = 'items' FOR UPDATE")        # one listing at a time
-            first = db.execute("SELECT asked, display_code FROM listing_keys JOIN items ON items.id = item_id"
-                               " WHERE actor = %s AND key = %s", (actor, key)).fetchone()
+        """List one physical unit and return its code. The same key again returns the same code.
+        The number is saved with the key first, in people. If we die before the shard has the item, the same key finishes it."""
+        with self.listing, self.shards.people.one_at_a_time(LISTING):
+            item_id = self._number_for(actor, key, repr(details))
+            while not self._save_new(item_id, actor, details):
+                item_id = self._number_for(actor, key, repr(details), new=True)
+        self.changed(f"EQ-{item_id}")
+        return f"EQ-{item_id}"
+
+    def _number_for(self, actor: str, key: str | None, asked: str, new: bool = False) -> int:
+        with self.shards.people.writing() as db:
+            first = db.execute("SELECT asked, item_id FROM listing_keys WHERE actor = %s AND key = %s", (actor, key)).fetchone()
             note("key", mark=mark(actor, key or ""), repeated=first is not None)
-            if first and first["asked"] != repr(details):
+            if first and first["asked"] != asked:
                 raise NotUnderstood("That request key already belongs to a different request.")
-            if first:
-                return first["display_code"]
+            if first and not new:
+                return first["item_id"]
             item_id = storage.next_number(db, "items")
-            item = Item(display_code=f"EQ-{item_id}", owner_id=actor, **details)
-            desk = LendingDesk(item, self.clock, self.new_code, self.rules)
-            storage.save(db, item_id, {}, storage.rows_of(desk))
             if key:
-                storage.insert(db, "listing_keys", {"actor": actor, "key": key, "asked": repr(details),
-                                                    "item_id": item_id})
+                db.execute("INSERT INTO listing_keys VALUES (%s, %s, %s, %s) ON CONFLICT (actor, key)"
+                           " DO UPDATE SET item_id = excluded.item_id", (actor, key, asked, item_id))
+            return item_id
+
+    def _save_new(self, item_id: int, actor: str, details: dict) -> bool:
+        """False if this number can no longer be used: the item is not there, and somebody may have seen a higher number."""
+        [last] = self.shards.people.ask("SELECT last FROM counters WHERE name = 'items'")
+        with self.shards.writing(item_id, ALONE) as db:         # so a first try that is still on its way has ended
+            if db.execute("SELECT id FROM items WHERE id = %s", (item_id,)).fetchone():
+                return True
+            if item_id < last["last"]:
+                return False
+            item = Item(display_code=f"EQ-{item_id}", owner_id=actor, **details)
+            storage.save(db, item_id, {}, storage.rows_of(LendingDesk(item, self.clock, self.new_code, self.rules)))
             storage.count_change(db, actor)
             note("decided", record=item.display_code, state=item.state)
-        self.changed(item.display_code)
-        return item.display_code
+        return True
 
     def codes(self, owner: str | None = None) -> list[str]:
-        return [row["display_code"] for row in self.database.ask(
-            "SELECT display_code FROM items WHERE %(owner)s::text IS NULL OR owner_id = %(owner)s ORDER BY id", {"owner": owner})]
+        rows = self.shards.ask_each("SELECT id FROM items WHERE %(owner)s::text IS NULL OR owner_id = %(owner)s", {"owner": owner})
+        return [f"EQ-{id}" for id in sorted(row["id"] for row in rows)]
 
     def is_part_of(self, display_code: str, member_id: str) -> bool:
         """Does this person own the item, or have they ever asked for it?"""
-        return bool(self.database.ask(
-            "SELECT id FROM items WHERE display_code = %(code)s AND (owner_id = %(who)s OR EXISTS"
-            " (SELECT * FROM reservations WHERE item_id = items.id AND borrower_id = %(who)s))",
-            {"code": display_code, "who": member_id}))
+        with self.shards.reading(item_number(display_code)) as db:
+            return bool(db.execute(
+                "SELECT id FROM items WHERE display_code = %(code)s AND (owner_id = %(who)s OR EXISTS"
+                " (SELECT * FROM reservations WHERE item_id = items.id AND borrower_id = %(who)s))",
+                {"code": display_code, "who": member_id}).fetchone())
+
+    def must_exist(self, display_code: str) -> None:
+        with self.shards.reading(item_number(display_code)) as db:
+            if not db.execute("SELECT id FROM items WHERE display_code = %s", (display_code,)).fetchone():
+                raise NotFound("There is no item {}.", typed=display_code)
 
     @contextmanager
     def desk(self, display_code: str, who: str | None = None) -> Iterator[LendingDesk]:
-        """The desk of one item, to change it. One transaction, and one at a time per item, whichever copy it is in.
+        """The desk of one item, to change it. One transaction in one shard, and one at a time per item, whichever copy it is in.
         If somebody asked for the change, it counts as theirs."""
         try:
-            with self.database.writing() as db:
+            with self.shards.writing(item_number(display_code)) as db:
                 desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules, to_change=True)
                 note("loaded", item=display_code, locked=True)
                 before = storage.rows_of(desk)
@@ -76,7 +102,7 @@ class Catalog:
                 storage.save(db, item_id, before, after)
                 if who and after != before:
                     storage.count_change(db, who)
-                storage.add_notifications(db, notices)
+                storage.add_notifications(db, item_id, notices)
         except ExclusionViolation:          # the second guard. Nobody comes here while the lock does its work
             raise Refused("The slot is taken for part of that time.") from None
         if after != before:                 # the commit is done, and nobody has been answered yet
@@ -85,7 +111,7 @@ class Catalog:
     @contextmanager
     def look(self, display_code: str) -> Iterator[LendingDesk]:
         """A copy of the desk, only to look at. Passed deadlines count in it, and nothing is saved."""
-        with self.database.reading() as db:
+        with self.shards.reading(item_number(display_code)) as db:
             desk, _ = storage.load(db, display_code, self.clock, self.new_code, self.rules)
         note("loaded", item=display_code, locked=False)
         desk.apply_deadlines()
@@ -93,7 +119,7 @@ class Catalog:
 
     def apply_deadlines(self, member_id: str | None = None) -> None:
         """Save every deadline that has passed and send every reminder that is due. For one member: on their items."""
-        due = self.database.ask(
+        due = self.shards.ask_each(
             "SELECT display_code FROM items WHERE wake_at <= %(now)s AND (%(who)s::text IS NULL OR owner_id = %(who)s OR EXISTS"
             " (SELECT * FROM reservations WHERE item_id = items.id AND borrower_id = %(who)s)) ORDER BY wake_at",
             {"now": self.clock.now(), "who": member_id})

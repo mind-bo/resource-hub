@@ -9,8 +9,8 @@ import pytest
 from psycopg.errors import DeadlockDetected, ExclusionViolation, LockNotAvailable
 
 from broken import NoLock, drop_constraint
-from database import Database
-from helpers import BORROWER, OTHER, OWNER, at, catalog_on, open_database, saved
+from database import ShardDatabase
+from helpers import BORROWER, OTHER, OWNER, at, catalog_on, open_database, saved, shard_url
 from models import Refused, overlaps
 from test_races import at_once
 from test_restart import catalog_later
@@ -44,7 +44,7 @@ def both_at_once(url, rounds):
 
 def test_the_constraint_alone(new_url, record_property):
     catalog_on(open_database(url := new_url()))
-    counts, problems = both_at_once(url, 50)
+    counts, problems = both_at_once(shard_url(url), 50)
     record_property("rounds", len(counts))
     record_property("promised twice", sum(count > 1 for count in counts))
     record_property("refused by the database", len(problems))
@@ -54,7 +54,7 @@ def test_the_constraint_alone(new_url, record_property):
 def test_that_test_without_the_constraint(new_url, record_property):
     catalog_on(database := open_database(url := new_url()))
     drop_constraint(database)
-    counts, problems = both_at_once(url, 50)
+    counts, problems = both_at_once(shard_url(url), 50)
     record_property("rounds", len(counts))
     record_property("promised twice", sum(count > 1 for count in counts))
     assert (counts, problems) == ([2] * 50, [])
@@ -84,7 +84,7 @@ def race(url, kind, rounds=30):
 def test_the_lock_alone(new_url, record_property):
     """The good answer: everyone but the winner hears "taken"."""
     drop_constraint(open_database(url := new_url()))
-    results, booked = race(url, Database)                       # it fails if two bookings overlap
+    results, booked = race(url, ShardDatabase)                       # it fails if two bookings overlap
     record_property("rounds", len(results))
     record_property("promised twice", booked - len(results))
     assert booked == 30
@@ -107,7 +107,7 @@ def test_a_refusal_by_the_constraint_is_a_refusal(new_url):
     with pytest.raises(Refused, match="^The slot is taken for part of that time.$"):
         with catalog.desk("EQ-1001") as desk:
             desk.borrow_now(BORROWER, at(8, 13))
-            with psycopg.connect(url) as db:
+            with psycopg.connect(shard_url(url)) as db:
                 db.execute(BY_HAND, row(9, at(8, 12)))
     assert [r.id for r in saved(catalog).reservations] == ["R-9"]
 
@@ -115,7 +115,7 @@ def test_a_refusal_by_the_constraint_is_a_refusal(new_url):
 def test_by_hand_one_waits_for_the_desk_too(new_url):
     """A new reservation refers to its item, so saving one needs the item's row. It cannot slip past the lock."""
     catalog = catalog_on(open_database(url := new_url()))
-    with catalog.desk("EQ-1001") as desk, psycopg.connect(url, options="-c lock_timeout=200") as db:
+    with catalog.desk("EQ-1001") as desk, psycopg.connect(shard_url(url), options="-c lock_timeout=200") as db:
         desk.borrow_now(BORROWER, at(8, 13))
         with pytest.raises(LockNotAvailable):
             db.execute(BY_HAND, row(9, at(8, 12)))

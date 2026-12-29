@@ -6,7 +6,7 @@ import time
 import pytest
 
 from clock import TestClock
-from helpers import ALL_COMMANDS, BORROWER, FRIDAY_10AM, OTHER, OWNER, at, new_desk
+from helpers import ALL_COMMANDS, BORROWER, FRIDAY_10AM, OTHER, OWNER, at, in_shards, new_desk
 from members import Members
 from models import Refused
 from notifier import NOTICES, Notifier
@@ -22,7 +22,7 @@ NOBODY = re.compile("listed|edited|paused|resumed|turned borrow now|added|remove
 @pytest.fixture
 def told(new_database):
     """A desk with a notifier, without HTTP. told(member) lists what one person was told."""
-    members, notices = Members(new_database(), TestClock(FRIDAY_10AM)), []
+    members, notices = Members(new_database().people, TestClock(FRIDAY_10AM)), []
     for name in ("Ana", "Ben", "Cal"):
         members.sign_up(name, name, "password", "Here")
     desk, notifier = new_desk(), Notifier(members)
@@ -193,31 +193,31 @@ def test_reading(people):
     seen = ana.get("/api/notifications").json()
     ben.post(RESERVE, SLOT)                                     # arrives while Ana is reading
     for _ in range(2):                                          # doing it twice is the same as once
-        assert ana.post("/api/notifications/read", {"up_to": seen["lines"][0]["id"]}).status_code == 204
+        assert ana.post("/api/notifications/read", {"shown": [{"item": n["item"], "id": n["id"]} for n in seen["lines"]]}).status_code == 204
     after = ana.get("/api/notifications").json()
     assert (seen["unread"], after["unread"], len(after["lines"])) == (2, 1, 3)
     assert ben.get("/api/notifications").json() == {"unread": 0, "lines": [], "next": None}
 
 
 def test_times_are_on_the_clock_of_the_item(app, people, record_property):                          # BR-16
-    """Ben asks for a drill in Detroit and a saw in Chicago at the same moment. The database has one time for both."""
+    """Ben asks for a drill in Detroit and a saw in Chicago at the same moment. They are in two shards, and both have one time for it."""
     ana, ben, cal = people
     saw = LADDER | {"name": "Circular saw", "time_zone": "America/Chicago"}
-    assert ana.post("/api/items", saw).json()["code"] == "EQ-1003"
-    for code in ("EQ-1001", "EQ-1003"):
+    assert [ana.post("/api/items", one).json()["code"] for one in (LADDER, saw)] == ["EQ-1003", "EQ-1004"]      # an odd number, and an even one
+    for code in ("EQ-1001", "EQ-1004"):
         ana.post(f"/api/items/{code}/windows", WINDOW)
         assert ben.post(f"/api/items/{code}/reservations", SLOT).status_code == 200
     sent = {n["item"]: n["sent_at"] for n in ana.get("/api/notifications").json()["lines"]}
     record_property("Detroit", sent["EQ-1001"])
-    record_property("Chicago", sent["EQ-1003"])
-    assert sent == {"EQ-1001": "2027-01-08T10:00:00-05:00", "EQ-1003": "2027-01-08T09:00:00-06:00"}
-    rows = app.state.catalog.database.ask("SELECT DISTINCT sent_at FROM notifications")
-    record_property("in the database", ", ".join(row["sent_at"].isoformat() for row in rows))
-    assert [row["sent_at"].isoformat() for row in rows] == ["2027-01-08T15:00:00+00:00"]
+    record_property("Chicago", sent["EQ-1004"])
+    assert sent == {"EQ-1001": "2027-01-08T10:00:00-05:00", "EQ-1004": "2027-01-08T09:00:00-06:00"}
+    rows = in_shards(app.state.catalog, "SELECT DISTINCT sent_at FROM notifications")
+    record_property("in the two shards", ", ".join(row["sent_at"].isoformat() for row in rows))
+    assert [row["sent_at"].isoformat() for row in rows] == ["2027-01-08T15:00:00+00:00"] * 2
     ana.wait(60)
     for _ in range(10):                                         # 20 newer ones push the two onto the second page
-        r = ben.post("/api/items/EQ-1003/reservations", SLOT).json()["id"]
-        assert ben.post(f"/api/items/EQ-1003/reservations/{r}/withdraw").status_code == 200
+        r = ben.post("/api/items/EQ-1004/reservations", SLOT).json()["id"]
+        assert ben.post(f"/api/items/EQ-1004/reservations/{r}/withdraw").status_code == 200
     second = ana.get("/api/notifications", after=ana.get("/api/notifications").json()["next"]).json()
     assert {n["item"]: n["sent_at"] for n in second["lines"]} == sent and second["next"] is None
     record_property("on the second page", ", ".join(sorted(n["sent_at"] for n in second["lines"])))

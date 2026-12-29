@@ -17,7 +17,7 @@ from threading import Barrier
 
 import psycopg
 
-from main import DATABASE_URL, DEMO_PASSWORD, DETROIT
+from main import DEMO_PASSWORD, DETROIT, PEOPLE_URL, SHARD_URLS
 from models import Category, overlaps
 
 SATURDAY = datetime(2027, 1, 9, tzinfo=DETROIT)
@@ -104,29 +104,33 @@ def winners(rounds: list) -> Counter:
     return Counter(sum(status == 200 and answer["state"] == "Confirmed" for status, answer, _ in answers) for answers in rounds)
 
 
-def saved(url: str, question: str) -> list[tuple]:
-    with psycopg.connect(url) as db:
-        return db.execute(question).fetchall()
+def saved(urls: list[str], question: str) -> list[tuple]:
+    """What these databases answer, one after the other."""
+    rows = []
+    for url in urls:
+        with psycopg.connect(url) as db:
+            rows += db.execute(question).fetchall()
+    return rows
 
 
-def promises(url: str) -> dict[str, list[tuple]]:
-    """What the database says, item by item: from when, until when, and to whom."""
-    found = defaultdict(list)
-    for code, *promise in saved(url, """SELECT display_code, "start", blocked_until, members.name FROM reservations
-            JOIN items ON items.id = item_id JOIN members ON members.id = borrower_id
-            WHERE reservations.state IN ('Confirmed', 'Fulfilled')"""):
-        found[code].append(tuple(promise))
+def promises(urls: list[str]) -> dict[str, list[tuple]]:
+    """What the databases say, people first and then the shards. Item by item: from when, until when, and to whom."""
+    people, *shards = urls
+    names, found = dict(saved([people], "SELECT id, name FROM members")), defaultdict(list)
+    for item_id, start, until, borrower in saved(shards, """SELECT item_id, "start", blocked_until, borrower_id FROM reservations
+            WHERE state IN ('Confirmed', 'Fulfilled')"""):
+        found[f"EQ-{item_id}"].append((start, until, names[borrower]))
     return found
 
 
-def promised_twice(url: str) -> set[str]:
+def promised_twice(urls: list[str]) -> set[str]:
     """The items that are promised to two people for the same time (BR-04)."""
-    return {code for code, all in promises(url).items() if any(overlaps(*one[:2], *other[:2]) for one, other in combinations(all, 2))}
+    return {code for code, all in promises(urls).items() if any(overlaps(*one[:2], *other[:2]) for one, other in combinations(all, 2))}
 
 
-def not_saved(url: str, rounds: list) -> list[str]:
-    """Who was told "Confirmed" and is not in the database (BR-12)."""
-    names = {code: {name for *_, name in all} for code, all in promises(url).items()}
+def not_saved(urls: list[str], rounds: list) -> list[str]:
+    """Who was told "Confirmed" and is in no database (BR-12)."""
+    names = {code: {name for *_, name in all} for code, all in promises(urls).items()}
     return [f"{answer['item']} {name}" for answers in rounds for name, (status, answer, _) in zip(NAMES, answers)
             if status == 200 and name not in names.get(answer["item"], ())]
 
@@ -137,14 +141,14 @@ def main() -> None:
     options.add_argument("--at", nargs="+", metavar="ADDRESS", default=["http://127.0.0.1:8000"],
                          help="the door, or several copies: then each person starts at another one")
     given = options.parse_args()
-    url = os.environ.get("DATABASE_URL", DATABASE_URL)
+    urls = [os.environ.get("PEOPLE_URL", PEOPLE_URL), *os.environ.get("SHARD_URLS", SHARD_URLS).split()]
     drills = prepare(given.at, given.rounds)
     print(f"{drills[0]} to {drills[-1]} are free. Go.", flush=True)
     rounds, again = race(given.at, drills)
     count = winners(rounds)
     print(f"{len(rounds)} rounds, {len(NAMES)} people each. Confirmed: nobody {count[0]}, one {count[1]}, more {count[2] + count[3]}")
     print(f"Asked again after no answer: {again} times")
-    print(f"In the database: promised twice {len(promised_twice(url))}, told but not saved {len(not_saved(url, rounds))}")
+    print(f"In the shards: promised twice {len(promised_twice(urls))}, told but not saved {len(not_saved(urls, rounds))}")
     print(f"\nThe last round, {drills[-1]}:")
     for name, (_, answer, id) in zip(NAMES, rounds[-1]):
         print(f"  {name}, request {id}: " + (f"{answer['id']} is {answer['state']}" if "id" in answer else answer["refused"]))

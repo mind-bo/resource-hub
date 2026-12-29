@@ -15,7 +15,7 @@ import httpx
 import uvicorn
 
 from clock import DemoClock
-from helpers import FRIDAY_10AM, open_database
+from helpers import FRIDAY_10AM, open_database, urls_of
 from log import Log
 from main import DEMO_PASSWORD, build, demo_codes
 
@@ -56,7 +56,7 @@ def programs(url, count, folder, *options, start=("main.py",)):
             one.bind(("127.0.0.1", 0))
         ports = [one.getsockname()[1] for one in free]
     started = [subprocess.Popen([sys.executable, HERE / start[0], *start[1:], "--demo", "--name", f"copy{n}", "--port", str(port), *options],
-                                cwd=folder, env={"CACHE_URL": cache_of(url), "REQUEST_LIMIT": str(MANY)} | os.environ | {"DATABASE_URL": url}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                cwd=folder, env={"CACHE_URL": cache_of(url), "REQUEST_LIMIT": str(MANY)} | os.environ | {"PEOPLE_URL": url, "SHARD_URLS": " ".join(urls_of(url)[1:])}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                for n, port in enumerate(ports, start=1)]
     try:
         for program, port in zip(started, ports):
@@ -71,10 +71,10 @@ def programs(url, count, folder, *options, start=("main.py",)):
             program.wait()
 
 
-def demo_app(url, start=FRIDAY_10AM, database=None, log=None, cache_url=None, most_requests=MANY, **more):
+def demo_app(url, start=FRIDAY_10AM, shards=None, log=None, cache_url=None, most_requests=MANY, **more):
     """One copy of the program. Call it again with the same address for another copy."""
-    database = database or open_database(url)
-    return build(database, DemoClock(database, start), demo_codes(database), "op", log and Log(log), cache_url or cache_of(url), most_requests, **more)
+    shards = shards or open_database(url)
+    return build(shards, DemoClock(shards.people, start), demo_codes(shards.people), "op", log and Log(log), cache_url or cache_of(url), most_requests, **more)
 
 
 class Person:

@@ -269,13 +269,13 @@ def test_120_people_who_miss_at_once_at_3_copies_make_3_answers_at_most(cache, o
 def programs(new_database):
     """Two programs on one database. Only the first has a cache, and only the first changes anything."""
     def make(kind=Recent, items=3):
-        database = new_database()
-        with database.writing() as db:
+        shards = new_database()
+        with shards.people.writing() as db:
             for id, name, area in [(OWNER, "Ana", "Ann Arbor, MI"), (BORROWER, "Benedetto", "Ann Arbor, MI"),
                                    (OTHER, "Calista", "Ypsilanti, MI"), (STRANGER, "Dee", "Ann Arbor, MI"),
                                    (FAR_STRANGER, "Eli", "Ypsilanti, MI")]:
                 insert(db, "members", to_row(Member(id, name, f"{id}@example.com", area, "no:password")))
-        apps = [build(database, TestClock(FRIDAY_10AM), counted_codes(74821), "op", cache_url=cache_of(database.url), most_requests=MANY) for _ in range(2)]
+        apps = [build(shards, TestClock(FRIDAY_10AM), counted_codes(74821), "op", cache_url=cache_of(shards.people.url), most_requests=MANY) for _ in range(2)]
         for app, kind in zip(apps, (kind, KeepsNothing)):
             app.state.recent.__class__ = kind
         catalog = apps[0].state.catalog
@@ -290,7 +290,7 @@ def programs(new_database):
 def browser(app):
     """browser(app)(who, path) is the answer that this person gets. The operator's key goes along with every request."""
     from sessions import Sessions
-    web, sessions = TestClient(app), Sessions(app.state.catalog.database, app.state.catalog.clock)
+    web, sessions = TestClient(app), Sessions(app.state.catalog.shards.people, app.state.catalog.clock)
     cookies = {who: sessions.start(who) for who in PEOPLE}
 
     def get(who, path, query=None):
@@ -401,7 +401,7 @@ def test_a_second_search_asks_nothing(programs, monkeypatch, record_property):
     record_property("questions to the database by the first person", after[0])
     record_property("by the next four", after[-1] - after[0])
     record_property("items opened", len(opened))
-    assert asked == ["ann arbor, mi", "ypsilanti, mi"] and opened == []         # and no search opens a desk
+    assert asked == ["ann arbor, mi"] * 2 + ["ypsilanti, mi"] * 2 and opened == []     # once at each shard, and no search opens a desk
     for who in (STRANGER, FAR_STRANGER):
         ask(who, "/api/items/EQ-1001")
     assert opened == ["EQ-1001"]
@@ -503,7 +503,7 @@ def test_20_people_book_50_items_from_results_that_never_change(programs, record
     """The worst cache there could be: it never hears of a change. Every booking is still right."""
     cached, _ = programs(NeverForgets, items=50)
     catalog, gate = cached.state.catalog, threading.Barrier(20)
-    with catalog.database.writing() as db:
+    with catalog.shards.people.writing() as db:
         for n in range(20):
             insert(db, "members", to_row(Member(f"M-{200 + n}", f"P{n}", f"p{n}@x", "x", "no:password")))
     free_now = "/api/items?available_now=true"
@@ -511,7 +511,7 @@ def test_20_people_book_50_items_from_results_that_never_change(programs, record
         from sessions import Sessions
         people = [Person(address) for _ in range(20)]
         for n, person in enumerate(people):
-            person.web.cookies.set("session", Sessions(catalog.database, catalog.clock).start(f"M-{200 + n}"))
+            person.web.cookies.set("session", Sessions(catalog.shards.people, catalog.clock).start(f"M-{200 + n}"))
 
         def shop(person):
             answers = []

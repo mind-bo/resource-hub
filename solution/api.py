@@ -23,13 +23,13 @@ from clock import DemoClock, to_utc
 from database import Unreachable
 from desk import LendingDesk, check_length
 from limit import Limit
-from lists import Filters, Lists, Page
+from gather import AllLists, Gathered
+from lists import Filters, Page
 from log import Log, mark, note, note_failure
 from members import Members
 from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
                     Reservation, ReservationKind, ReservationState, TooManyTries, TooOften)
 from notifications import Notifications
-from replica import Replica
 from sessions import SESSION_LENGTH, Sessions
 from text import show_next
 from tracing import Tracing
@@ -139,8 +139,13 @@ class Settlement(Body):
     came_back: bool
 
 
-class ReadUpTo(Body):
-    up_to: Annotated[str, StringConstraints(pattern=r"^N-\d{1,12}$")]
+class Shown(Body):
+    item: Line
+    id: Annotated[str, StringConstraints(pattern=r"^N-[0-9]{1,9}$")]        # N-3 is counted per item, like R-3
+
+
+class Read(Body):
+    shown: Annotated[list[Shown], Field(max_length=1000)]
 
 
 class Wait(Body):
@@ -217,12 +222,20 @@ RequestKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_le
 After = Annotated[str | None, Query(max_length=100)]     # where a page begins: what the page before called next
 
 
+PARTIAL = "X-Partial"       # this list lacks the items of a shard that does not answer. The page says so
+
+
+def mind_the_gap(response: Response, found: Gathered) -> None:
+    if found.missing:
+        response.headers[PARTIAL] = "yes"
+
+
 def shown(page: Page, line: Callable[[Any], dict]) -> dict:
     return {"lines": [line(row) for row in page.lines], "next": page.next}
 
 
 def make_app(catalog: Catalog, members: Members, sessions: Sessions, notifications: Notifications,
-             lists: Lists, replica: Replica, recent: Recent, limit: Limit, operator_key: str, demo_accounts: list[str] = [],
+             lists: AllLists, recent: Recent, limit: Limit, operator_key: str, demo_accounts: list[str] = [],
              log: Log | None = None) -> Tracing:
     def counted(request: Request, session: Annotated[str | None, Cookie()] = None) -> str | None:
         """Who asks? Every request counts, for the member, or before sign-in for the address it comes from."""
@@ -342,7 +355,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     # --- looking ---
 
     @app.get("/api/items")
-    def search(who: Who, name: str = "", category: Category | None = None, area: str = "",
+    def search(who: Who, response: Response, name: str = "", category: Category | None = None, area: str = "",
                start: NaiveDatetime | None = None, end: NaiveDatetime | None = None,
                available_now: bool = False, after: After = None) -> dict:
         if not available_now and (start is None) != (end is None):
@@ -351,8 +364,9 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
         near = members.get(who).general_area.casefold()
 
         def make() -> tuple[tuple[list, str | None], bool]:
-            page, complete = replica.read(who, lambda lists: lists.search(filters, near, after))
-            return ([(row["owner_id"], views.found(row)) for row in page.lines], page.next), complete
+            page, found = lists.search(who, filters, near, after)
+            mind_the_gap(response, found)
+            return ([(row["owner_id"], views.found(row)) for row in page.lines], page.next), found.complete
 
         found, more = recent.search([*astuple(filters), near, after], make)         # not who
         return {"lines": [line | {"mine": owner == who} for owner, line in found], "next": more}
@@ -385,49 +399,59 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
                     "next_free": show.period(next_free, desk.item.time_zone)}
 
     @app.get("/api/items/{code}/activity")
-    def item_activity(who: Who, code: str, after: After = None) -> dict:
+    def item_activity(who: Who, response: Response, code: str, after: After = None) -> dict:
+        catalog.must_exist(code)
         catalog.apply_deadlines(who)            # a deadline is in the history once it is saved
-        page, _ = replica.read(who, lambda lists: lists.activity(who, code, after))
+        page, found = lists.activity(who, code, after)
+        mind_the_gap(response, found)
         return shown(page, views.entry)
 
     @app.get("/api/borrowing")
-    def borrowing(who: Who) -> list[dict]:
+    def borrowing(who: Who, response: Response) -> list[dict]:
         def look(desk: LendingDesk) -> dict | None:
             seen = show.details(desk, who)
             return seen if desk.item.owner_id != who and (seen["reservations"] or seen["loan"]) else None
-        return each_desk(lists.borrowing(who), look)
+        codes, found = lists.borrowing(who)
+        mind_the_gap(response, found)
+        return each_desk(codes, look)
 
     @app.get("/api/equipment")
-    def equipment(who: Who, after: After = None) -> dict:
-        page = lists.equipment(who, after)
+    def equipment(who: Who, response: Response, after: After = None) -> dict:
+        page, found = lists.equipment(who, after)
+        mind_the_gap(response, found)
         return {"lines": each_desk([row["display_code"] for row in page.lines], lambda desk: show.details(desk, who)),
                 "next": page.next}
 
     @app.get("/api/requests")
-    def requests(who: Who) -> list[dict]:
-        found = each_desk(lists.requests(who), lambda desk: show.records(desk, who))
-        waiting = [r for records in found for r in records["reservations"] if r["state"] == ReservationState.PENDING]
+    def requests(who: Who, response: Response) -> list[dict]:
+        codes, found = lists.requests(who)
+        mind_the_gap(response, found)
+        waiting = [r for records in each_desk(codes, lambda desk: show.records(desk, who)) for r in records["reservations"] if r["state"] == ReservationState.PENDING]
         return sorted(waiting, key=lambda r: r["approval_deadline"])
 
     @app.get("/api/activity")
-    def activity(who: Who, after: After = None) -> dict:
+    def activity(who: Who, response: Response, after: After = None) -> dict:
         catalog.apply_deadlines(who)
-        page, _ = replica.read(who, lambda lists: lists.activity(who, after=after))
+        page, found = lists.activity(who, after=after)
+        mind_the_gap(response, found)
         return shown(page, views.entry)
 
     @app.get("/api/past")
-    def past(who: Who, after: After = None) -> dict:
+    def past(who: Who, response: Response, after: After = None) -> dict:
         catalog.apply_deadlines(who)
-        page, _ = replica.read(who, lambda lists: lists.past(who, after))
+        page, found = lists.past(who, after)
+        mind_the_gap(response, found)
         return shown(page, views.past)
 
     @app.get("/api/notifications")
-    def notices(who: Who, after: After = None) -> dict:
-        return {"unread": notifications.unread(who)} | shown(notifications.of(who, after), views.notice)
+    def notices(who: Who, response: Response, after: After = None) -> dict:
+        page, found = lists.notices(who, after)
+        mind_the_gap(response, found)
+        return {"unread": lists.unread(who)} | shown(page, views.notice)
 
     @app.post("/api/notifications/read", status_code=204)
-    def read_notices(who: Who, body: ReadUpTo) -> None:
-        notifications.mark_read(who, body.up_to)
+    def read_notices(who: Who, body: Read) -> None:
+        notifications.mark_read(who, [(one.item, int(one.id[2:])) for one in body.shown])
 
     # --- changing: every one of these carries a request key ---
 
@@ -495,8 +519,10 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     # --- the operator, who has no screen: see settle.py ---
 
     @app.get("/api/disputes")
-    def disputes(who: Annotated[str, Depends(operator)]) -> list[dict]:
-        return each_desk(lists.disputes(), show.dispute)
+    def disputes(who: Annotated[str, Depends(operator)], response: Response) -> list[dict]:
+        codes, found = lists.disputes()
+        mind_the_gap(response, found)
+        return each_desk(codes, show.dispute)
 
     @app.post("/api/items/{code}/settlement")
     def settle(change: OperatorChange, code: str, body: Settlement) -> Response:

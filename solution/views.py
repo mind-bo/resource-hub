@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 from desk import LendingDesk
 from members import Members
-from models import (OPERATOR, Issue, Loan, Member, Notification, PeriodKind,
+from models import (OPERATOR, Issue, Loan, Member, PeriodKind,
                     Reservation, ReservationState)
 from storage import Row
 
@@ -28,12 +28,13 @@ def public(member: Member) -> dict:
             "profile": member.profile}
 
 
-def notice(n: Notification) -> dict:
-    return {"id": n.id, "type": n.type, "item": n.item, "record": n.record, "text": n.text,
-            "sent_at": n.sent_at.isoformat(timespec="seconds"), "read": n.read}
-
-
 # One line of a long list. The row comes from lists.py, which found only what this person may see.
+
+def notice(row: Row) -> dict:
+    """N-3 is the third of this item, so its full name is the item's code and N-3."""
+    return {name: row[name] for name in ("type", "item", "record", "text", "read")} | {
+        "id": f"N-{row['id']}", "sent_at": local(row, "sent_at")}
+
 
 def found(row: Row) -> dict:
     """An item in a search result: the same line as Views.item, without "mine"."""

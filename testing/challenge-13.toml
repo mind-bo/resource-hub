@@ -1,20 +1,20 @@
-title = "Challenge 12, read replicas"
-
-[groups.browser]
-files = ["test_browser.py"]
-needs = ["docker", "chrome"]
+title = "Challenge 13, sharding"
 
 [groups.lists]
 files = ["test_lists.py"]
 needs = ["docker"]
 
 [groups.races]
-files = ["test_races.py", "test_api.py", "test_same_request.py"]
+files = ["test_races.py", "test_replica.py", "test_shards.py"]
 needs = ["docker"]
 
-[groups.replica]
-files = ["test_replica.py", "test_cache.py"]
+[groups.cache]
+files = ["test_cache.py", "test_failures.py", "test_move_items.py"]
 needs = ["docker"]
+
+[groups.browser]
+files = ["test_browser.py"]
+needs = ["docker", "chrome"]
 
 [groups.rest]
 needs = ["docker"]
@@ -25,27 +25,137 @@ needs = ["docker", "chrome"]
 alone = true
 
 [[checks]]
+name = "One part only"
+test = "test_container.py::test_a_booking_is_one_transaction_in_one_server"
+done = "Ben made 10 bookings through the door. Before and after each, all three Postgres servers were asked how many writing transactions they had begun."
+expected = "Each booking is one transaction in the server that has the item, and none in the other two."
+
+[[checks]]
+name = "A whole loan"
+test = "test_shards.py::test_every_change_of_a_whole_loan_opens_one_transaction_in_one_shard"
+done = "A drill was requested, approved, handed over, brought back and inspected, and a tent was requested. The log says which database began a transaction."
+expected = "One transaction for each step, in the shard of its item."
+
+[[checks]]
+name = "Moving loses nothing"
+test = "test_move_items.py::test_killed_at_every_point_and_run_again"
+done = "The program that moves a bucket was killed before every statement and around every commit. After each kill the bucket was looked for, and the program was run again."
+expected = "The bucket is never in two shards. After the next run every row is there once. If the bucket was in none, its items waited."
+
+[[checks]]
+name = "Moves under load"
+test = "test_move_items.py::test_moves_under_load_lose_nothing_and_do_nothing_twice"
+done = "Eight people at two copies booked and cancelled on six items while their buckets moved 20 times. Two more read the whole catalog again and again."
+expected = "What was confirmed is in the databases, once, and nothing else. No walk through the catalog has a gap or a repeat."
+
+[[checks]]
+name = "Moves in containers"
+test = "test_container.py::test_buckets_move_while_people_race_and_the_mover_is_killed"
+done = "600 rounds with three people through the door, while buckets moved and the mover was killed at random moments."
+expected = "One winner in each round, and every row in the right shard at the end."
+
+[[checks]]
+name = "Two movers"
+test = "test_move_items.py::test_two_movers_at_once"
+done = "One mover slept between two of its transactions. A second one was started."
+expected = "The second one is refused. The first one finishes when it wakes up."
+
+[[checks]]
+name = "A frozen mover"
+test = "test_move_items.py::test_a_mover_that_freezes_with_the_lock_loses_everything"
+done = "The mover froze in the middle of the copy. A second one did the work, and somebody changed the item. Then the first one woke up."
+expected = "It has lost its locks and can write nothing."
+
+[[checks]]
+name = "A late copy"
+test = "test_shards.py::test_a_late_copy_is_refused_by_the_old_shard_and_goes_to_the_new_one"
+done = "The drill moved to shard 1. A copy that had not heard of it booked it."
+expected = "The old shard refuses, and the booking is in the new one."
+
+[[checks]]
+name = "Lists during a move"
+test = "test_move_items.py::test_no_list_lacks_an_item_or_has_it_twice_during_a_move"
+done = "One bucket went to and fro, and the list of six items was asked for 300 times. Then the same with a program that does not count the buckets of an answer."
+expected = "No answer is wrong. Without the count some are, which shows that the check can fail."
+
+[[checks]]
+name = "One shard away"
+test = "test_container.py::test_one_shard_is_away_and_the_other_goes_on"
+done = "Shard 2 was stopped, and in another run frozen. Many people asked for its items. Meanwhile Ben borrowed 20 items of shard 1, and after each booking a search and his activity were asked for."
+expected = "All 20 are booked, and every list carries the note. When the shard is back, lists are whole again."
+
+[[checks]]
+name = "What a person reads"
+test = "test_browser.py::test_only_a_list_that_lacks_something_says_so"
+done = "In Chrome at 390 px. Ben had three requests and three unread notifications of the drill, and the tent is his. Then the database with the drill was away, and he opened every screen. Later it was back, and he pressed Try again."
+expected = "The note stands on the six lists and on no other screen. No screen says that he has nothing, and the count stays at 3. Try again shows all three requests, without the note."
+pictures = ["list-lacks-items-phone", "nothing-to-show-phone"]
+
+[[checks]]
+name = "A part goes and comes back"
+test = "test_browser.py::test_pages_while_a_part_goes_and_comes_back"
+done = "In Chrome, with 52 items. The first page came while one database was away, and the second when it was back. Then the other way round, with a look at an item and back."
+expected = "The note stays with a list that lacks something, also after Back. No line is there twice. If a later page lacks something, the sentence also stands beside the button."
+
+[[checks]]
+name = "One item away"
+test = "test_browser.py::test_an_item_that_cannot_be_reached_and_one_that_can"
+done = "In Chrome. The database of the drill was away. Cal opened its page in one tab, pressed Send request for it in another, and asked for the tent in a third. When the database was back, he pressed again."
+expected = "The page did not load, and the press has no answer. The tent can be requested all the while. Later there is one reservation of the drill."
+
+[[checks]]
+name = "One notification"
+test = "test_browser.py::test_one_notice_is_read_and_the_page_stays"
+done = "In Chrome, with 25 unread notifications of three items, each with an N-1 of its own. Ana marked the fifth as read. Then she loaded the second page, a new one arrived, and she pressed Mark these as read."
+expected = "One press marks exactly one, and nothing moves. The second press marks exactly those on the page. The new one stays unread."
+pictures = ["one-notice-read-phone"]
+
+[[checks]]
+name = "A listing killed in the middle"
+test = "test_shards.py::test_a_listing_that_died_between_the_databases_is_finished_by_its_key"
+done = "A listing got its number from people and died before or after the shard had saved it. The same key was sent three times, once with other listings in between."
+expected = "One item. If it was not saved and others have been listed since, it gets a new number."
+
+[[checks]]
+name = "From the database of Challenge 12"
+test = "test_split.py::test_every_row_arrives_in_its_place"
+done = "A database that Challenge 12 left was brought into people and two shards, and every row was compared."
+expected = "Every row arrives, in the shard of its item."
+
+[[checks]]
+name = "The wrong clock"
+test = "test_split.py::test_a_copy_with_the_wrong_clock_does_not_start"
+done = "A copy was started without --demo at the database of a demo, and with --demo at real data."
+expected = "It says why, does not start, and has ended within 10 seconds. The real data stays real."
+
+[[checks]]
+name = "A question right after a kill"
+test = "test_container.py::test_the_door_answers_a_question_right_after_a_kill"
+done = "15 times a copy was killed. Nobody asked for a moment, and then six questions came through the door."
+expected = "All are answered. Whoever comes to the dead copy first waits 0.3 seconds longer."
+
+[[checks]]
 name = "5 seconds behind, and the new booking is there"
 test = "test_container.py::test_with_the_replica_5_seconds_behind_a_new_booking_shows_at_once"
-done = "Seven containers. The replica was set 5 seconds behind, and there was no limit on its age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
+done = "Ten containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
 expected = "All six answers have the booking. The replica gets it about 5 seconds later."
 
 [[checks]]
 name = "The same with the replay paused"
 test = "test_container.py::test_with_the_replay_paused_too"
-done = "The replica got everything and repeated nothing. Ben borrowed three drills, and asked six times after each."
+done = "The replicas got everything and repeated nothing. Ben borrowed three drills, and asked six times after each."
 expected = "The same, three times."
 
 [[checks]]
 name = "That check can fail"
 test = "test_replica.py::test_that_test_without_the_number"
-done = "Two copies, the replica 5 seconds behind, and a program that never compares the number of the member's changes. Ben booked and asked for his lists for 6 seconds."
+done = "Two copies, the replicas 5 seconds behind, and a program that never compares the number of the member's changes. Ben booked and asked for his lists for 6 seconds."
 expected = "The booking is missing in most answers from the replica. This shows that the checks above can fail."
 
 [[checks]]
 name = "What two people read"
 test = "test_browser.py::test_ben_reads_his_own_change_while_the_replica_stands_still"
-done = "In Chrome, while the replica stood still. Ben cancelled his reservation, and then both opened Activity. Ana also opened Notifications and the page of her drill. Then the replica caught up, and she opened Activity again."
+done = "In Chrome, while both replicas stood still. Ben cancelled his reservation, and then both opened Activity. Ana also opened Notifications and the page of her drill. Then the replica caught up, and she opened Activity again."
 expected = "Ben reads his change at once. Ana's Activity does not have it yet, but her notification and the page of the drill are right. Later her Activity has it too."
 
 [[checks]]
@@ -57,13 +167,13 @@ expected = "It never shows R-1 as the last one, and never a wrong time. As long 
 [[checks]]
 name = "Every kind of own change"
 test = "test_replica.py::test_every_kind_of_own_change_shows_at_once_while_the_replica_stands_still"
-done = "While the replica stood still, Ana renamed an item and listed one, and Ben requested, withdrew, and changed his name. After each, the member looked at the other copy too, and somebody else got what the replica had. Before each change the replica was let go until it had the one before."
-expected = "The member sees all five at once. The other one sees none of them yet."
+done = "While the replica stood still, Ana renamed an item and listed one, and Ben requested, withdrew, and changed his name. After each, the member looked at the other copy too, and it was looked up what the replica had. Before each change the replica was let go until it had the one before."
+expected = "The member sees all five at once. The replica has none of them yet. The new name is in people, which has no replica."
 
 [[checks]]
 name = "Random steps"
 test = "test_replica.py::test_random_changes_and_a_replica_that_stops_and_goes"
-done = "4 runs of 150 random steps, while the replica stopped and went on. After each step five lists were compared with what was right at each moment since it stopped."
+done = "4 runs of 150 random steps, while the replicas stopped and went on. After each step five lists were compared, for each shard, with what was right there at each moment since they stopped."
 expected = "Many lists are behind, and none lacks a change of its own reader."
 
 [[checks]]
@@ -82,12 +192,12 @@ expected = "No answer is 5 seconds old."
 name = "Too old"
 test = "test_replica.py::test_too_far_behind_and_the_main_one_reads_again"
 done = "A limit of half a second. The replica stood still after a change of Ana, and Cal searched at once and 0.6 seconds later."
-expected = "At first the replica answers him, and later the main one."
+expected = "At first the replica answers him, and later the shard itself."
 
 [[checks]]
 name = "Pages from both in turn"
 test = "test_replica.py::test_a_walk_that_changes_between_the_two"
-done = "4 walks through all items and through Activity. Each page came from one of the two databases, by chance, and items were listed and changed between the pages."
+done = "4 walks through all items and through Activity. Of each page, each shard gave its part itself or let its replica give it, by chance, and items were listed and changed between the pages."
 expected = "No item twice, and none missing that was there at the start."
 
 [[checks]]
@@ -97,21 +207,21 @@ done = "Ana and Ben made 400 changes to 20 items, in 20 threads at two copies."
 expected = "All are counted, and no two wait for each other for ever."
 
 [[checks]]
-name = "The replica stopped or frozen"
+name = "Both replicas stopped or frozen"
 test = "test_container.py::test_without_the_replica_everything_goes_on_and_it_catches_up"
-done = "The container of the replica was stopped, or frozen, for 12 seconds. Cal asked for his past borrowings all the time, and Ben borrowed a drill. The check with the 400 rounds has the race during the same faults."
-expected = "No answer fails, and a few take half a second longer. Afterwards the replica catches up."
+done = "The containers of both replicas were stopped, or frozen, for 12 seconds. Cal asked for his past borrowings all the time, and Ben borrowed a drill."
+expected = "No answer fails, and a few take longer than 0.4 seconds. Afterwards the replicas catch up."
 
 [[checks]]
-name = "One copy reaches only the replica"
+name = "One copy reaches only the replicas"
 test = "test_replica.py::test_a_copy_that_reaches_only_the_replica_says_so"
-done = "The line between one of two copies and the main database was cut. Its line to the replica was still there. Ben asked it for the items, the drill, his activity, his past borrowings and his account, and then asked the other copy."
-expected = "503 with a sentence, and nothing from the replica. The other copy answers all of it. When the line is back, so are the answers, and Ben is still signed in."
+done = "The line between one of two copies and the main databases was cut, once to all three and once only to people. Its lines to the replicas were still there. Ben asked it for the items, the drill, his activity, his past borrowings and his account, and then asked the other copy."
+expected = "503 with a sentence, and nothing from the replicas. The other copy answers all of it. When the line is back, so are the answers, and Ben is still signed in."
 
 [[checks]]
-name = "The main one stopped"
+name = "A shard stopped, and its replica"
 test = "test_container.py::test_the_main_one_stops_and_nobody_takes_over"
-done = "The container of the main database was stopped. The replica was asked for the number of bookings and told to delete something. Ben asked the product for the items, his activity and his past borrowings."
+done = "The container of shard 2 was stopped. Its replica was asked for the number of bookings and told to delete something. Ben asked the product for a drill of that shard."
 expected = "The replica has every booking and refuses the change. The product says 503, and nobody takes over."
 
 [[checks]]
@@ -141,7 +251,7 @@ expected = "New within 5 seconds. This is the worst case."
 [[checks]]
 name = "Booking without the cache"
 test = "test_container.py::test_every_round_has_one_winner_whatever_happens"
-done = "400 rounds with three people through the door, ten times. In the middle of the race nothing happened, or the replica was stopped or frozen for 4 seconds, or the cache was stopped, frozen or started again, or a copy was stopped, killed or frozen, or the database started again."
+done = "400 rounds with three people through the door, once for each fault. In the middle of the race nothing happened, or people or a shard started again, or a bucket moved three times, or a replica was stopped or frozen for 4 seconds, or the cache was stopped, frozen or started again, or a copy was stopped, killed or frozen."
 expected = "One winner in each round, nothing promised twice, and nothing told that was not saved. Asked again counts how often a person got no answer from the door and repeated the request with the same key."
 
 [[checks]]
@@ -227,7 +337,6 @@ name = "A saved change, and a screen that is too fast"
 test = "test_browser.py::test_a_change_that_was_saved_is_said_even_if_the_next_screen_is_too_fast"
 done = "Ana had one request left, and pressed Paused."
 expected = "The message says that it is saved. Only the screen below says too fast, and Try again shows it later."
-pictures = ["screen-too-fast-phone"]
 
 [[checks]]
 name = "A reload that is too fast"
@@ -246,7 +355,6 @@ name = "What the page asks by itself"
 test = "test_browser.py::test_a_refused_check_of_a_time_is_no_red_message"
 done = "Ben had no request left and chose two times. The page asked if they are free, and for the count, and got neither. Then he pressed Send request, and once more after the seconds in the sentence."
 expected = "No message at the top before he presses anything, and the old count stays. Then yellow, and at last one reservation."
-pictures = ["too-fast-phone"]
 
 [[checks]]
 name = "An account that was made"
@@ -287,7 +395,7 @@ expected = "All 50 are answered."
 [[checks]]
 name = "The test of Challenge 9, turned round"
 test = "test_twice.py::test_every_round_has_one_winner"
-done = "Three copies of the program ran on one database. Ben, Cal and Dan each asked another copy for the same drill in the same moment, for 100 drills. Then the database and the three logs were read."
+done = "Three copies of the program ran on people and two shards. Ben, Cal and Dan each asked another copy for the same drill in the same moment, for 100 drills. Then the databases and the three logs were read."
 expected = "One winner in every round. No drill is promised twice, nobody was told Confirmed without being saved, and the logs agree with the answers."
 
 [[checks]]
@@ -333,28 +441,16 @@ done = "In Chrome, through the door: Ben signed in, b was killed, he opened ever
 expected = "No failed screen, one reservation, and he is still signed in."
 
 [[checks]]
-name = "A question right after a kill"
-test = "test_container.py::test_the_door_answers_a_question_right_after_a_kill"
-done = "15 times a copy was killed. Nobody asked for a moment, and then six questions came through the door."
-expected = "All are answered. Whoever comes to the dead copy first waits 0.3 seconds longer."
-
-[[checks]]
-name = "No database, seen from outside"
-test = "test_container.py::test_without_a_database_the_product_says_so_and_comes_back"
-done = "The container of the database was stopped, and the list of items was asked for, and files of the page 15 times. Then the database was started again, and nothing else."
-expected = "503 with a sentence, and the files of the page still come. Then the answer is there, and Ben is still signed in."
-
-[[checks]]
-name = "No database, seen from the page"
+name = "No people, seen from the page"
 test = "test_browser.py::test_the_page_without_a_database"
-done = "The database of one copy refused every connection. Ben pressed Send request in one tab, and loaded My borrowing anew in another. Then the database was there again."
-expected = "After 3 seconds he reads that the page still waits, and after four tries No answer. The other tab says that the page did not load, and shows no sign-in form. When the database is back, Try again shows the screen, and the same press sends the same key: one reservation."
-pictures = ["still-waiting-phone", "page-failed-phone"]
+done = "people refused every connection, and both shards were there. Ben pressed Send request in one tab, and loaded My borrowing anew in another. Then the database was there again."
+expected = "After 3 seconds he reads that the page still waits, and after four tries No answer. The other tab says that the page did not load, and shows no sign-in form. When people is back, Try again shows the screen, and the same press sends the same key: one reservation."
+pictures = ["page-failed-phone"]
 
 [[checks]]
 name = "A restart"
 test = "test_container.py::test_the_data_outlives_every_container_but_not_the_volume"
-done = "Ana listed an item. All seven containers were killed, removed and started again. Then everything was started again after down, and after down -v."
+done = "Ana listed an item. All ten containers were killed, removed and started again. Then everything was started again after down, and after down -v."
 expected = "There, there, and gone."
 
 [[checks]]
@@ -406,24 +502,6 @@ done = "Ben missed a pickup. Three copies swept at the same moment, 20 times."
 expected = "Each notification arrives once."
 
 [[checks]]
-name = "Moving"
-test = "test_move.py::test_every_value_arrives"
-done = "A file of Challenge 8 and one of Challenge 9 were moved into an empty database, and every value of every table was compared."
-expected = "Every row is there, with the same values."
-
-[[checks]]
-name = "A file that breaks a rule"
-test = "test_move.py::test_a_file_that_breaks_a_rule_does_not_arrive_at_all"
-done = "A reservation was copied inside the old file, so that one time was promised twice. Then the file was moved."
-expected = "The constraint refuses it, and no row of any table is there."
-
-[[checks]]
-name = "The wrong clock"
-test = "test_move.py::test_a_copy_with_the_wrong_clock_does_not_start"
-done = "A copy was started without --demo at the database of a demo, and with --demo at real data."
-expected = "It says why, does not start, and has ended within 10 seconds. The real data stays real."
-
-[[checks]]
 name = "The page's files"
 test = "test_container.py::test_every_copy_serves_the_same_page"
 done = "Every file under web/ was asked for at a, b and c inside the network, and six times through the door, and compared with the folder. Copies b and c were also asked with the ETag that a had given."
@@ -433,7 +511,7 @@ expected = "The same bytes and the same ETag everywhere, and the answer 304 to t
 name = "One command"
 test = "test_container.py::test_one_command_starts_everything_on_a_new_machine"
 done = "The folder was copied to a new place, our image was removed, and the one command ran with a PATH on which there was only docker. Then Ana signed in at the door."
-expected = "She reads her drill. Only the door and the database are open, and on 127.0.0.1 only."
+expected = "She reads her drill. Only the door and the three databases are open, and on 127.0.0.1 only."
 
 [[checks]]
 name = "The door uses all copies"
@@ -685,7 +763,7 @@ expected = "10:00 in Detroit and 9:00 in Chicago, on both pages."
 name = "A second search"
 test = "test_cache.py::test_a_second_search_asks_nothing"
 done = "One person searched for a drill, then four more people asked for the same, some in capitals and one of them from another area."
-expected = "The database is asked once for each area, and no item is opened."
+expected = "Each of the two shards is asked once for each area, and no item is opened."
 
 [[checks]]
 name = "Bookings from a list that never changes"
@@ -771,6 +849,11 @@ name = "The name operator"
 test = "test_accounts.py::test_nobody_takes_the_name_operator_later"
 done = "Ana changed her name in her profile to operator and to Product, and to the words that the history shows for them."
 expected = "Each is refused, and she is still called Ana. In the history these names stand for whoever is no member."
+[[checks]]
+name = "No people, seen from outside"
+test = "test_container.py::test_without_people_the_product_says_so_and_comes_back"
+done = "The container of people was stopped, and both shards were there, and the list of items was asked for, and files of the page 15 times. Then people was started again, and nothing else."
+expected = "503 with a sentence, and the files of the page still come. Then the answer is there, and Ben is still signed in."
 
 [[checks]]
 name = "At least one hour"

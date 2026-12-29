@@ -251,7 +251,7 @@ def test_items_listed_at_once_get_different_codes(new_database, eager):
 
 
 def test_no_hour_and_no_pickup_code_is_lost(new_database, eager):
-    database = new_database()
+    database = new_database().people
     clock, new_code = DemoClock(database, FRIDAY_10AM), demo_codes(database)
     codes = at_once(*[lambda: (clock.advance(MINUTE), new_code())[1]] * 100)
     assert clock.now() == FRIDAY_10AM + 100 * MINUTE

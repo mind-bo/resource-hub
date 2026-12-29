@@ -1,4 +1,4 @@
-"""Which database reads this list? The replica repeats the main one, and may be a moment behind it. It never decides."""
+"""Which database reads this list? Each shard has a replica that repeats it, a moment later. It never decides."""
 from collections.abc import Callable
 from time import monotonic
 
@@ -7,7 +7,6 @@ import psycopg
 from database import Database, Unreachable
 from lists import Lists
 from log import note
-from models import NotFound
 
 LEAVE_ALONE = 5         # seconds without a question, after one that got no answer
 
@@ -40,13 +39,11 @@ class Replica:
         if not why:
             try:
                 answer = make(self.replica)
-                note("read", where="replica", age=0 if there["complete"] else round(there["age"], 1))
+                note("read", database=self.main.database.name, where="replica", age=0 if there["complete"] else round(there["age"], 1))
                 return answer, there["complete"]
-            except NotFound:                # perhaps it is only not there yet
-                why = "not there"
             except (Unreachable, psycopg.Error):
                 why = "gave up"
-        note("read", where="main", why=why)
+        note("read", database=self.main.database.name, where="main", why=why)
         return make(self.main), True
 
     def _how_far(self, who: str) -> dict | None:

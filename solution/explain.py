@@ -45,20 +45,28 @@ def step(line: dict) -> str:
             return f"Redis did not answer ({error}), so go on without it"
         case {"event": "cache-back"}:
             return "Redis answers again"
-        case {"event": "read", "where": "replica", "age": age}:
-            return "read from the replica, which had everything" if not age else f"read from the replica, {age} s behind at most"
-        case {"event": "read", "why": why}:
-            return "read from the main database, because the replica " + {
+        case {"event": "read", "database": shard, "where": "replica", "age": age}:
+            return f"read from the replica of {shard}, " + ("which had everything" if not age else f"{age} s behind at most")
+        case {"event": "read", "database": shard, "why": why}:
+            return f"read from {shard} itself, because its replica " + {
                 "own change": "did not have this member's last change", "too old": "was too far behind",
-                "away": "did not answer", "gave up": "gave up on the question", "not there": "did not know that"}[why]
+                "away": "did not answer", "gave up": "gave up on the question"}[why]
+        case {"event": "moved", "database": shard, "bucket": bucket}:
+            return f"{shard} no longer has bucket {bucket}, so ask every shard which it has"
+        case {"event": "shard-away", "database": shard}:
+            return f"{shard} did not answer, so go on without it"
+        case {"event": "shard-back", "database": shard}:
+            return f"{shard} answers again"
+        case {"event": "missing", "buckets": buckets}:
+            return f"no answer about {buckets} of 1,000 buckets, so the list says that it lacks some items"
         case {"event": "replica-away"}:
             return "the replica did not answer, so go on without it"
         case {"event": "replica-back"}:
             return "the replica answers again"
         case {"event": "searched", "lines": lines}:
             return f"the database found {lines} lines"
-        case {"event": "began"}:
-            return "got a connection and began a transaction"
+        case {"event": "began", "database": database}:
+            return f"got a connection to {database} and began a transaction"
         case {"event": "loaded", "item": item, "locked": locked}:
             return f"has {item} to itself, and made its desk" if locked else f"made the desk of {item} to look at"
         case {"event": "key", "repeated": repeated}:
@@ -170,6 +178,8 @@ def summary(log: list[dict]) -> str:
                     + (f"  {target}: {'met' if faster_than(times, 0.95) < target else 'MISSED'}" if target else ""))
     if looked := [line["kept"] for line in log if line["event"] == "cache"]:
         text += ["", f"Found in the cache: {sum(looked):,} of {len(looked):,}, so {len(looked) - sum(looked):,} times the database was asked"]
+    if booked := Counter(line["database"] for line in log if line["event"] == "began"):
+        text += ["", "Transactions: " + ", ".join(f"{count:,} in {database}" for database, count in sorted(booked.items()))]
     if read := [line for line in log if line["event"] == "read"]:
         where = Counter(line.get("why", "replica") for line in read)
         text += ["", f"Lists read from the replica: {where.pop('replica', 0):,} of {len(read):,}. From the main one: "

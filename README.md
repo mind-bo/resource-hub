@@ -1,505 +1,512 @@
-# Challenge 12 — Read Replicas
+# Challenge 13 — Sharding
 
-**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,110 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
+**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,144 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
 
-**Other branches:** Before this: `challenge-11-redis-cache`. Next: `challenge-13-sharding`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
+**Other branches:** Before this: `challenge-12-read-replicas`. Next: `challenge-14-task-queues`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
 
 Run every command on this page in the folder `solution`.
 
 ## Problem
 
-After Challenge 11, three copies of the program and one cache stand in front of one database. The cache helps when many people want the same thing. But people mostly want different things, and then every question reaches Postgres. In the load of Challenge 11, with 200 people, the cache could answer only about 2 of 100. The database spent 82 seconds of processor time on one minute of visitors, and nearly all of it went into searches. Bookings were a small part.
+Challenge 12 took nine tenths of the reading off the main database, and none of the writing. Every booking still goes to one database, and every replica must repeat every one of them. Ten replicas would mean ten machines that each do all the writing. And each of them holds all the data, so the day the data no longer fits on one machine, it fits on none of them.
 
-A fourth copy of the program does not help, because the copies are not what is busy. A second database with the same data would help, as somebody could then search there while others book here. But two databases with the same data brings back the fear of Challenge 9: which one is right?
+To divide writing and data, we must divide the items: some live in one database, some in another. A database that holds a part of the items is called a **shard**.
 
-So this challenge adds one database and one idea. The second database repeats what the first one did, a moment later. It may only be read. **For every read, we decide whether "a moment ago" is good enough**, and there is one person for whom it never is:
+**Does ResourceHub need this? No, and it is better to say so first.** Our large catalog has 100,000 items and a million past reservations. It fits into memory, and one Postgres needed 82 seconds of processor time for a minute with 200 people, on a computer that has 240 to give. A larger machine is the right answer for a long time, because it costs one evening, and sharding costs something every day after. The time for shards comes when the largest machine that you can sensibly rent is busy with writing alone, or when a backup, a new index or a move to another machine takes longer than you can wait. For a product like ours that would be many millions of items and thousands of bookings a second. You build it here on purpose, on two small shards, to see what it asks of a design.
 
-- Ben books a drill. He opens Activity a second later. If the answer comes from the second database, his booking may be missing.
-- He thinks that it failed, and books again.
-
-That is worse than a slow page. So the PRD demands it: "make sure members always see their own changes".
-
-Phase 4 begins here. It is about more people, more items, and parts that fail.
+One thing has been true since Challenge 1: **each item is decided on its own.** The desk of EQ-1001 has never looked at another item. In 3 this became a lock per item, in 5 and 10 a transaction per item. Here it pays once more, because whatever a booking needs can be in one place.
 
 ## Product
 
-A member sees no new screen and no new sentence. For whoever runs the product:
+A member sees one new sentence, and a button for each notice. For whoever runs the product:
 
 | Command | What it does |
 |---|---|
-| `docker compose up --build` | starts seven containers now: `replica` is new |
-| `docker compose exec replica psql -U resourcehub` | look into the second database. It refuses every change |
-| `docker compose stop replica`, `start replica` | take it away and bring it back. Nothing else stops |
-| `REPLICA_MAY_LAG=1000 docker compose up -d` | how many seconds behind it may be before we stop using it. The usual is 4 |
-| `python explain.py *.log` | also says how many lists the replica read, and why it did not read the others |
+| `docker compose up --build` | starts ten containers now: `people`, `shard1`, `shard2` and `replica1`, `replica2` instead of `db` and `replica` |
+| `python split.py OLD_URL` | brings the database of Challenge 12 over, and counts every row |
+| `python move_items.py` | which shard has which buckets, and how many items? |
+| `python move_items.py 1 1` | moves bucket 1 with all its items to shard 1, while people go on booking |
+| `python move_items.py --finish` | only finishes a move that was stopped halfway |
+| `python explain.py *.log` | also says how many transactions each database had |
+
+`DATABASE_URL` and `REPLICA_URL` become `PEOPLE_URL`, `SHARD_URLS` and `REPLICA_URLS`. The last two are lists, with shard 1 first.
 
 ### The strict rules
 
-1. **The replica never decides (BR-14).** Reserving, approving and handing over use the main database only.
-2. **Members see their own changes at once,** at every copy and on every device, however far the replica is behind.
-3. **Other people's changes may be missing for up to 4 seconds** in searches, Activity and past borrowings.
-4. **If the replica is further behind than that, stopped or silent, the main database reads,** and nobody gets an error.
-5. **A confirmation never waits for the replica.**
-6. **Only a complete answer goes into the cache.** What the replica made while it was behind is shown once and not kept.
+1. **An item and everything about it are in one shard:** its availability, reservations, loans, checks, issues and activity, and each request key with its first result.
+2. **Each booking is one transaction in one shard.** Nothing that decides may need two databases.
+3. **A shard refuses what is not its own.** It says so itself, in the same transaction, whatever the copy believes.
+4. **A move loses nothing and doubles nothing,** also if the tool is killed at any point. Running it again finishes the move or repeats it.
+5. **A list shows every item exactly once, or says that some are missing.** If a shard does not answer, the page says: `Some items cannot be reached right now, so a list may lack them.` If a list has no line at all then, the page does not say that you have nothing.
+6. **If a shard is away, only its own items wait.** They get the 503 of Challenge 10. All others can be booked.
+7. **Members see their own changes at once,** as in Challenge 12. That is now asked in every shard.
+8. **A new item never appears below one that somebody has already seen** (Challenge 10), although its number and its row are now in two databases.
 
 ### What this delivers
 
-The PRD lists no new FR for this challenge. It keeps QR-05 (a change shows in search in under 5 seconds) and BR-14 true with a second database, and adds to QR-06, because the replica is one more supporting part that may fail. It is the first of the seven steps to milestone M5.
+The PRD lists no new FR for this challenge. The work is to "split the data by item, keeping everything about an item together". BR-04 (no two promises for one moment), BR-11 (a request twice has one result), BR-12 (what was confirmed survives) and BR-14 stay true with three databases. QR-06 gets a stricter reading: a part of the *data* can now be away while the rest goes on. It is the second step to milestone M5.
 
 ## Programming
 
-The thinking order stays the same: **run-time first** (data, process, infrastructure), then **compile-time** (models, libraries).
+The thinking order stays the same: **run-time first** (data, process, infrastructure), then **compile-time** (models, libraries). In this challenge, that order matters more than ever. Decide on paper what lives where, then how a request finds it, then what one booking touches, then how a list is put together, and last how something moves.
 
 ### Run-time — What's Actually Happening
 
-![Ben sends a POST that books EQ-1001 and a moment later opens his activity. Cal searches for a drill. Both go through the door to three identical copies of the program. Inside copy a, before a list is read, two questions are asked for this member: has the replica their last change, and is it at most 4 seconds old? If both are true the replica reads, otherwise the main database. The container db holds the one truth, with R-1 Confirmed and the counter changes of M-102 at 7. Its log goes line by line to the new container replica, which holds the same tables a moment ago, with the counter still at 6. So Ben's list comes from the main database and his booking is there, and Cal's search comes from the replica and may be up to 4 seconds old. The cache keeps an answer only if nothing was missing in it. Nobody waits for the replica.](./diagram.png)
+![Ben sends a POST that books EQ-1001. Cal searches for a drill. Both go through the door to three identical copies. Inside copy a, a new part called Shards works out that 1001 modulo 1000 is bucket 1, and remembers that bucket 1 is in shard 2. One green line goes from there to the new container shard2, which has the odd buckets and holds the drill with its windows, R-1 Confirmed, the request key, its activity and its notices. The container shard1 has the even buckets, with the tent and everything about it. Each shard has its own replica, which repeats it a moment later and answers lists only. The new container people holds members, sessions and the last item number given out, and decides no booking. A second new part, AllLists, asks every shard for 21 lines, sorts them and shows the first 20, and counts the answer only if every bucket answered exactly once. The cache keeps an answer only if every shard gave its part. If shard2 stops, the tent can still be booked, and lists lack the drill and say so.](./diagram.png)
 
 Each container stands for a machine. Everything runs on your own computer, and separate machines were not tested. The inside of a copy is as shown in Challenge 8.
 
 #### Data
 
-Two words first, because "copy" is already taken. In this project, a **copy** is one of the three running programs a, b and c. The second database is called the **replica**, and the first one is the **main database**.
+**What lives where?** Ask of every table: does a row belong to one item?
 
-**What does the main database send?** Not our SQL, and not whole tables. Before Postgres changes a table on the disk, it writes what it is about to do into a file that only grows at its end, the **write-ahead log**. A commit is done when its line in that file is on the disk. If the machine dies, Postgres reads the file at the next start and does everything again. You have relied on this since Challenge 10.
-
-A replica uses the same file for a second purpose. It gets the log over the network and repeats every line, as if it were always starting again after a crash. This is called **streaming replication**. So the replica holds the same tables, indexes and rows, in the same order of commits. What was one transaction on the main one appears as one transaction on the replica: a reservation never shows there without its notifications.
-
-**The new data is one number per member.** The table `counters` of Challenge 10 holds it, so there is no new table:
-
-```
-          name          | last
-------------------------+------
- changes of M-101       |    2
- changes of M-102       |    2
- items                  | 1002
-```
-
-Whenever Ben changes something, `changes of M-102` goes up by one *in the same transaction*. So the number travels to the replica together with the change. If the replica says 2 and the main one says 2, the replica has everything that Ben ever did.
-
-**Who reads what?**
-
-| Read | From | Why |
+| Database | Tables | Why |
 |---|---|---|
-| Everything inside a booking, approval or handover | main | it decides |
-| Sessions and wrong sign-ins | main | a person who has just signed out must be out |
-| An item's page, "is this time free?" | main | the next click is a booking, and it is a cheap read by key. So a kept page is always complete |
-| My borrowing, My equipment, Incoming requests, disputes, notifications | main | people act on them, and they are short |
-| A search that is not in the cache | replica | the expensive part, and a booking checks again anyway |
-| Activity and past borrowings | replica | they only grow, and nobody decides by them |
+| `shard1`, `shard2` | items, availability, reservations, loans, checks, issues, activity, first results, reminders sent, notifications, the counters `changes of M-102`, and `buckets` | each row belongs to one item, or counts what happened in this shard |
+| `people` | members, sessions, wrong sign-ins, the last number of items and members, the request keys for listing, the demo clock | belongs to a person, or is needed before there is an item |
 
-The last two rows are the "browsing and history" of the PRD.
+Both shards have the same tables, with both guards of Challenge 10 in each.
+
+Notifications were a real question. A notice belongs to a member, and members are in `people`. But it must be saved in the same commit as the change that it tells about, and one commit is one database. So it lives with the item. Its number is counted per item now, as with R-1.
+
+**Which shard has an item?** Three ways:
+
+| Way | What happens when a third shard comes |
+|---|---|
+| item number modulo number of shards | two of three items must move, because `% 3` gives another answer than `% 2` |
+| a row for each item: "EQ-1001 is in shard 2" | nothing has to move. But the list is as long as the catalog, and must be read before every booking |
+| a fixed number of **buckets**, and a short note where each one is | a third of the buckets move, and the note has 1,000 lines, whatever the size of the catalog |
+
+We take the third. A **bucket** is a group of items that always stay together: `bucket = item number % 1000`, which is simply the last three digits. EQ-1001, EQ-2001 and EQ-57001 are in bucket 1 for good. What can change is where bucket 1 is. At the first start, the buckets go round the shards, so shard 1 has the even ones and shard 2 the odd ones.
+
+**Why 1,000?** A choice made here, and measured. We began with 64. With the large catalog, a bucket then had 1,563 items with 158,000 other rows, and moving it took 5 seconds. That is longer than a booking waits, so people were refused. With 1,000 buckets, a bucket has 100 items and moves in 0.6 seconds. The number can never change later, since almost every item would then belong to another bucket.
+
+**Who knows where a bucket is?** The shards themselves. Each has a table `buckets` with one row for each bucket that it owns:
+
+```
+ bucket | moving_to
+--------+-----------
+      1 |
+      3 |
+      5 |
+    ...
+```
+
+Every copy asks all shards at its start and remembers the answers. This memory may be old, and like the cache it never decides.
 
 #### Process
 
-**A change** is as before, with one more row:
+**A booking** of EQ-1001, step by step:
 
-```
-Ben ──► door ──► copy a ── lock, load, decide ────────────► main:    R-1 saved
-                        ── changes of M-102 = 7, COMMIT ──► main:    on its disk
-Ben ◄───────────────────   200 Confirmed, and only now
-                                                            main ──log──► replica, a moment later
-```
+1. The copy finds out who asks, from `people`, as always.
+2. `1001 % 1000 = 1`, and it remembers: bucket 1 is in shard 2.
+3. It begins a transaction in shard 2 and asks: *is bucket 1 yours?* That question locks the row of the bucket, together with others (`FOR SHARE`). Many bookings can hold it at the same time.
+4. It locks the item, builds the desk, decides, saves, and commits. This is Challenge 10, unchanged.
 
-The main database does not ask whether the replica has got it. This is **asynchronous** replication. The other way is **synchronous**: a commit then waits until the replica has it too. That would cost every booking a trip to a second machine, and if the replica stopped, all bookings would stop with it. We chose asynchronous, and it has a price: if the machine of the main database burns down, the last few commits may not have reached the replica, although people were told "Confirmed". A restart loses nothing, so BR-12 holds.
+Nobody can take the bucket away between step 3 and the commit, because the mover wants the same row for itself (`FOR UPDATE`), and must wait.
 
-**A read** goes through five steps:
+**If the memory is old,** the answer at step 3 is no. The copy rolls back, having done nothing, asks every shard which buckets it has, and goes to the right one. So an old memory costs a detour, and not a wrong booking.
 
-1. The copy finds out who asks, from the main database, as always.
-2. It asks the main database for this member's number, and for the place where its log ends now.
-3. It asks the replica three things. Is your number for this member as high? Have you repeated the log up to that place? If not, when was the last commit that you have?
-4. Number too low, or too old: the main database reads the list. Otherwise the replica does.
-5. The list goes out. It goes into the cache too, if the replica had everything at step 3.
+![A row of small boxes stands for the 1,000 buckets, white ones in shard 1 and yellow ones in shard 2. EQ-1001 is in bucket 1 for good. If a third shard comes, 333 of 1,000 buckets move there; with 1001 modulo 3, two of three items would move. Below, bucket 1 moves from shard 2 to shard 1 in five steps. 1, lock it: the mover holds the row of bucket 1, so new bookings of its items wait and those of other buckets go on. 2, copy the rows into tables called arriving in shard 1, where no question looks. 3, give it away: shard 2 deletes the rows and notes "to 1" in one commit. 4, take it: shard 1 puts the rows into its real tables and owns bucket 1, in one commit, and bookings go on. 5, shard 2 forgets the note. If the mover is killed before the commit in step 3, nothing has happened. After it, nobody has bucket 1 and its items wait. After step 4, shard 1 goes on. Running it again finishes it or repeats it. At the bottom, copy b still remembers shard 2, is told no, asks all shards, and goes to shard 1. Ben's booking touches one transaction in shard 1: the bucket, the item, its reservation, activity, key and notices.](./concept.png)
 
-![A time axis. On the main database, a commit saves R-1 of Ben and in the same transaction sets changes of M-102 to 7. The same commit is 3 seconds on its way in the log. Until then the replica has no R-1 and says 6, after that it has both. One second after the commit Ben opens his activity: 7 at the main one, 6 at the replica, so the main database reads and R-1 is there. Cal searches in the same second: he changed nothing lately, his numbers are equal, the replica is 3 seconds old and 4 are allowed, so the replica reads and the drill still looks free. After 4 seconds Ben looks again: 7 and 7, and the replica reads. Below: if Cal books that drill, the main database refuses, since an old list can never decide. If the replica is 5 seconds behind, the main database reads for everybody. If the replica stops or hangs, the main database reads every list, and one request in 5 seconds tries again. If the main database stops, nobody takes over.](./concept.png)
+**A list** has to ask everybody. "All drills" needs 20 lines, and the first 20 could all be in one shard:
 
-**Why is the replica behind at all?** The log line must cross the network, be written there, and be repeated. That took 0.3 milliseconds here, on one computer. It takes longer when the network is slow or the replica is busy, and it takes for ever when the replica stands still. The delay is called **lag**. You cannot promise a small one. You can only notice a large one, which is what steps 2 and 3 do.
+1. Ask each shard for its first 21 lines after the place where the last page ended.
+2. Put the up to 42 lines in order, show the first 20, and keep the last one as the next place.
 
-**Two questions, because they protect two people.** The number protects Ben from missing his own change, and it is exact at any lag. The age protects Cal from a search that is older than QR-05 allows. A single rule would not do. By age alone, Ben could miss his booking for 4 seconds. By number alone, Cal could look at yesterday's drills whenever replay has stopped.
+A place names the last line that was seen (Challenge 7), and it means the same in every shard. So pages have no repeats and no gaps. Names of people are looked up in `people` afterwards, with one question for the whole page.
 
-**How do we know the age without comparing two clocks?** The replica names the time of the last commit that it has repeated, and that time was written by the main database. The main database says what time it is now. Both come from one clock. The result is "at most this old": in a quiet hour the last commit can be long ago, and the moment something new is on its way, the replica looks older than it is. Then the main one reads, which is never wrong. If the replica has the whole log, it is not old at all, whatever the time says.
+A bucket may move while we ask. Shard 1 answers before it has the drill, shard 2 after it gave the drill away, and the list would lack an item that exists. So each shard says, from the same moment as its lines, **which buckets it had**. The answers count only if all 1,000 buckets are there exactly once. If not, we ask again. The check is needed: without it, 85 of 300 answers were wrong in a test where one bucket went to and fro.
 
-**And the cache?** Challenge 11 promised that a page under version `365f` was read after the commit that made that version. A replica that is behind breaks this promise quietly: Ana renames her drill, Cal searches under the new version, the replica answers with the old name, and that answer would be kept as if it were new. A second later the replica has caught up, Ana searches, and the cache hands her the old name. We built exactly this fault, and the test caught it.
+**A move** has five steps, drawn above. The heart of it is step 3. Two databases cannot commit together, so one commit has to be *the* decision. It is the one in the old shard: before it, the old shard owns the bucket and the copies in the new one mean nothing. After it, the bucket belongs to the new shard, even if that one has not noticed yet. For the moment in between, nobody has the bucket, and its items wait. We chose this over the other order, in which both could have it for a moment.
 
-So `make` now says whether its answer is complete, and the cache keeps only those. The rule of Challenge 11 is true again, word for word. It also keeps the ages from adding up. A kept answer was complete when it was read, and ends after 4 seconds. An answer from a replica that is behind is up to 4 seconds old, and is not kept. Nothing is ever 4 plus 4.
-
-**Pages of a list.** Page 1 may come from the replica and page 2 from the main database. This works because a place names the last line that you saw and not its number (Challenge 7). No line comes twice, and what was there when you began is not skipped. An item listed in the last seconds may be missing at the end, as if it had come during the walk.
+**There is no two-phase commit.** Postgres could do it: both databases promise first, and then both commit. But if the program dies between promise and commit, the locks stay in both databases until somebody comes and decides. We would need it only if one booking touched two shards, and none does.
 
 #### Infrastructure
 
 ```
-        ┌─────────────────────────────────────────────────────────────────────────┐
-        │                       Your Machine + OS + Docker                        │
-        │            ┌─ network ───────────────────────────────────────────────┐  │
-        │            │ ┌────────┐     ┌─────────────┐      ┌────────────────┐  │  │
-  Ben   │ 127.0.0.1  │ │  door  │  ┌─►│ container a │◄──┬─►│ db   Postgres  │  │  │
-   O  ◄─┼─► :8000 ───┼►│ nginx  │  │  └─────────────┘   │  │ decides        ├──┼──┼─► volume
-  /|\   │            │ │        │  │  ┌─────────────┐   │  └───────┬────────┘  │  │   db-data
-        │            │ │ to the │──┼─►│ container b │◄──┤          │ its log   │  │
-        │            │ │ next   │  │  └─────────────┘   │  ┌───────▼────────┐  │  │
-  Cal   │            │ │ living │  │  ┌─────────────┐   ├─►│ replica        │  │  │
-   O  ◄─┼─► :8000 ───┼►│ copy   │  └─►│ container c │◄──┤  │ only reads, may├──┼──┼─► volume
-  /|\   │            │ └────────┘     └─────────────┘   │  │ be behind      │  │  │   replica-data
-        │            │                                  │  └────────────────┘  │  │
-        │            │                                  └─►  cache  (Redis)    │  │
-        │            └─────────────────────────────────────────────────────────┘  │
-        └─────────────────────────────────────────────────────────────────────────┘
+        ┌──────────────────────────────────────────────────────────────────────────┐
+        │                        Your Machine + OS + Docker                        │
+        │            ┌─ network ────────────────────────────────────────────────┐  │
+        │            │ ┌────────┐   ┌─────────────┐    ┌──────────┐             │  │
+  Ben   │ 127.0.0.1  │ │  door  │ ┌►│ container a │◄─┬►│ people   │             │  │
+   O  ◄─┼─► :8000 ───┼►│ nginx  │ │ └─────────────┘  │ └──────────┘             │  │
+  /|\   │            │ │        │ │ ┌─────────────┐  │ ┌──────────┐ ┌──────────┐│  │
+        │            │ │ to the │─┼►│ container b │◄─┼►│ shard1   ├►│ replica1 ││  │
+        │            │ │ next   │ │ └─────────────┘  │ └──────────┘ └──────────┘│  │
+  Cal   │            │ │ living │ │ ┌─────────────┐  │ ┌──────────┐ ┌──────────┐│  │
+   O  ◄─┼─► :8000 ───┼►│ copy   │ └►│ container c │◄─┼►│ shard2   ├►│ replica2 ││  │
+  /|\   │            │ └────────┘   └─────────────┘  │ └──────────┘ └──────────┘│  │
+        │            │                               └► cache (Redis)           │  │
+        │            └──────────────────────────────────────────────────────────┘  │
+        └──────────────────────────────────────────────────────────────────────────┘
+          each Postgres has a volume of its own; the copies read lists from the replicas
 ```
 
-**Infrastructure** grows by one server with its volume. The problem that forces it: one Postgres does all the reading. **Data** grows by one number per member. **Process** grows by two small questions before a list. No rule in `LendingDesk` changes, and no question in `lists.py`.
+**Infrastructure** grows by three databases, and each has a reason. The second shard is the subject. `people` exists because a member belongs to no item, and one shard that also has the people would be a special one that everything depends on. Each shard needs its own replica, because a replica repeats one log. `people` gets none: it is asked small questions by key. **Data** does not grow. It is the same rows, in three places, plus one row per bucket. **Process** grows most: every list is now a question to all shards. No rule in `LendingDesk` changes.
 
 **What happens when one of them stops?**
 
 | Stopped | What members notice |
 |---|---|
-| The replica is stopped or frozen | a request may take half a second longer. Then the main database reads everything |
-| The replica comes back | nothing. It repeats what it missed, and is used again when it has caught up |
-| The main database | every request that needs to know who you are gets 503 after 3 seconds, as in Challenge 10. Nobody can book, and nobody can browse. The files of the page still come, so the page can say so |
-| Only the way from *one* copy to the main database | that copy says 503, although it still reaches the replica. The two others answer as always. A press is repeated by the page, and a screen has "Try again" |
+| One shard | its items get 503. The other items can be booked. Lists show what the other shard has, with the sentence of rule 5. The number beside "Notifications" does not go down |
+| One replica | nothing. Its shard reads the lists itself, as in Challenge 12 |
+| `people` | every request that needs to know who you are gets 503 |
+| The tool that moves items | nothing, or its bucket waits until somebody runs the tool again |
 
-The last two rows may surprise you. The replica holds everything and answers, so why does nobody read there? Because a copy without the main database cannot know two things: who asks, as the sessions are in the main one, and what this member did last, which would have to be compared. It could only guess, and then Ben might miss his booking after all. So it says "I cannot reach my data", which is true, and does not show a list that may lack something. The door does not ask another copy after a 503 (Challenge 10), so while one copy is cut off, about a third of the questions get this answer.
+A list could also fail as a whole when a shard is away. We show the part, because half a catalog is more use to a borrower than none, and nothing is decided by a list. But a list that lacks something must say so, and it is never kept in the cache.
 
-We do not let the replica take over either. To make it the new main database is one command, but somebody must first be certain that the old one is really gone. Otherwise there are two main databases, and we are back in Challenge 9. Choosing a new leader safely is the subject of Challenges 19 and 20, on other examples. **This replica makes reading cheaper. It does not make the product survive the loss of its main database.**
+This also shows an effect that is easy to miss. With two shards, *something* is broken about twice as often as with one database. But only half of the items suffer from it. `people` is still a single one, as `db` was.
 
 ### Compile-Time — How to Implement It
 
-The run-time asks for a second Postgres that starts itself, a number that goes up with each change, one class that chooses the database, and a connection that does not wait for ever. `desk.py`, `lists.py`, `schema.sql`, `notifier.py` and `door.conf` stay as they are, no package is added, and the page changes in one place.
+The run-time asks for one class that finds the shard, one that puts lists together, and one tool that moves a bucket. `desk.py`, `models.py`, `notifier.py` and `cache.py` stay as they are, line for line, and no package is added.
 
-#### `replica.sh` and `pg_hba.conf`: how a replica begins
+#### `people.sql` and `shard.sql`: one schema becomes two
 
-```sh
-set -e
-if [ ! -d "$PGDATA" ]; then
-    rm -rf "$PGDATA.new"
-    until pg_basebackup -h db -U resourcehub -D "$PGDATA.new" -R; do sleep 1; done
-    mv "$PGDATA.new" "$PGDATA"          # all of it, or nothing
-fi
-exec postgres
+The tables of `schema.sql` go to one file or the other, as in the table above. What is new in a shard:
+
+```sql
+CREATE TABLE buckets (                          -- the buckets that this shard has. A bucket is an item number modulo 1000
+    bucket     INTEGER PRIMARY KEY,
+    moving_to  INTEGER                          -- the shard that it was given to, until that one has it. NULL: it is ours
+);
+...
+-- Rows that come from another shard wait here, where no question looks, until their bucket is ours. See move_items.py.
+CREATE SCHEMA arriving;
+CREATE TABLE arriving.items (LIKE items);
 ```
 
-1. **`pg_basebackup`** comes with Postgres. It copies the files of a running database, and the log that was written meanwhile. **`-R`** adds a file that says "you are a replica" and the address to follow.
-2. **Copy beside, then rename.** If the container is killed in the middle, the next start begins again and does not take half a database for a whole one.
-3. **At the second start** the folder is there, so Postgres only goes on where it stopped.
+**What is lost:** `owner_id` and `borrower_id` can no longer say `REFERENCES members`, as no database can check a row in another one. What replaces it: these IDs come only from a session, a session does reference a member, and members are never deleted. That is a weaker promise than before. It rests on our code now, and no longer on the database.
 
-The official image lets people in by password, but not for replication, which has a line of its own in `pg_hba.conf`. We mount that file, so an old volume `db-data` gets the new line too:
-
-```
-# kind   database     user         from       how
-local    all          all                     trust             # inside the container
-host     all          all          all        scram-sha-256     # everybody else gives a password
-host     replication  resourcehub  all        scram-sha-256     # "all" does not include this one: reading the whole log
-```
-
-The replica signs in as `resourcehub`, the user that we already have. A real product would give it a user that can do nothing else.
-
-#### `compose.yaml`: one more service
-
-```yaml
-  db:
-    command: ["postgres", "-c", "hba_file=/etc/pg_hba.conf", "-c", "wal_keep_size=1GB"]
-    ...
-  replica:                                      # repeats what db does. Nobody waits for it, as for the cache
-    image: postgres:18-alpine
-    user: postgres
-    entrypoint: ["sh", "/replica.sh"]
-    environment: { PGPASSWORD: "${DB_PASSWORD:-demo}" }
-    volumes: ["replica-data:/var/lib/postgresql", "./replica.sh:/replica.sh:ro"]
-    depends_on: { db: { condition: service_healthy } }
-    healthcheck: *answers
-```
-
-The copies get `REPLICA_URL` and `REPLICA_MAY_LAG`, and no `depends_on: replica`. `db` also mounts `pg_hba.conf`, and its health check gets the name `&answers` and `interval: 10s`.
-
-**`wal_keep_size` answers a real question:** how much log should the main database keep for a replica that is away? Postgres offers a **replication slot**, which keeps everything until the replica has it. If the replica never comes back, the log fills the disk, and then the *main* database stops. We chose the other way: keep 1 GB, and no more. A replica that missed more than that can never catch up. We tried it, and it says so:
-
-```
-FATAL:  could not receive data from WAL stream: ERROR:  requested WAL segment 0000000100000000000000E7 has already been removed
-```
-
-The product goes on, because such a replica is too old and is not used. The cure is a new copy. It took under 5 seconds with our 100,000 items:
-
-```
-$ docker compose rm -s -f replica && docker volume rm resourcehub_replica-data && docker compose up -d
-```
-
-The helper gives way, and not the part that decides.
-
-#### `storage.py` and `catalog.py`: the number goes up with the change
+#### `shards.py`: where does an item live?
 
 ```python
-def count_change(db: Connection, who: str) -> None:
-    """One more change of this member. The number reaches the replica together with the change, see replica.py.
-    It comes after the item and before the notifications in every transaction, so nobody waits in a circle."""
-    next_number(db, f"changes of {who}")
+OURS = "SELECT bucket FROM buckets WHERE bucket = %s AND moving_to IS NULL"
+TOGETHER, ALONE, ONLY_LOOK = " FOR SHARE", " FOR UPDATE", ""
 ```
 
-`Catalog.desk(code, who)` calls it, if somebody asked for the change and a row differs:
-
 ```python
-                storage.save(db, item_id, before, after)
-                if who and after != before:
-                    storage.count_change(db, who)
-                storage.add_notifications(db, notices)
-```
-
-Listing an item and editing a profile call it too. Things worth noticing:
-
-1. **The order of locks is fixed:** the item, then this number, then the notifications by member. With another order, two transactions could each hold what the other wants, the deadlock of Challenge 10.
-2. **What does it cost?** One row per change. Two changes of the *same* member at the same moment now wait for each other, but only from here to the commit, since the number comes nearly last. Different members never wait for each other here. A single counter for the whole product would make everybody wait in one queue.
-3. **Opening Activity can save a deadline** that has passed (Challenge 7). That counts as the reader's own change, so the list they are opening shows it.
-
-#### `replica.py`: which database reads this list?
-
-```python
-MAIN = """
-SELECT coalesce((SELECT last FROM counters WHERE name = %(name)s), 0) AS number,
-       pg_current_wal_flush_lsn() AS position, clock_timestamp() AS now"""
-
-REPLICA = """
-SELECT coalesce((SELECT last FROM counters WHERE name = %(name)s), 0) >= %(number)s AS has_own,
-       pg_last_wal_replay_lsn() >= %(position)s::pg_lsn AS complete,
-       extract(epoch FROM %(now)s - pg_last_xact_replay_timestamp())::float AS age"""
-```
-
-A place in the log has the type `pg_lsn`, for "log sequence number". It is a count of bytes, so a larger one is later.
-
-```python
-    def read[T](self, who: str, make: Callable[[Lists], T]) -> tuple[T, bool]:
-        """The list, and whether it holds everything that was committed when we began."""
-        ...
-        there = self._how_far(who)
-        why = self._why_not(there)
-        if not why:
+    @contextmanager
+    def _at(self, item_id: int, opened, lock: str) -> Iterator[Counting]:
+        """Go where we think it is, and let the shard say whether that is right. If not, look round and go again."""
+        bucket, over = item_id % BUCKETS, monotonic() + GIVE_UP
+        while True:
+            shard, inside = self.where.get(bucket), False
             try:
-                answer = make(self.replica)
+                if shard is None:
+                    raise Moved
+                with opened(shard) as db:
+                    if not db.execute(OURS + lock, [bucket]).fetchone():
+                        note("moved", database=shard.name, bucket=bucket)
+                        raise Moved
+                    inside = True
+                    yield db
+                    return
+            except (Moved, Unreachable) as problem:
+                if inside:
+                    raise
+                self.look_round()
                 ...
-                return answer, there["complete"]
-            except NotFound:                # perhaps it is only not there yet
-                why = "not there"
-            except (Unreachable, psycopg.Error):
-                why = "gave up"
-        note("read", where="main", why=why)
-        return make(self.main), True
-
-    def _why_not(self, there: dict | None) -> str | None:
-        """The reason not to read from the replica now, if there is one."""
-        if there is None:
-            return "away"
-        if not there["has_own"]:
-            return "own change"
-        if not there["complete"] and (there["age"] is None or there["age"] > self.may_lag):
-            return "too old"
 ```
 
-1. **`self.main` and `self.replica` are two `Lists`,** the class of Challenge 7, each with another database. That is why `lists.py` did not change.
-2. **First the main one, then the replica.** The main one says how far it is *now*, and the replica must have reached that. In the other order, a commit could slip in between and nobody would notice. In a search, both come after the version in Redis, so the order of Challenge 11 holds too.
-3. **"Not there" is not "no".** An item that was listed a second ago is unknown to the replica. A 404 from a replica would be a wrong answer, so the main one has the last word.
-4. **The replica may break off a question.** The main one throws away old rows, and that is in the log too. If a long question at the replica still needs them, the replica waits, 30 seconds by default, and then ends the question with "conflict with recovery". For us this is one more "gave up", and the main one reads.
+`writing(item_id)` and `reading(item_id)` call it. Things worth noticing:
 
-`_how_far` asks the two questions above. If the replica is silent, it leaves it alone for 5 seconds, and then **one** request tries while the others go on. This is the idea of `Shared` in Challenge 11 with one line more.
+1. **The question and the work are one transaction.** Asking first and booking in a second transaction would leave a gap for the mover.
+2. **`inside`.** Once the block has begun, an error belongs to the caller. Going round again would run a booking twice.
+3. **While a bucket is on its way,** no shard has it. The `...` waits up to 2 seconds for it and then says 503.
+4. **At the very first start** `_give_out` spreads the buckets, once, and writes that down in `people`. If a shard later comes back with an empty volume, it has no buckets, and the product says that those items are away. It does not start a second, empty EQ-1001.
 
-In `api.py`, each of the four routes changes in the same way:
+`Catalog.desk`, the one transaction that decides, changes in one line:
 
 ```python
-        page, _ = replica.read(who, lambda lists: lists.past(who, after))
-        return shown(page, views.past)
+            with self.shards.writing(item_number(display_code)) as db:
+                desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules, to_change=True)
 ```
 
-#### `app.js`: two questions, and perhaps two databases
+#### `gather.py`: one list from all shards
 
-Pickup and return shows what ended last. For this it asks twice: for the history of the item, which knows the order, and for the past borrowings, which have the rest. Each question decides anew which database reads it, so one answer can be older than the other. The page had a rule for this already: if the past list does not have what the history names last, it shows nothing about the past, and never an older reservation.
+`Lists` of Challenge 7 now answers for one shard and returns rows. `AllLists` puts them together:
 
-The other way round it had a fault. The history was old, and the past list knew already that a pickup was missed. The page then took the time of the last line that the history had, and said "It was not collected by" with the time of the approval. Now it takes the time only from the line that names this ending, and without that line it shows nothing:
+```python
+    def search(self, who: str, filters: Filters, near: str, after: str | None = None) -> tuple[Page, Gathered]:
+        found = self._gather(lambda lists: lists.search(filters, near, after), who)
+        found.rows.sort(key=lambda row: (row["area_folded"] != near, row["id"]))
+        return cut(found.rows, lambda row: ("near" if row["area_folded"] == near else "far", row["id"])), found
+```
+
+```python
+        while True:
+            rows, had, complete, away = [], Counter(), True, False
+            for shard in self.shards:
+                make = lambda lists: lists.at_one_moment(ask)
+                try:
+                    (some, ours), all_there = shard.read(who, make) if old_is_fine else (make(shard.main), True)
+                except Unreachable:
+                    away = True
+                    continue
+                rows, complete = rows + some, complete and all_there
+                had.update(ours)
+            times = [had[bucket] for bucket in buckets]
+            if set(times) == {1}:
+                return Gathered(rows, complete)
+            ...
+            old_is_fine = False                                     # a replica may not know yet that the bucket moved
+            sleep(0.02)
+```
+
+1. **`shard.read` is `Replica.read` of Challenge 12,** once per shard. The number `changes of M-102` is counted in the shard where the change was made, and compared with that shard's own replica.
+2. **`at_one_moment`** reads the buckets and the lines in one `REPEATABLE READ` transaction. If they came from two moments, the check would prove nothing.
+3. **Two shards may be at two moments.** Within one item everything fits together, as always. Between two items, a list may show the later change and not yet the earlier one.
+4. **We ask one shard after the other.** With two, that is the simple way. With twenty, you would ask them at the same time, and the slowest would decide how long the page takes.
+
+#### `move_items.py`: a bucket moves
+
+```python
+        with source.writing() as old:
+            old.execute(OURS + ALONE, [bucket])                                     # 1. from here on, bookings in this bucket wait
+            with target.writing() as new:                                           # 2. copy, to where nobody looks
+                empty(new)
+                copied = {table: copy(old, new, table, bucket) for table in TABLES}
+            for table in reversed(TABLES):                                          # 3. give it away: this commit decides
+                gone = old.execute(f"DELETE {part_of(table)}", [bucket]).rowcount
+                if gone != copied[table]:
+                    raise RuntimeError(f"{table}: {copied[table]} rows were copied and {gone} deleted. Nothing was moved.")
+            old.execute("UPDATE buckets SET moving_to = %s WHERE bucket = %s", (to, bucket))
+        finish(shards)
+```
+
+`finish` does steps 4 and 5 for every bucket that has a note:
+
+```python
+            with shards.shards[given["moving_to"] - 1].writing() as new:            # 4. take it: from here on, bookings go on
+                if not new.execute("SELECT bucket FROM buckets WHERE bucket = %s", bucket).fetchone():
+                    for table in TABLES:
+                        new.execute(f"INSERT INTO {table} SELECT * FROM arriving.{table}")
+                    new.execute("INSERT INTO buckets VALUES (%s)", bucket)
+                empty(new)
+            with source.writing() as old:                                           # 5. the note is not needed any more
+                old.execute("DELETE FROM buckets WHERE bucket = %s", bucket)
+```
+
+1. **Every move calls `finish` first.** So the cure for a killed mover is to run it again. No log and no plan have to survive: the rows in the two shards say how far it got.
+2. **Doing step 4 twice changes nothing,** because it looks first whether the bucket is there.
+3. **One mover at a time.** A lock in each shard sees to it. It belongs to *the connection that writes*. If a mover freezes and the shards give it up after 2 seconds, it loses the lock and the right to write in the same moment, and cannot do harm when it wakes up.
+4. **Replicas hear of a move later than their shards.** For a moment, both of them or neither may show the bucket. The count of buckets notices this too, and then the shards themselves are asked.
+
+#### `catalog.py`: a listing touches two databases
+
+A new item needs a number from `people` and a row in its shard. The number comes first, and is saved together with the request key:
+
+- **Killed between the two?** A number without an item is a gap, and gaps do no harm. The same key again finds the number and finishes the listing.
+- **But a late finish could appear below higher numbers** that somebody has already seen. Then it takes a new number.
+- **One listing at a time,** in the whole product, by a lock in `people`. Listing is rare, and this keeps the numbers in order.
+
+#### `notifications.py`: "read" means what you saw
+
+The button said "mark all as read up to N-7". With two shards, a notice can appear *below* the newest one, because the other shard committed a little later. It would be marked as read, and Ana would never see it. So the page now sends exactly the notices it has shown, and the button says "Mark these as read". And each notice has a button of its own, because the page can now name one: `{"shown": [{"item": "EQ-1001", "id": "N-21"}]}`. `N-21` alone names nothing, because every item counts its own.
+
+The lines change in their place. All pages that you have loaded stay, and so does your position. That is one request, where the page needed two before: the change, and the list again.
+
+#### `app.js`: which list lacks something?
+
+The server marks an answer with the header `X-Partial`. In our first version, the page showed the sentence for every answer with this header, and that was wrong in three ways. The number beside "Notifications" is a list from all shards too, so the sentence stood on the page of the tent, which lacked nothing. Ben's page said "Nothing is open", although he had three requests in the lost shard. And his three unread notices became none.
+
+Now the mark goes to the list that was made from the answer, and the sentence stands above the screen while something on it has that mark:
 
 ```js
-  const pickup_deadline = at(line.reason);        // the history may come from the replica, and not know this ending yet
-  return pickup_deadline && { ...line, pickup_deadline };
+// Marks what is on the screen because of an answer that lacks something. The mark stays with it, also on the way back from an item.
+const marked = (answer, element) => {
+  if (lacking.has(answer)) element.setAttribute("data-lacks", "");
+  return element;
+};
 ```
 
-The next look has both. **As soon as two answers are put together on one screen, ask what it shows if one of them is older.**
+1. **"Nothing" is a claim.** It is only true if everybody answered. If not, the page says "Nothing to show right now", why, and "Try again".
+2. **A number is a claim too.** While a shard is away, the number of unread notices can go up and not down.
+3. **The mark stays until the list is made anew.** Say the first page came without shard 2, and then shard 2 came back. "Show more" goes on after the last line, and the missing items lie before it. With 52 items, the list ended with 32.
 
-#### `database.py`: a connection that does not wait for ever
+#### `door.conf`: one word would tie all items together
 
-A stopped server is easy, because the connection breaks. A *frozen* one keeps it open and says nothing, and a time limit inside that server is frozen too. So the limit must be on our side:
+The door asks no other copy after a 503, since Challenge 10. There the reason was the files of the page. Here a second one comes: a 503 now mostly means "that shard is away", and every copy says the same. When we tried it with the door asking on after a 503, and with many people, three such answers were enough: the door gave up on all three copies, and people who wanted a tent in a healthy shard got a bare 502. **One word in the door's file, `http_503`, would tie all items together again.** The price is the one of Challenge 10: a copy that alone loses its connections shows its 503, and the person presses again.
 
-```python
-class Impatient(Counting):
-    """A connection that does not wait for a server that hangs. Only for reading: a change could have been saved."""
-    patience = 2            # seconds, for each answer
+`@again` stays as it is in Challenge 10. It is for a 502, which nginx says itself when it finds no copy, and not for the 503 of a copy. So a question that met a dead copy begins once more, and a question about a shard that is away does not.
 
-    def wait(self, answer, *given, **options):
-        try:
-            return super().wait(answer, timeout=self.patience)
-        except OperationalError:
-            if self.info.transaction_status == psycopg.pq.TransactionStatus.ACTIVE:
-                self.close()                        # its answer may still come, and nobody must take it for the next one
-            raise
-```
+#### `database.py` and `compose.yaml`
 
-`ReplicaDatabase(Database)` uses this class, makes no tables, and may be away when the program starts. Before a connection leaves the pool, it gets an empty question with half a second to answer. That finds a frozen replica quickly, and a long search still has its 2 seconds. Why two limits? With one of 2 seconds for both, a frozen replica pushed our searches over the target of QR-03, because people who ask for the same search wait for the first of them.
-
-#### `cache.py`: keep only what is complete
-
-```python
-            answer, complete = make()               # reads the database, and takes its time
-            left = KEEP_FOR.total_seconds() - (monotonic() - since)
-            if complete and left > 0:
-```
+`ShardDatabase` is the `Impatient` connection of Challenge 12, now also for writing. If a shard gives no connection, or falls silent, it is left alone for 5 seconds, and then one request tries. In `compose.yaml`, the three databases share one block, and `replica.sh` learns from `$FOLLOWS` which shard to repeat. The ports 5432 to 5434 are open on your own machine only, for the tools.
 
 ### Build order
 
-1. Copy `challenge-11-lending-desk` to `challenge-12-lending-desk`. Add `replica.sh`, `pg_hba.conf` and the service. Change something, and look for it with `psql` at the replica. Try to change something *there*.
-2. Write `ReplicaDatabase` and a `Replica.read` that always takes the replica. Everything still seems to work.
-3. Set the replica 5 seconds behind, and write the test of the "done when". Watch it fail.
-4. Count the changes and compare the numbers. The test passes.
-5. Pause the replay, and see that Cal never gets news any more. Add the age.
-6. Write the test in which Cal's old search is kept for Ana. Watch it fail, and let `make` say whether it is complete.
-7. Stop, freeze and restart both databases. Add `Impatient` and the 5 seconds.
+1. Copy `challenge-12-lending-desk` to `challenge-13-lending-desk`. Split the schema into two files, and start `people` and *one* shard with all 1,000 buckets. Every test of a booking passes, with `Shards.writing` as the only way in.
+2. Look up names in `people`, and move the notifications to their items.
+3. Start the second shard. Bookings work at once. Lists show half of the catalog, until you write `AllLists`.
+4. Write `move_items.py` without a thought for being killed. Move a bucket, and watch a copy that has not heard of it being refused.
+5. Kill the tool before every statement, and run it again each time. Write `finish`.
+6. Let eight people book while buckets move. Search all the time, and watch items vanish from lists. Add the count of buckets.
+7. Stop a shard while many people want its items. Add the header, the sentence and the 5 seconds. Try the door with `http_503` and without it. Stop a program between the two halves of a listing.
+8. Write `split.py`, and bring your data over.
 
 ## Run It
 
+A new product needs nothing special. This took 7.1 seconds here, with everything downloaded before:
+
 ```
 $ docker compose up --build -d --wait
+$ python move_items.py
+shard 1: 500 buckets, 1 items: 0 2 4 6 8 10 12 14 16 18 ...
+shard 2: 500 buckets, 1 items: 1 3 5 7 9 11 13 15 17 19 ...
 ```
 
-This took 6.8 seconds here, with everything downloaded before. Is the replica following?
+**Move the drill,** with the product running. Then let Ana add a window to it, and ask the log about her request:
 
 ```
-$ docker compose exec db psql -U resourcehub -xc "SELECT state, sync_state, sent_lsn, replay_lsn, replay_lag FROM pg_stat_replication"
--[ RECORD 1 ]----------------
-state       | streaming
-sync_state  | async
-sent_lsn    | 0/32494F0
-replay_lsn  | 0/32494F0
-replay_lag  | 00:00:00.000315
+$ python move_items.py 1 1
+Bucket 1 is in shard 1. 1 items with 8 other rows moved in 0.05 s.
+$ docker compose exec a sh -c 'python /app/explain.py *.log 94e4df52366d98c9'
+Request 94e4df52366d98c9 at c, Dec 24, 2026, 15:43:19
+      0.1 ms  POST /api/items/EQ-1001/windows
+      4.3 ms  a thread took it: M-101 is signed in
+      5.6 ms  got a connection to shard 2 and began a transaction
+      6.6 ms  shard 2 no longer has bucket 1, so ask every shard which it has
+      6.9 ms  rolled back, nothing is saved
+      9.4 ms  got a connection to shard 1 and began a transaction
+     22.5 ms  has EQ-1001 to itself, and made its desk
+     23.2 ms  a new request key
+     23.6 ms  decided: EQ-1001 is In service
+     28.2 ms  asked the database to commit
+     28.8 ms  committed, 5 rows
+     30.1 ms  answered 200
 
-$ docker compose exec replica psql -U resourcehub -c "DELETE FROM sessions"
-ERROR:  cannot execute DELETE in a read-only transaction
+It got what it asked for.
 ```
 
-**Now hold it back.** First without the limit on the age, so that you see the number alone at work:
+The next request at this copy goes to shard 1 at once.
+
+**Stop a shard.** Move the drill back with `python move_items.py 1 2`, and then, with the cookie of a signed-in browser:
 
 ```
-$ REPLICA_MAY_LAG=1000 docker compose up -d --wait
-$ docker compose exec replica psql -U resourcehub -c "ALTER SYSTEM SET recovery_min_apply_delay = '5s'" -c "SELECT pg_reload_conf()"
+$ docker compose stop shard2
+$ curl -si -b cal.jar http://127.0.0.1:8000/api/items | grep -i "http/\|partial"
+HTTP/1.1 200 OK
+x-partial: yes
+$ curl -s -o /dev/null -w "%{http_code} %{time_total}\n" -b cal.jar http://127.0.0.1:8000/api/items/EQ-1001
+503 3.014639
 ```
 
-Open `http://127.0.0.1:8000` in two browsers, as Ana and as Ben. Give the drill a window on Saturday, and move the demo clock by a minute, so that the newest line stands on top. Then let Ben ask for the drill (his fourth request in our run), and open Activity in both, again and again. We asked once a second for the newest line of each:
+The list has the tent and lacks the drill. In the browser, the sentence of rule 5 stands above it. The 3 seconds are the one request that tries.
+
+Open the drill in the browser: `This page did not load. No answer. Try again.`, with a button. The tent can be borrowed all the while. A request for the drill ends after four tries with `No answer. Your request may have arrived. Press again: it will not be done twice.` Start the shard again with `docker compose start shard2`, and press "Try again", or the same button once more. There is one reservation.
+
+**Kill the mover** at the worst moment, right after step 3. To hit it, put `os.kill(os.getpid(), 9)` in front of the second `finish(shards)` for a moment:
 
 ```
- seconds   Ben's Activity         Ana's Activity
-   0.0     R-4 Ben requested      R-3 Ben requested
-   1.0     R-4 Ben requested      R-3 Ben requested
-   5.0     R-4 Ben requested      R-3 Ben requested
-   5.9     R-4 Ben requested      R-4 Ben requested
+$ python move_items.py 1 1
+Killed
+$ python move_items.py
+shard 1: 500 buckets, 1 items: 0 2 4 6 8 10 12 14 16 18 ...
+shard 2: 499 buckets, 0 items: 3 5 7 9 11 13 15 17 19 21 ...
+  bucket 1 was given to shard 1, which does not have it yet. Finish it: python move_items.py --finish
 ```
 
-Two people look at the same history in the same second and see different things, and both are served correctly. The logs say why. The first two lines are at 0 seconds, the last two at 5.9:
+The drill is in no shard now, and its page says 503. Take the line out again and run `python move_items.py --finish`. Shard 1 then has 501 buckets and 2 items, and the page is back.
+
+**Bring your data over.** Stop Challenge 12 with `docker compose down`, without `-v`, so its volume stays. Start that volume beside the new databases:
 
 ```
-$ docker compose exec a sh -c 'grep -h "\"read\"" *.log | sort'
-{"at": "2026-12-24T13:33:36.467+00:00", "id": "379da7b8df28bb7f", "ms": 12.8, "event": "read", "where": "main", "why": "own change"}
-{"at": "2026-12-24T13:33:36.502+00:00", "id": "2f30eee16cbea98c", "ms": 18.1, "event": "read", "where": "replica", "age": 4.5}
+$ docker run -d --name old -p 127.0.0.1:5439:5432 -v resourcehub_db-data:/var/lib/postgresql postgres:18-alpine
+$ docker compose up -d --wait people shard1 shard2
+$ python split.py postgresql://resourcehub:demo@127.0.0.1:5439/resourcehub
+items             100,000   = 50,000 + 50,000
+reservations    1,021,856   = 511,410 + 510,446
+activity        6,252,567   = 3,125,455 + 3,127,112
 ...
-{"at": "2026-12-24T13:33:42.372+00:00", "id": "9c92acef7a5768c8", "ms": 6.8, "event": "read", "where": "replica", "age": 0}
-{"at": "2026-12-24T13:33:42.391+00:00", "id": "6c9a3113b133a2b0", "ms": 5.9, "event": "read", "where": "replica", "age": 0}
+Every row arrived.
+$ docker rm -f old && docker compose up -d --wait
 ```
 
-**With the usual limit** (`docker compose up -d --wait`), and still 5 seconds behind, Ana saw Ben's next request at once too. Her line in the log then says `"where": "main", "why": "too old"`. So a replica that is always 5 seconds behind is of little use to us, and does no harm.
+These are lines from the large catalog, which took 3 minutes and 27 seconds. The old volume is only read.
 
-**Freeze it.** First take the delay away, with `ALTER SYSTEM RESET recovery_min_apply_delay` and `pg_reload_conf()` as above. Then, with the cookie of a signed-in browser:
+### What did it change?
 
-```
-$ docker compose pause replica
-$ for i in $(seq 12); do curl -s -o /dev/null -w "%{http_code} %{time_total}\n" -b cal.jar http://127.0.0.1:8000/api/past; done
-200 0.512177
-200 0.514117
-200 0.516754
-200 0.010994
-...
-```
+As in Challenge 12: the large catalog, 200 people with about 2 seconds between two clicks, 60 seconds, one run each on the same day, on one computer with 4 cores. Your numbers will differ.
 
-Each of the three copies found out for itself, once. After `docker compose unpause replica`, each wrote one line `replica-back`.
+| `python check.py --people 200` | Challenge 12 | Now |
+|---|---|---|
+| Processor time of what decides | `db` 13.8 s | shard 1 **4.3 s**, shard 2 **4.6 s**, `people` 3.9 s |
+| Processor time of the replicas | 104.5 s | 51.8 s and 53.7 s |
+| Processor time of the three copies | 44.8 s | 51.6 s |
+| Searches (QR-03, target 300 ms), median and 95% | 36 and 314 ms | 48 and 267 ms |
+| Confirmations (QR-04, target 500 ms), median and 95% | 16 and 38 ms | 19 and 45 ms |
+| Answers with 5xx | 0 | 0 |
 
-`python main.py --demo` without containers works as in Challenge 11. Without `REPLICA_URL`, the main database reads everything.
+**Each shard does about a third of what `db` did,** and holds half of the data. That is the point of this challenge: with four shards it would be less again, for writing too. **Nothing got faster for a person,** and one computer cannot show more, because all databases share 4 cores. The median search got slower, since it now asks two databases and waits for both. (The 95% lies near the target and jumps between runs. An earlier run of ours, still with 64 buckets, had 333 ms.)
 
-### What did it take off the main database?
-
-We used the large catalog (100,000 items, 1,019,800 past reservations) and the mix of Challenge 10: 200 people with about 2 seconds between two clicks, for 60 seconds, one run each, after a short warm-up. Everything ran on one computer with 4 cores. Your numbers will differ.
-
-| `python check.py --people 200` | Challenge 11 | Now | Replica stopped | Replica frozen |
-|---|---|---|---|---|
-| Processor time of the main database | 82 s | **8 s** | 94 s | 85 s |
-| Processor time of the replica | – | 80 s | – | not counted |
-| Searches (QR-03, target 300 ms), median and 95% | 17 and 100 ms | 19 and 225 ms | 22 and 243 ms | 19 and 245 ms |
-| Searches under 300 ms | 99.3% | 99.4% | 97.6% | 97.3% |
-| Confirmations (QR-04, target 500 ms), 95% | 22 ms | 18 ms | 24 ms | 24 ms |
-| Answers with 5xx | 0 | 0 | 0 | 0 |
-
-**Nine tenths of the work left the main database.** The work did not get less: 82 seconds before, 88 now. It moved, and it moved to a place that we can have more than once.
-
-**Nothing got faster,** and one computer cannot show more than that. Both databases share the same 4 cores, so the replica adds no power here. On a second machine it would. (The 95% of all searches jumps between 100 and 240 ms because 5% of our searches are of a slow kind, as in Challenge 11.)
-
-Of 3,719 lists, the replica read all but 2. Those two people had changed something a moment before. Under a load that keeps all 4 cores busy (20 people without a pause), the replica fell behind more often, and 3,051 of 6,220 lists went to the main one because of "own change". That load still misses QR-03, before (1,041 ms) and now (910 ms). So a replica takes the least off exactly when people write the most. **It multiplies reading. It does nothing for writing,** because every replica must repeat every write.
+**How long do bookings wait for a move?** We asked for items of bucket 1 all the time, from four connections, and moved it three times: 100 items with about 10,600 other rows in 0.55 to 0.62 seconds. The longest booking of those items took 634 ms, and the longest in another bucket of the same shard 71 ms. With the 200 people of `check.py` on top, four moves took between 0.8 and 3.7 seconds, the longest booking 2.5 seconds, and 4 of 899 were told to try again. So move buckets when it is quiet.
 
 ## Done When
 
-What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The tables of times above are separate measurements, and they are not part of the saved run.
+What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The tables of times above, and the times of a move under load, are separate measurements, and they are not part of the saved run.
 
-The PRD's check is: **with the copy 5 seconds behind, members still see their new booking right away.**
+The PRD's check is: **each booking uses one part only, and moving items between parts loses nothing.**
 
 | Area | Test |
 |---|---|
-| The check itself | seven containers, the replica 5 seconds behind and no limit on the age: Ben borrows, and six answers through the door all have it. The replica gets it 5 seconds later. The same with the replay paused. Without the number, the test fails, as it should |
-| What two people read | in Chrome, while the replica stands still: Ben cancels, and his Activity shows it at once. Ana's does not yet, but her notification and the page of her drill do. Pickup and return never names an older ending as the last one of Ben, and never a wrong time |
-| Every kind of own change | listing, renaming, requesting, withdrawing, and a new name of the member show at once, at the other copy too, while the replica stands still. A stranger sees the old state |
-| Random steps | 600 random steps while the replica stops and goes: each list holds all the reader's own changes, and was right at some moment since the replica stopped |
-| The cache | an old search made for Cal is never kept for Ana. With "keep everything", the test fails |
-| QR-05 | Ana changes her drill about 5 times a second. The oldest search that anybody got was 2.0 s old with the replica 2 s behind, and 3.8 s with 5 s |
-| Too old, and quiet | past the limit the main one reads. A quiet hour does not make the replica look old |
-| Walks | pages from both databases in turn, with new items in between: nothing twice, and nothing skipped that was there at the start |
-| An old list never decides | Cal books what the replica still calls free, and is refused |
-| The number | goes up with the change or not at all. 400 changes of two members in 20 threads at two copies: all are counted, no deadlock |
-| Replica stopped, frozen, or it breaks off a question | every answer is 200, and the longest took about half a second. 400 rounds of the race each: one winner in every round |
-| Replica back, volume lost, main one restarted | it catches up, or copies everything again |
-| Main one stopped | the replica has every booking and refuses every change. The product says 503, and nobody takes over |
-| One copy cut off from the main one | it still reaches the replica, and says 503 to every question. The other copy answers |
+| One part only | through the door, each of 10 bookings raises the transaction counter of one Postgres server by one, and those of the other two by none. (The demo counts its pickup codes in `people`, which adds one there for every 33rd code. Real codes are random.) In the log, every step of a whole loan begins one transaction, in the shard of its item |
+| Killed at every point | the mover has 61 points: before every statement and around every commit. Killed at each: 36 times the old shard still had the bucket, 18 times nobody, 7 times the new one, and never two. After the next run, every row was there once |
+| Moves under load | eight people at two copies book and cancel on six items while their buckets move 20 times: 2,476 confirmed, and exactly these are in the database. 213 walks through all items at the same time, none with a gap or a repeat |
+| In containers | 600 rounds of the race while buckets move and the mover is killed: one winner in each round |
+| Two movers, a frozen one | the second is refused. The frozen one loses its locks after 2 seconds, and when it wakes up it can write nowhere |
+| A late copy | is refused by the old shard and books in the new one. Without the question "is it yours?", it finds no such item |
+| Lists | every test of Challenge 7, against two shards. Without the count of buckets, a list is wrong while a bucket moves |
+| A shard stopped or frozen | the other items are booked, while many people ask for the lost ones. Lists carry the note, are not cached, and are whole again afterwards |
+| What a person reads | in Chrome, with the drill's database away: the sentence stands on the six lists and on no other screen, nobody reads that they have nothing, and the number of unread notices stays. "Try again" shows everything when the shard is back. The page of the drill says that it did not load, and one press before and one after make one reservation |
+| One notice | in Chrome: of 25, the pressed one is marked, and nothing moves. With two pages loaded, "Mark these as read" marks what is on the page, and not the one that came meanwhile |
+| A copy killed | 15 times, and the next six questions through the door are answered each time |
+| A copy starts without a shard | it serves the rest, and finds the shard later. A shard that comes back empty gets no buckets |
+| A listing killed in the middle | the same key finishes it, once. If higher numbers were given meanwhile, it gets a new one |
+| Own changes (Challenge 12) | 600 random steps with replicas that stand still, checked for each shard |
+| `split.py` | a database left by the program of Challenge 12 arrives row by row, people go on where they were, and a second try after a stop works |
 
-**Every earlier test still passes.** Changed openly: in the tests of the cache, `make` for a search now also says whether its answer is complete. The tests start a second Postgres that follows the first.
+**Every earlier test still passes.** Changed openly: the tests open three databases instead of one, notices are marked one by one, the tests of `move.py` left with it, and a list is compared with its replica for each shard.
 
 ## What's Missing
 
-- **Writing is as it was.** Every booking still goes to one database, and more replicas would not change that. Challenge 13 splits the items over several.
-- **Searches are cheaper for the main one and not cheap.** The replica runs the same long questions. Challenge 17 keeps ready-made views.
-- **Somebody else's news may come late.** Ben reads the notice "Confirmed", which comes from the main one, and for up to 4 seconds his Activity may not show Ana's approval. PRD and QR-05 allow this, and it is not Ben's change. In the same 4 seconds, a search can also go back a step: a kept answer already had Ana's new item, and the next one comes from the replica, which does not have it yet. And if somebody asks for Ana's drill and withdraws at once, her Pickup and return may still name the ending before that one.
-- **One gap of Challenge 11 is still there.** If Redis misses the new version, an old search can be found for up to 4 seconds, also by the member who made the change. Lag plays no part in it.
-- **Time limits and "leave it alone" now exist twice,** for Redis and for the replica, each written by hand. Challenge 16 makes one careful tool of them.
-- **The main database is still the only one that decides.** If it is gone, the product stands still until it is back. No challenge of ResourceHub changes that.
-- **A replica is no backup.** It repeats a wrong `DELETE` as faithfully as everything else. Backups, HTTPS and the demo sandboxes are still open, as Challenge 10 said.
+- **A move is started by hand,** one bucket at a time. For a third shard, add a container and an address at the end of `SHARD_URLS`, restart the copies, and move every third bucket in a loop. Nothing here notices that one shard is fuller or busier than the other.
+- **One very popular item stays in one shard.** Sharding divides items, and never the work on one item.
+- **Jobs that belong to an item,** such as deadlines, reminders and emails, are still found by a sweep in every copy that asks every shard. Challenge 14 gives them a queue.
+- **Activity and notifications belong to people, and live with items.** So each page of them asks every shard. Challenge 15 gives the activity history a home of its own, built from events. Notifications stay with their item.
+- **"Leave it alone for a while" now exists three times,** for Redis, replicas and shards, each written by hand. A frozen shard can hold up a first request for some seconds. Challenge 16 makes one careful tool of them.
+- **Every list asks every shard.** With 20 shards, one search would be 20 questions, and the slowest decides. Challenge 17 keeps ready-made views.
+- **"At most three borrowings at once" would cross shards,** as Ben's three items can be in different ones. It is the first rule that one transaction cannot check. Challenge 18 takes it up.
+- **`people` is a single one,** and nobody takes over for a lost shard. A replica could, but choosing a leader safely is the subject of 19 and 20, on other examples. Backups are still open, and are harder now: three backups are three different moments.
 
 ## Notes
 
-- **A replica repeats the log.** It is not a second opinion. It is the same database, a moment ago.
-- **For every read, ask: does a moment ago matter, and to whom?** The same history may be old for one reader and must not be for another.
-- **Let the proof travel with the change.** The number and the booking are one transaction, so whoever has one has the other. No clock is needed, and it works on every device.
-- **Never keep an old answer under a new name.** Two places that may each be a little old can add up, unless one of them says so.
+- **Shard by what you decide on.** Our rules look at one item, so the item is the key. If a rule had looked at one borrower, this design would be wrong.
+- **What a transaction covers must live together.** Look for the transactions first, and the cut shows itself.
+- **The one who has the data says so.** Directories and memories may be old. The shard answers in the same transaction in which it writes.
+- **When two databases must change, make one commit the decision,** and make everything after it something that can be repeated.
+- **An answer from many places needs a check that it is whole.**
 
 ### What we chose not to do
 
 | Idea | What it buys | Why not here |
 |---|---|---|
-| Read from the main one for some seconds after a member's change | no number to count | it guesses the lag. At 5 seconds it breaks the promise if you guessed 3, and with a paused replay it always does |
-| Keep the place in the log of the last change in the member's cookie | no question to the main one for the number | the member's phone does not know what the laptop did. And a busy replica would have to repeat everybody's changes up to there |
-| Wait until the replica has caught up | the main one reads even less | the request takes as long as the lag |
-| Synchronous replication | no confirmed booking is lost with the machine | every booking waits for a second machine, and stops with it |
-| More replicas | more reading | two replicas are behind by different amounts, so a list could go back in time between two clicks. The number would still protect each member |
-| A slot for the replica | it can be away for as long as it likes | it can fill the disk of the main one |
+| Two-phase commit | one change in two databases | no booking needs it, and a crash in between leaves locks that wait for a person |
+| A directory of buckets in `people` | one place to look | it could disagree with the shards. With hundreds of shards, asking all of them would cost too much, and it would be right |
+| Copy first and catch up, then lock | a shorter wait during a move | a second kind of copying. Smaller buckets were one number |
+| An error for a list if a shard is away | no list with gaps | half of the product would hide the other half |
+| Shards by area, such as Ann Arbor | a nearby search asks one shard | an item can change its area, and a big city makes a full shard |
+| A ready-made product that spreads tables | much of this page for free | you would not see what it does, and it asks for the same choice of a key |
 
 ### Toward the final architecture
 
 | Today | Becomes | In challenge |
 |---|---|---|
-| `replica`, seconds behind, serves browsing and history | Read replicas: "Copies, seconds behind. Serve browsing and history" | this is its final job. 13 decides how replicas and shards go together |
-| `db`, one Postgres for all items | Item shards | 13 |
-| `Replica.read` chooses for each list | Read queries: "Members always see their own changes right away" | 13 asks several databases, 17 asks Read views |
-| Activity is read from the tables of the items | Activity history, built from the Event log | 15 |
-| Searches run over all items at the replica | Read views | 17 |
+| `shard1`, `shard2` with everything about an item, its request keys and first results | Item shards | this is their final form |
+| `replica1`, `replica2` | Read replicas, "copies, seconds behind" | this is their final job |
+| `AllLists` asks every shard | Read queries on Read views | 17 |
+| A sweep per copy asks every shard | Background jobs | 14 |
+| `activity` in the shards, read by asking every shard | Activity history, built from the Event log | 15 |
+| `notifications` in the shards | written by a reader of the Event log, and still in the shards | 15 |

@@ -5,7 +5,6 @@ python check.py [--at http://127.0.0.1:8000] [--people 100] [--seconds 60] [--pa
 import argparse
 import http.client
 import json
-import os
 import random
 import threading
 import time
@@ -16,9 +15,8 @@ from urllib.parse import urlsplit
 
 import storage
 from clock import SystemClock
-from database import Database
 from explain import faster_than
-from main import DATABASE_URL
+from main import open_shards
 from sessions import SESSION_LENGTH, hash_token
 
 SEARCHES = {"all items": 20, "a later page": 15, "a popular word": 20, "available now": 10, "a time": 20,
@@ -168,14 +166,14 @@ def main() -> None:
     options.add_argument("--popular", type=float, metavar="SECONDS", help="everybody looks at the same few things, and an item changes this often")
     given = options.parse_args()
     random.seed(8)
-    database = Database(os.environ.get("DATABASE_URL", DATABASE_URL))
-    owners = {row["display_code"]: row["owner_id"] for row in database.ask("SELECT display_code, owner_id FROM items")}
-    with database.writing() as db:                  # everybody is signed in; the member's ID is the cookie
+    shards = open_shards()
+    owners = {row["display_code"]: row["owner_id"] for row in shards.ask_each("SELECT display_code, owner_id FROM items")}
+    with shards.people.writing() as db:                 # everybody is signed in; the member's ID is the cookie
         db.execute("DELETE FROM sessions")
         for row in db.execute("SELECT id FROM members").fetchall():
             storage.insert(db, "sessions", {"token_hash": hash_token(row["id"]), "member_id": row["id"],
                                             "ends_at": SystemClock().now() + SESSION_LENGTH})
-    database.pool.close()
+    shards.close()
     took, answers = look(given.at, given.people, given.seconds, given.pause, given.popular) if given.popular else \
         use(given.at, given.people, given.seconds, given.pause, owners, given.screens)
     count = sum(answers.values())

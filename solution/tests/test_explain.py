@@ -14,7 +14,7 @@ import psycopg
 import pytest
 
 import explain
-from helpers import open_database
+from helpers import change_all, in_shards, open_database, shard_url
 from test_races import at_once
 from web import SLOT, WINDOW, Person, demo_app, programs, running
 
@@ -98,7 +98,7 @@ def test_every_no_that_random_requests_get_is_explained(app_people, record_prope
     operator.web.headers["Authorization"] = "Bearer op"
     dice, failed = random.Random(8), []
     paths = [path for path in {route.path for route in app.app.routes if route.path.startswith("/api")} if "wait" not in path]
-    bodies = [None, SLOT, WINDOW, NOW, NOW | {"end": "2027-01-08T12:00"}, {"account": "It fell"}, {"came_back": True}, {"up_to": "N-1"},
+    bodies = [None, SLOT, WINDOW, NOW, NOW | {"end": "2027-01-08T12:00"}, {"account": "It fell"}, {"came_back": True}, {"shown": [{"item": "EQ-1001", "id": "N-1"}]},
               {"code": "4821", "condition": "Good"}, {"passed": True, "condition": "Good"}, {"condition_notes": "Worn"}]
     fill = {"code": ["EQ-1001"] * 6 + ["EQ-1002", "EQ-1003", "a drill"], "reservation_id": ["R-1", "R-2", "R-3", "R-x"],
             "issue_id": ["I-1", "I-9"], "period_id": ["W-1", "B-1", "none"], "kind": ["damage", "missing", "dispute", "x"],
@@ -137,7 +137,7 @@ def test_every_no_that_random_requests_get_is_explained(app_people, record_prope
 
 def rows(app):
     count = "SELECT (SELECT count(*) FROM reservations) r, (SELECT count(*) FROM activity) a, (SELECT count(*) FROM notifications) n"
-    return tuple(app.state.catalog.database.ask(count)[0].values())
+    return tuple(sum(numbers) for numbers in zip(*(row.values() for row in in_shards(app.state.catalog, count))))
 
 
 def test_an_unexpected_error_in_the_middle_of_a_command(app_people, monkeypatch, record_property):
@@ -177,9 +177,8 @@ def test_a_database_that_cannot_save(app_people, record_property):
     """A disk that is full, as the database reports it."""
     app, (ana, ben, cal) = app_people
     before = rows(app)
-    with app.state.catalog.database.connection() as db:
-        db.execute("CREATE FUNCTION full_disk() RETURNS trigger AS $$ BEGIN RAISE disk_full; END $$ LANGUAGE plpgsql;"
-                   "CREATE TRIGGER full_disk BEFORE INSERT ON activity EXECUTE FUNCTION full_disk()")
+    change_all(app.state.catalog.shards, "CREATE FUNCTION full_disk() RETURNS trigger AS $$ BEGIN RAISE disk_full; END $$ LANGUAGE plpgsql",
+               "CREATE TRIGGER full_disk BEFORE INSERT ON activity EXECUTE FUNCTION full_disk()")
     answer = ben.post(RESERVE, SLOT, key="k")
     said = why(app, answer)
     record_property("rows before", str(before))
@@ -188,15 +187,14 @@ def test_a_database_that_cannot_save(app_people, record_property):
     assert answer.status_code == 503 and "failed: Unreachable 53100" in said and rows(app) == before
     assert "The disk of the database is full, so the change could not be saved. Nothing was saved" in said
     assert ana.get("/api/items").status_code == 200                 # looking still works
-    with app.state.catalog.database.connection() as db:
-        db.execute("DROP TRIGGER full_disk ON activity")
+    change_all(app.state.catalog.shards, "DROP TRIGGER full_disk ON activity")
     assert ben.post(RESERVE, SLOT, key="k").json()["id"] == "R-1"
 
 
 def test_an_item_that_somebody_else_holds(new_url, tmp_path, record_property):
     url = new_url()
-    app = demo_app(url, database=open_database(url, patience=0.4), log=tmp_path / "a.log")
-    with running(app) as address, psycopg.connect(url) as other:
+    app = demo_app(url, shards=open_database(url, patience=0.4), log=tmp_path / "a.log")
+    with running(app) as address, psycopg.connect(shard_url(url, "EQ-1002")) as other:
         ben = Person(address, "ben@example.com")
         other.execute("SELECT * FROM items WHERE display_code = 'EQ-1002' FOR UPDATE")
         assert ben.get("/api/items/EQ-1002").status_code == 200                                 # looking waits for nobody
@@ -284,7 +282,7 @@ def test_a_client_that_waits_is_not_gone(app_people):
 def test_a_program_that_was_killed(new_url, tmp_path, record_property):
     """The real program in a process of its own, killed while a request waits for an item."""
     url = new_url()
-    with programs(url, 1, tmp_path) as [(address, program)], psycopg.connect(url) as other:
+    with programs(url, 1, tmp_path) as [(address, program)], psycopg.connect(shard_url(url)) as other:
         ben = Person(address, "ben@example.com")
         other.execute("SELECT * FROM items FOR UPDATE")
         threading.Thread(target=lambda: pytest.raises(httpx.HTTPError, ben.web.post, RESERVE, json=SLOT, headers={
@@ -295,7 +293,7 @@ def test_a_program_that_was_killed(new_url, tmp_path, record_property):
     said = subprocess.run([sys.executable, HERE / "explain.py", tmp_path / "copy1.log", "dead" * 4],
                           capture_output=True, text=True).stdout
     record_property("the tool says", said.split("\n\n")[-1])
-    assert "It never ended. The program stopped, or is still busy, after this: got a connection and began a transaction." in said
+    assert "It never ended. The program stopped, or is still busy, after this: got a connection to shard 2 and began a transaction." in said
     assert "Nothing is saved." in said
 
 

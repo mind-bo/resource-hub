@@ -1,28 +1,47 @@
 name: resourcehub
 
-services:
-  db:
-    image: postgres:18-alpine
-    environment:
-      POSTGRES_USER: resourcehub
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-demo}   # from your shell or .env. It counts when the volume is new
-    command: ["postgres", "-c", "hba_file=/etc/pg_hba.conf", "-c", "wal_keep_size=1GB"]
-    ports: ["127.0.0.1:5432:5432"]              # only for tools on this machine. The copies do not need it
-    volumes: ["db-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
-    healthcheck: &answers
-      test: ["CMD", "pg_isready", "-U", "resourcehub", "-h", "127.0.0.1"]
-      interval: 10s
-      start_period: 30s
-      start_interval: 1s
+x-postgres: &postgres
+  image: postgres:18-alpine
+  environment:
+    POSTGRES_USER: resourcehub
+    POSTGRES_PASSWORD: ${DB_PASSWORD:-demo}     # from your shell or .env. It counts when the volume is new
+  command: ["postgres", "-c", "hba_file=/etc/pg_hba.conf", "-c", "wal_keep_size=1GB"]
+  healthcheck: &answers
+    test: ["CMD", "pg_isready", "-U", "resourcehub", "-h", "127.0.0.1"]
+    interval: 10s
+    start_period: 30s
+    start_interval: 1s
 
-  replica:                                      # repeats what db does. Nobody waits for it, as for the cache
+services:
+  people:                                       # members, sessions, and which numbers are given out
+    <<: *postgres
+    ports: ["127.0.0.1:5432:5432"]              # these three ports are only for tools on this machine
+    volumes: ["people-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
+
+  shard1:                                       # half of the items, each with everything about it
+    <<: *postgres
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: ["shard1-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
+
+  shard2:                                       # the other half
+    <<: *postgres
+    ports: ["127.0.0.1:5434:5432"]
+    volumes: ["shard2-data:/var/lib/postgresql", "./pg_hba.conf:/etc/pg_hba.conf:ro"]
+
+  replica1: &replica                            # repeats what shard1 does. Nobody waits for it
     image: postgres:18-alpine
     user: postgres
     entrypoint: ["sh", "/replica.sh"]
-    environment: { PGPASSWORD: "${DB_PASSWORD:-demo}" }
-    volumes: ["replica-data:/var/lib/postgresql", "./replica.sh:/replica.sh:ro"]
-    depends_on: { db: { condition: service_healthy } }
+    environment: { FOLLOWS: shard1, PGPASSWORD: "${DB_PASSWORD:-demo}" }
+    volumes: ["replica1-data:/var/lib/postgresql", "./replica.sh:/replica.sh:ro"]
+    depends_on: { shard1: { condition: service_healthy } }
     healthcheck: *answers
+
+  replica2:
+    <<: *replica
+    environment: { FOLLOWS: shard2, PGPASSWORD: "${DB_PASSWORD:-demo}" }
+    volumes: ["replica2-data:/var/lib/postgresql", "./replica.sh:/replica.sh:ro"]
+    depends_on: { shard2: { condition: service_healthy } }
 
   cache:                                        # nobody waits for it, and nobody needs it to start
     image: redis:8-alpine
@@ -33,15 +52,23 @@ services:
     image: resourcehub
     command: ["--demo", "--name", "a"]
     environment:
-      DATABASE_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@db/resourcehub
-      REPLICA_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@replica/resourcehub
-      REPLICA_MAY_LAG: ${REPLICA_MAY_LAG:-4}    # seconds. Older than that, and the main one reads
+      PEOPLE_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@people/resourcehub
+      SHARD_URLS: >-                            # shard 1, then shard 2. A new one goes to the end
+        postgresql://resourcehub:${DB_PASSWORD:-demo}@shard1/resourcehub
+        postgresql://resourcehub:${DB_PASSWORD:-demo}@shard2/resourcehub
+      REPLICA_URLS: >-                          # in the same order
+        postgresql://resourcehub:${DB_PASSWORD:-demo}@replica1/resourcehub
+        postgresql://resourcehub:${DB_PASSWORD:-demo}@replica2/resourcehub
+      REPLICA_MAY_LAG: ${REPLICA_MAY_LAG:-4}    # seconds. Older than that, and the shard itself reads
       CACHE_URL: redis://cache:6379
       OPERATOR_KEY:                             # passed on, if it is set
       REQUEST_LIMIT: ${REQUEST_LIMIT:-100}      # of one person in 10 seconds
     dns: ["127.0.0.1"]                          # no names from outside, so a stopped service is unknown at once
     volumes: ["logs:/data"]
-    depends_on: { db: { condition: service_healthy } }
+    depends_on:
+      people: { condition: service_healthy }
+      shard1: { condition: service_healthy }
+      shard2: { condition: service_healthy }
 
   b:
     <<: *copy
@@ -61,6 +88,9 @@ services:
       c: { condition: service_healthy }
 
 volumes:
-  db-data:
-  replica-data:
+  people-data:
+  shard1-data:
+  shard2-data:
+  replica1-data:
+  replica2-data:
   logs:

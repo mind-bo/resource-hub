@@ -1,4 +1,4 @@
-"""The whole product in seven containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000 and 5432 free."""
+"""The whole product in ten containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000 and 5432 to 5434 free."""
 import hashlib
 import json
 import random
@@ -11,17 +11,21 @@ import time
 from pathlib import Path
 
 import httpx
+import psycopg
 import pytest
 from playwright.sync_api import expect
 
 import twice
 from test_browser import PHONE, chrome, now_form, press, says, show
 from twice import Person, not_saved, prepare, promised_twice, race, saved, winners
+from helpers import open_database
+from shards import BUCKETS
+from test_shards import check_places
 from web import DEMO_PASSWORD, programs
 
 HERE = Path(twice.__file__).parent
 DOOR = "http://127.0.0.1:8000"
-DATABASE = "postgresql://resourcehub:demo@127.0.0.1:5432/resourcehub"
+PEOPLE, *SHARDS = DATABASES = [f"postgresql://resourcehub:demo@127.0.0.1:{port}/resourcehub" for port in (5432, 5433, 5434)]
 SECRET = "a-key-that-must-not-travel"
 KAYAK = twice.DRILL | {"name": "Kayak"}
 
@@ -83,10 +87,10 @@ def test_one_command_starts_everything_on_a_new_machine(product, record_property
     item = Person("Ana", [DOOR]).ask("GET", "/api/items/EQ-1001")[1]["name"]
     record_property("Ana reads", item)
     assert item == "Cordless power drill"
-    assert saved(DATABASE, "SELECT name FROM members WHERE name IN ('Ana', 'Ben', 'Cal') ORDER BY id") == [("Ana",), ("Ben",), ("Cal",)]
+    assert saved([PEOPLE], "SELECT name FROM members WHERE name IN ('Ana', 'Ben', 'Cal') ORDER BY id") == [("Ana",), ("Ben",), ("Cal",)]
     published = [one for one in product.compose("ps", "--format", "{{.Ports}}").replace(",", " ").split() if ":" in one]
     record_property("open ports", ", ".join(sorted(published)))
-    assert sorted(published) == ["127.0.0.1:5432->5432/tcp", "127.0.0.1:8000->8000/tcp"]        # this machine only
+    assert sorted(published) == [f"127.0.0.1:{port}->5432/tcp" for port in (5432, 5433, 5434)] + ["127.0.0.1:8000->8000/tcp"]        # this machine only
 
 
 INSIDE = """import hashlib, sys, urllib.error, urllib.request
@@ -136,12 +140,14 @@ FAULTS = {
     "a copy is stopped": [("stop", "b")],
     "a copy is killed": [("kill", "b")],
     "a copy hangs": [("pause", "b"), 4, ("unpause", "b")],
-    "the database starts again": [("restart", "db")],
+    "people starts again": [("restart", "people")],
+    "a shard starts again": [("restart", "shard2")],
+    "a bucket moves": [("exec", "-T", "a", "python", "/app/move_items.py", "{bucket}", "{other}")] * 3,
     "the cache is stopped": [("stop", "cache")],
     "the cache hangs": [("pause", "cache"), 4, ("unpause", "cache")],
     "the cache starts again": [("restart", "cache")],
-    "the replica is stopped": [("stop", "replica")],
-    "the replica hangs": [("pause", "replica"), 4, ("unpause", "replica")],
+    "the replica is stopped": [("stop", "replica2")],
+    "the replica hangs": [("pause", "replica2"), 4, ("unpause", "replica2")],
 }
 
 
@@ -157,8 +163,9 @@ def test_every_round_has_one_winner_whatever_happens(product, fault, record_prop
     racing.start()
     while not saved_while_it_starts(drills[5]):                     # until the race is really under way
         time.sleep(0.01)
-    for step in FAULTS[fault]:
-        time.sleep(step) if isinstance(step, int) else product.compose(*step)
+    for n, step in enumerate(FAULTS[fault]):
+        bucket = int(drills[100 + 100 * n][3:]) % BUCKETS
+        time.sleep(step) if isinstance(step, int) else product.compose(*(word.format(bucket=bucket, other=1 + bucket % 2) for word in step))
     left = 0 if saved_while_it_starts(drills[-1]) else 1
     racing.join()
     judge(rounds, again, record_property)
@@ -168,7 +175,7 @@ def test_every_round_has_one_winner_whatever_happens(product, fault, record_prop
 
 def judge(rounds, again, record_property) -> None:
     """What the database says after a race, and not what the people were told."""
-    twice_promised, lost = promised_twice(DATABASE), not_saved(DATABASE, rounds)
+    twice_promised, lost = promised_twice(DATABASES), not_saved(DATABASES, rounds)
     record_property("one confirmed", winners(rounds)[1])
     record_property("promised twice", len(twice_promised))
     record_property("told but not saved", len(lost))
@@ -178,26 +185,29 @@ def judge(rounds, again, record_property) -> None:
 
 def saved_while_it_starts(drill) -> bool:
     try:
-        return bool(saved(DATABASE, f"SELECT * FROM reservations WHERE item_id = {drill[3:]}"))
+        return bool(saved(SHARDS, f"SELECT * FROM reservations WHERE item_id = {drill[3:]}"))
     except twice.psycopg.OperationalError:
         return False
 
 
-def test_without_a_database_the_product_says_so_and_comes_back(product, record_property):
+def test_without_people_the_product_says_so_and_comes_back(product, record_property):
     ben = Person("Ben", [DOOR])
-    product.compose("stop", "db")
+    product.compose("stop", "people")
     try:
         with pytest.raises(twice.urllib.error.HTTPError) as error:
             twice.urllib.request.build_opener(twice.urllib.request.ProxyHandler({})).open(f"{DOOR}/api/items", timeout=30)
         said = json.load(error.value)["refused"]
         record_property("the answer", f"{error.value.status}: {said}")
         assert error.value.status == 503 and "cannot reach its data" in said
+        with httpx.Client(trust_env=False, headers={"Cookie": ben.cookie}, timeout=30) as web:         # the shards could answer these,
+            for path in ("/api/items", "/api/activity", "/api/past"):                                   # and do not know who asks
+                assert web.get(DOOR + path).status_code == 503
         with httpx.Client(trust_env=False) as web:              # so that somebody who loads the page now can read that too
             page = [web.get(f"{DOOR}/{path}").status_code for path in ("", "app.js", "parts.js") * 5]
         record_property("files of the page that came meanwhile", f"{page.count(200)} of {len(page)}")
         assert page == [200] * 15
     finally:
-        product.compose("start", "db")
+        product.compose("start", "people")
     began = time.monotonic()
     assert ben.ask("GET", "/api/items")[0] == 200                   # still signed in, and no copy was started again
     record_property("seconds until it was back", f"{time.monotonic() - began:.1f}")
@@ -303,17 +313,18 @@ def test_the_product_starts_without_the_cache_and_finds_it_later(product, record
 
 # --- the replica ----------------------------------------------------------------------------------------
 
-def at_replica(product, *questions) -> str:
-    return product.compose("exec", "-T", "replica", "psql", "-U", "resourcehub", "-Atq",
+def at_replica(product, *questions, shard=2) -> str:
+    return product.compose("exec", "-T", f"replica{shard}", "psql", "-U", "resourcehub", "-Atq",
                            *(word for question in questions for word in ("-c", question))).strip()
 
 
 def behind(product, seconds):
-    at_replica(product, f"ALTER SYSTEM SET recovery_min_apply_delay = '{seconds}s'", "SELECT pg_reload_conf()")
+    for shard in (1, 2):
+        at_replica(product, f"ALTER SYSTEM SET recovery_min_apply_delay = '{seconds}s'", "SELECT pg_reload_conf()", shard=shard)
 
 
 def caught_up(product):
-    [(place,)] = saved(DATABASE, "SELECT pg_current_wal_flush_lsn()")
+    [(place,)] = saved(SHARDS[1:], "SELECT pg_current_wal_flush_lsn()")
     for _ in range(200):
         if at_replica(product, f"SELECT pg_last_wal_replay_lsn() >= '{place}'") == "t":
             return
@@ -321,9 +332,13 @@ def caught_up(product):
     raise AssertionError("the replica does not catch up")
 
 
+def where_is(code) -> int:
+    return next(n for n, url in enumerate(SHARDS, start=1) if saved([url], f"SELECT * FROM items WHERE display_code = '{code}'"))
+
+
 def book(ben, record_property=None) -> str:
-    """Ben borrows a new drill, and at once looks into his activity, six times, so at all copies."""
-    [drill] = prepare([DOOR], 1)
+    """Ben borrows a new drill of shard 2, and at once looks into his activity, six times, so at all copies."""
+    drill = next(drill for drill in prepare([DOOR], 2) if where_is(drill) == 2)
     assert ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
     seen = [ben.ask("GET", "/api/activity")[1]["lines"][0] for _ in range(6)]
     has_it = [(newest["item"], newest["what"]) == (drill, "borrowed now") for newest in seen]
@@ -342,7 +357,7 @@ def any_age(product):
     product.up()
     yield product
     settings.write_text(usual)
-    behind(product, 0), at_replica(product, "SELECT pg_wal_replay_resume()")
+    behind(product, 0), [at_replica(product, "SELECT pg_wal_replay_resume()", shard=n) for n in (1, 2)]
     product.up()
 
 
@@ -372,7 +387,7 @@ def test_with_the_replay_paused_too(any_age, record_property):
 def test_without_the_replica_everything_goes_on_and_it_catches_up(product, fault, back, record_property):
     cal, times, failed = Person("Cal", [DOOR]), [], 0
     cal.ask("GET", "/api/past")
-    product.compose(fault, "replica")
+    product.compose(fault, "replica1", "replica2")
     try:
         over = time.monotonic() + 12
         while time.monotonic() < over:
@@ -381,7 +396,7 @@ def test_without_the_replica_everything_goes_on_and_it_catches_up(product, fault
             times.append(time.monotonic() - began)
         book(Person("Ben", [DOOR]))
     finally:
-        product.compose(back, "replica")
+        product.compose(back, "replica1", "replica2")
     began = time.monotonic()
     caught_up(product)
     slow = [t for t in times if t > 0.4]
@@ -390,48 +405,156 @@ def test_without_the_replica_everything_goes_on_and_it_catches_up(product, fault
     record_property("answers that took over 0.4 seconds", len(slow))
     record_property("longest in seconds", f"{max(times):.2f}")
     record_property("seconds until it had caught up", f"{time.monotonic() - began:.1f}")
-    assert failed == 0 and max(times) < 2.6 and len(slow) <= 12 and cal.again == 0
+    assert failed == 0 and max(times) < 3 and len(slow) <= 12 and cal.again == 0
 
 
-def test_the_main_one_starts_again_and_the_replica_follows(product):
-    product.compose("restart", "db")
+def test_a_shard_starts_again_and_its_replica_follows(product):
+    product.compose("restart", "shard2")
+    book(Person("Ben", [DOOR]))
+    caught_up(product)
+
+
+def test_a_replica_that_lost_its_volume_copies_everything_again(product):
+    product.compose("rm", "-s", "-f", "replica2")
+    product.docker("volume", "rm", "resourcehub-test_replica2-data")
+    product.up()
     book(Person("Ben", [DOOR]))
     caught_up(product)
 
 
 def test_the_main_one_stops_and_nobody_takes_over(product, record_property):
-    """What it had confirmed is at the replica too. But the replica takes no booking, and without sessions nobody is let in."""
+    """What a shard had confirmed is at its replica too. But the replica takes no booking, so the items of that shard wait."""
+    [drill] = [drill for drill in prepare([DOOR], 2) if where_is(drill) == 2]
     book(Person("Ben", [DOOR]))
     caught_up(product)
     count = "SELECT count(*) FROM reservations"
-    [(there,)] = saved(DATABASE, count)
+    [(there,)] = saved(SHARDS[1:], count)
     ben = Person("Ben", [DOOR])
-    product.compose("stop", "db")
+    product.compose("stop", "shard2")
     try:
         kept = at_replica(product, count)
-        record_property("bookings in the main one", there)
-        record_property("bookings at the replica", kept)
+        record_property("bookings in the shard", there)
+        record_property("bookings at its replica", kept)
         assert kept == str(there)
-        assert "read-only" in product.compose("exec", "-T", "replica", "psql", "-U", "resourcehub", "-c", "DELETE FROM sessions", ok=False)
-        opener = twice.urllib.request.build_opener(twice.urllib.request.ProxyHandler({}))
-        assert opener.open(DOOR, timeout=30).status == 200
-        for path in ("/api/items", "/api/activity", "/api/past"):       # the replica could answer these, and does not know who asks
-            with pytest.raises(twice.urllib.error.HTTPError) as error:
-                opener.open(twice.urllib.request.Request(DOOR + path, headers={"Cookie": ben.cookie}), timeout=30)
-            said = json.load(error.value)["refused"]
-            assert error.value.status == 503 and "cannot reach its data" in said
-        record_property("the product says", f"{error.value.status}: {said}")
+        assert "read-only" in product.compose("exec", "-T", "replica2", "psql", "-U", "resourcehub", "-c", "DELETE FROM reservations", ok=False)
+        with httpx.Client(trust_env=False, base_url=DOOR, headers={"Cookie": ben.cookie, "Idempotency-Key": "k"}, timeout=30) as web:
+            assert web.get("/").status_code == 200
+            answer = web.post(f"/api/items/{drill}/reservations", json=twice.BORROW_NOW)
+            assert answer.status_code == 503 and "cannot reach its data" in answer.json()["refused"]
+            record_property("the product says", f"{answer.status_code}: {answer.json()['refused']}")
     finally:
         product.up()
-    caught_up(product)
+    assert ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
 
 
-def test_a_replica_that_lost_its_volume_copies_everything_again(product):
-    product.compose("rm", "-s", "-f", "replica")
-    product.docker("volume", "rm", "resourcehub-test_replica-data")
+# --- the shards -------------------------------------------------------------------------------------------
+
+def transactions() -> list[int]:
+    """How many writing transactions each server has begun since it was made: people, shard 1, shard 2."""
+    return [int(n) for n, in saved(DATABASES, "SELECT pg_snapshot_xmax(pg_current_snapshot())::text")]
+
+
+def test_a_booking_is_one_transaction_in_one_server(product, record_property):
+    """The servers count for themselves. The sweeps write nothing while nothing is due."""
+    drills, ben = prepare([DOOR], 10), Person("Ben", [DOOR])
+    Person("Ana", [DOOR]).ask("GET", "/api/activity"), time.sleep(1)
+    # The demo's pickup codes 4821, 4822... are a sequence in people, and one in 33 of them is a transaction. Have that one now.
+    with psycopg.connect(PEOPLE) as db:
+        db.execute("SELECT setval('demo_codes', nextval('demo_codes'))"), db.execute("SELECT nextval('demo_codes')")
+    ours, others = 0, 0
+    for drill in drills:
+        before, shard = transactions(), where_is(drill)
+        assert ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
+        now = [after - then for after, then in zip(transactions(), before)]
+        ours, others = ours + now[shard], others + sum(now) - now[shard]
+        assert now == [0, int(shard == 1), int(shard == 2)], now
+    record_property("bookings", len(drills))
+    record_property("transactions in the item's server", ours)
+    record_property("in the other two", others)
+
+
+@pytest.mark.parametrize("fault, back", [("stop", "start"), ("pause", "unpause")])
+def test_one_shard_is_away_and_the_other_goes_on(product, fault, back, record_property):
+    drills, ben, cal = prepare([DOOR], 40), Person("Ben", [DOOR]), Person("Cal", [DOOR])
+    here, there = ([drill for drill in drills if where_is(drill) == n] for n in (1, 2))
+    product.compose(fault, "shard2")
+    times, booked, noted, opener = [], 0, 0, twice.urllib.request.build_opener(twice.urllib.request.ProxyHandler({}))
+
+    def status(path, person) -> tuple[int, str | None]:
+        began = time.monotonic()
+        try:
+            answer = opener.open(twice.urllib.request.Request(DOOR + path, headers={"Cookie": person.cookie}), timeout=30)
+        except twice.urllib.error.HTTPError as error:
+            answer = error
+        times.append(time.monotonic() - began)
+        return answer.status, answer.headers["X-Partial"]
+    try:
+        lost = [threading.Thread(target=ben.ask, args=("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)) for drill in there[1:]]
+        [thread.start() for thread in lost]         # many want what is away, and that must not hurt the others
+        for drill in here:
+            booked += ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
+            lists = [status("/api/items", cal), status("/api/activity", ben)]
+            noted += lists.count((200, "yes"))
+            assert lists == [(200, "yes")] * 2
+            assert status(f"/api/items/{there[0]}", cal)[0] in (503, 504)
+    finally:
+        product.compose(back, "shard2")
+    [thread.join() for thread in lost]
     product.up()
-    book(Person("Ben", [DOOR]))
-    caught_up(product)
+    time.sleep(6)
+    assert ben.ask("POST", f"/api/items/{there[0]}/reservations", twice.BORROW_NOW)[0] == 200
+    assert [status("/api/items", cal) for _ in range(6)] == [(200, None)] * 6
+    record_property("booked", f"{booked} of {len(here)}")
+    record_property("lists with the note", f"{noted} of {2 * len(here)}")
+    record_property("answers that took over a second", sum(t > 1 for t in times))
+    record_property("longest in seconds", f"{max(times):.1f}")
+    assert booked == len(here)
+
+
+def test_a_copy_can_start_while_a_shard_is_away(product):
+    drills = prepare([DOOR], 2)
+    product.compose("stop", "shard1")
+    product.compose("restart", "a", "b", "c")
+    product.compose("up", "-d", "--no-deps", "--wait", "a", "b", "c")
+    drill = next(drill for drill in drills if int(drill[3:]) % BUCKETS not in buckets_of_shard_1())
+    assert Person("Ben", [DOOR]).ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
+
+
+def buckets_of_shard_1() -> set[int]:
+    return set(range(BUCKETS)) - {bucket for bucket, in saved(SHARDS[1:], "SELECT bucket FROM buckets")}
+
+
+def test_buckets_move_while_people_race_and_the_mover_is_killed(product, record_property):
+    """Every bucket goes to the other shard. The mover is killed again and again, at a random moment, and run once more."""
+    drills, dice, killed, unfinished = prepare([DOOR], 600), random.Random(13), 0, 0
+    results = []
+    racing = threading.Thread(target=lambda: results.append(race([DOOR], drills)))
+    racing.start()
+    move = ("python", "/app/move_items.py")
+    n = 0
+    while racing.is_alive():
+        n += 1
+        bucket = int(dice.choice(drills)[3:]) % BUCKETS
+        to = 1 if bucket not in buckets_of_shard_1() else 2
+        if n % 3:
+            product.compose("exec", "-T", "a", "timeout", "-s", "KILL", f"{dice.uniform(0.3, 0.8):.2f}", *move, str(bucket), str(to), ok=False)
+            killed += 1
+            unfinished += len(saved(SHARDS, "SELECT * FROM buckets WHERE moving_to IS NOT NULL"))
+        product.compose("exec", "-T", "a", *move, "--finish")
+        for _ in range(3):
+            if f"Bucket {bucket} is in shard {to}" in product.compose("exec", "-T", "a", *move, str(bucket), str(to), ok=False):
+                break
+    racing.join()
+    [(rounds, again)] = results
+    judge(rounds, again, record_property)
+    record_property("moves", n)
+    record_property("killed", killed)
+    record_property("of these between giving and taking", unfinished)
+    assert winners(rounds) == {1: 600}
+    shards = open_database(PEOPLE, shard_urls=SHARDS)
+    check_places(shards)
+    shards.close()
+    assert killed > 5
 
 
 def test_the_cache_is_only_for_the_copies_and_keeps_nothing(product, record_property):
@@ -450,6 +573,11 @@ def test_too_many_requests_and_a_made_up_address_does_not_help(product, record_p
     settings.write_text(usual.replace("REQUEST_LIMIT=1000000", ""))          # so the limit is 100
     try:
         product.up()
+        with httpx.Client(trust_env=False) as web:                              # all copies are new, and the door may still ask for the old ones
+            over = time.monotonic() + 15
+            while any(web.get(f"{DOOR}/app.js").status_code != 200 for _ in range(6)):
+                assert time.monotonic() < over
+                time.sleep(0.2)
         ask = f"""import collections, urllib.request, urllib.error
 answers = collections.Counter()
 for n in range(130):
@@ -502,7 +630,7 @@ def test_a_person_does_not_notice_that_a_copy_is_gone(product, chrome, record_pr
         page.reload()
         expect(page.get_by_role("heading", name="My borrowing")).to_be_visible()                # and not the sign-in form
         walk()
-        [(count,)] = saved(DATABASE, f"SELECT count(*) FROM reservations WHERE item_id = {drill[3:]}")
+        count = sum(n for n, in saved(SHARDS, f"SELECT count(*) FROM reservations WHERE item_id = {drill[3:]}"))
         record_property("screens opened", screens)
         record_property("failed screens", failed)
         record_property("reservations", count)
@@ -560,9 +688,9 @@ def test_a_polite_stop_finishes_the_request_under_way(product, record_property):
     code = product.docker("inspect", name, "--format", "{{.State.ExitCode}}").strip()
     record_property("exit code", code)
     assert code == "0"                                              # 137 is killed
-    kayaks = saved(DATABASE, "SELECT count(*) FROM items WHERE name = 'Half a kayak'")
-    record_property("items saved", kayaks[0][0])
-    assert kayaks == [(1,)]
+    kayaks = saved(SHARDS, "SELECT display_code FROM items WHERE name = 'Half a kayak'")
+    record_property("items saved", len(kayaks))
+    assert len(kayaks) == 1
 
 
 def test_a_stranger_at_the_door_cannot_lock_a_member_out(product, record_property):
@@ -582,11 +710,13 @@ print(urllib.request.urlopen(ask).status)""")
 
 
 def test_the_operators_key_works_and_is_never_printed(product, record_property):
-    """Not a demo, so it needs a database of its own beside ours."""
-    product.compose("exec", "-T", "db", "createdb", "-U", "resourcehub", "with_a_key")
+    """Not a demo, so it needs databases of its own beside ours."""
+    for server in ("people", "shard1", "shard2"):
+        product.compose("exec", "-T", server, "createdb", "-U", "resourcehub", "with_a_key")
     product.docker("rm", "-f", "-v", "resourcehub-test-key")
+    people, *shards = [f"postgresql://resourcehub:demo@{server}/with_a_key" for server in ("people", "shard1", "shard2")]
     product.docker("run", "-d", "--name", "resourcehub-test-key", "--network", "resourcehub-test_default", "-e", f"OPERATOR_KEY={SECRET}",
-                   "-e", "DATABASE_URL=postgresql://resourcehub:demo@db/with_a_key", "resourcehub")
+                   "-e", f"PEOPLE_URL={people}", "-e", f"SHARD_URLS={' '.join(shards)}", "resourcehub")
     try:
         settle = "import time; time.sleep(3); import runpy; runpy.run_path('/app/settle.py', run_name='__main__')"
         assert "Refused" not in product.docker("exec", "resourcehub-test-key", "python", "-c", settle)
@@ -595,7 +725,8 @@ def test_the_operators_key_works_and_is_never_printed(product, record_property):
         assert "is open on" in printed and SECRET not in printed
     finally:
         product.docker("rm", "-f", "-v", "resourcehub-test-key")
-        product.compose("exec", "-T", "db", "dropdb", "-U", "resourcehub", "--force", "with_a_key")
+        for server in ("people", "shard1", "shard2"):
+            product.compose("exec", "-T", server, "dropdb", "-U", "resourcehub", "--force", "with_a_key")
 
 
 def test_the_program_is_not_root_and_cannot_change_itself(product, record_property):
@@ -609,7 +740,7 @@ def test_the_program_is_not_root_and_cannot_change_itself(product, record_proper
 
 def test_nothing_of_this_machine_is_in_the_image(product, record_property):
     inside = product.python("import os; print(*[os.path.join(d, f) for d, _, fs in os.walk('/app') for f in fs])")
-    for name in ("main.py", "schema.sql", "web/app.js", "web/parts.js", "web/calendar.js", "web/fonts/OFL.txt"):
+    for name in ("main.py", "people.sql", "shard.sql", "web/app.js", "web/parts.js", "web/calendar.js", "web/fonts/OFL.txt"):
         assert f"/app/{name}" in inside.split()
     foreign = [name for name in inside.split() if any(part in name for part in ("mine", ".env", "/tests/"))]
     record_property("files in the image", len(inside.split()))

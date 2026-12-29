@@ -1,9 +1,10 @@
-"""The tests of Challenge 9, turned round: now there are three copies, and one database."""
+"""The tests of Challenge 9, turned round: now there are three copies, and one place for each item."""
 import json
 
 import pytest
 
 from twice import Person, not_saved, prepare, promised_twice, race, saved, winners
+from helpers import shard_url, urls_of
 from web import programs
 
 LATER = {"kind": "Book for later", "start": "2027-01-09T15:00", "end": "2027-01-09T17:00"}
@@ -19,7 +20,7 @@ def copies(new_url, tmp_path):
 def test_every_round_has_one_winner(copies, tmp_path, record_property):
     url, addresses = copies
     rounds, again = race(addresses, prepare(addresses, 100))
-    twice, lost = promised_twice(url), not_saved(url, rounds)
+    twice, lost = promised_twice(urls_of(url)), not_saved(urls_of(url), rounds)
     record_property("rounds", len(rounds))
     record_property("one confirmed", winners(rounds)[1])
     record_property("promised twice", len(twice))
@@ -34,8 +35,8 @@ def test_every_round_has_one_winner(copies, tmp_path, record_property):
 
 def test_copies_that_start_together_add_one_demo(copies):
     url, _ = copies
-    assert saved(url, "SELECT id, name FROM members ORDER BY id") == [("M-101", "Ana"), ("M-102", "Ben"), ("M-103", "Cal")]
-    assert saved(url, "SELECT display_code FROM items ORDER BY id") == [("EQ-1001",), ("EQ-1002",)]
+    assert saved([url], "SELECT id, name FROM members ORDER BY id") == [("M-101", "Ana"), ("M-102", "Ben"), ("M-103", "Cal")]
+    assert saved(urls_of(url)[1:], "SELECT display_code FROM items") == [("EQ-1002",), ("EQ-1001",)]     # shard 1, shard 2
 
 
 def test_what_two_copies_got_wrong_is_right(copies, record_property):
@@ -45,7 +46,7 @@ def test_what_two_copies_got_wrong_is_right(copies, record_property):
     first = ben.ask("POST", f"/api/items/{drill}/reservations", LATER, key="one press")[:2]
     ben.addresses = [b]                                         # the same cookie and the same key, at another copy
     assert ben.ask("POST", f"/api/items/{drill}/reservations", LATER, key="one press")[:2] == first
-    [(count,)] = saved(url, "SELECT count(*) FROM reservations")
+    [(count,)] = saved([shard_url(url, drill)], "SELECT count(*) FROM reservations")
     record_property("reservations for one request key", count)
     assert first[0] == 200 and count == 1
 
@@ -57,7 +58,7 @@ def test_what_two_copies_got_wrong_is_right(copies, record_property):
     assert ladder != kayak
 
     Person("Dan", [a]), Person("Eve", [b])
-    members = saved(url, "SELECT id FROM members ORDER BY id")[3:]
+    members = saved([url], "SELECT id FROM members ORDER BY id")[3:]
     record_property("signed up at a and at b", " and ".join(id for id, in members))
     assert members == [("M-104",), ("M-105",)]
 

@@ -2,10 +2,11 @@
 import time
 from contextlib import contextmanager
 
-from database import Counting, Database
+from database import Impatient, ShardDatabase
+from shards import Shards
 
 
-class NoTransactions(Database):
+class NoTransactions(ShardDatabase):
     """Saves statement by statement: each is a small transaction of its own, so no lock outlives its statement."""
 
     @contextmanager
@@ -14,20 +15,18 @@ class NoTransactions(Database):
             yield db
 
 
-class Careless(Counting):
+class Careless(Impatient):
     def execute(self, question, values=None, **options):
         return super().execute(question.replace("FOR UPDATE", ""), values, **options)
 
 
-class NoLock(Database):
+class NoLock(ShardDatabase):
     """Transactions, but nobody waits for anybody. Only what the database refuses by itself is left."""
 
-    def __init__(self, url, **options):
-        super().__init__(url, **options)
-        self.pool.connection_class = Careless
+    connection_class = Careless
 
 
-class Slow(Database):
+class Slow(ShardDatabase):
     """Everything is decided and nothing is committed yet, for one second: time to stop a copy at the worst moment."""
 
     @contextmanager
@@ -37,14 +36,15 @@ class Slow(Database):
             time.sleep(1)
 
 
-def drop_constraint(database: Database) -> None:
-    with database.connection() as db:
-        db.execute("ALTER TABLE reservations DROP CONSTRAINT one_promise_at_a_time")
+def drop_constraint(shards: Shards) -> None:
+    for shard in shards.shards:
+        with shard.connection() as db:
+            db.execute("ALTER TABLE reservations DROP CONSTRAINT one_promise_at_a_time")
 
 
 if __name__ == "__main__":          # python broken.py NoLock --demo --port 8001
     import sys
 
     import main
-    main.Database = globals()[sys.argv.pop(1)]
+    main.ShardDatabase = globals()[sys.argv.pop(1)]
     main.main()

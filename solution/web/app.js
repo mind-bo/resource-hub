@@ -29,11 +29,15 @@ async function once(id, method, path, body, key) {
   const answer = response.status === 204 ? null : await response.json();
   if (response.status === 401 && me) { me = null; go("explore", "You are signed out.", "info", answer.refused, withId({ request: id })); }
   if (!response.ok) throw new Refusal(answer, response);
+  if (response.headers.get("X-Partial")) lacking.add(answer);
   for (const one of [answer].flat()) if (one?.now) one.came = Date.now();      // so that nowAt can add the time since then
   return answer;
 }
 
 const get = path => call("GET", path);
+
+// The answers that lack the items of a part of the product which does not answer at the moment.
+const lacking = new WeakSet();
 
 const unanswered = new Map();       // what was asked -> its request key, until an answer arrives
 
@@ -193,26 +197,54 @@ const nowAt = item => demo ? Date.parse(item.now ?? demo.now)
 // A moment as the clock beside the item shows it: 2027-01-08T10:00
 const clock = (moment, item) => new Date(moment).toLocaleString("sv-SE", { timeZone: item.time_zone }).replace(" ", "T").slice(0, 16);
 
+// --- a list that lacks something ---
+
+const LACKS = "Some items cannot be reached right now, so a list may lack them.";
+
+// Marks what is on the screen because of an answer that lacks something. The mark stays with it, also on the way back from an item.
+const marked = (answer, element) => {
+  if (lacking.has(answer)) element.setAttribute("data-lacks", "");
+  return element;
+};
+
+// The note above the screen, for as long as something on it has that mark.
+function note() {
+  const place = document.getElementById("partial"), lacks = document.querySelector("#screen [data-lacks]");
+  if (!lacks !== !place.firstChild) place.replaceChildren(...(lacks ? [msg("warn", "", LACKS)] : []));
+}
+
+// "You have nothing" may be wrong if a part of the answer is missing. So this stands there instead.
+const gap = (again = () => draw(true)) => el("div", { class: "empty", "data-lacks": true }, h(2, "Nothing to show right now"),
+  p("Some items cannot be reached. What you look for may be among them."),
+  el("button", { type: "button", class: "btn sec", onclick: again }, "Try again"));
+
 // A long list: one page of lines, and a button for the next one. More lines go below, and none moves.
 // first is the answer with the first page. nothing is what stands there if that one is empty.
-async function pages(path, values, line, nothing, box = el("ul", { class: "list" })) {
+// all has every line with its row, as on the screen, and loaded(all) is called after each page.
+async function pages(path, values, line, nothing, { box = el("ul", { class: "list" }), loaded = () => {} } = {}) {
   const more = el("button", { type: "button", class: "btn sec", onclick: next }, "Show more");
   const wrong = el("div", { class: "stack", role: "alert" });          // beside the button, because the top of the page is far away
+  const all = [], list = el("div", { class: "stack" });
   let after = null;
   async function load() {
     const answer = await get(`${path}?` + new URLSearchParams({ ...values, ...(after && { after }) }));
     const rows = answer.lines.map(line);
     box.append(...rows);
+    all.push(...answer.lines.map((one, n) => [one, rows[n]]));
+    marked(answer, list);
     after = answer.next;                        // only now: after a failure the next press asks for the same page
     more.hidden = !after;
-    return { ...answer, rows };
+    loaded(all);
+    return Object.assign(answer, { rows, lacks: lacking.has(answer) });
   }
   async function next() {
     more.disabled = true;                       // two quick presses have the same place, so they would bring the same lines twice
     let goOn = more;
     try {
-      goOn = (await load()).rows[0] ?? box.lastElementChild;                   // the reader goes on at the first new line
-      wrong.replaceChildren();                  // not before: without the message the page is shorter, and it would jump
+      const { rows, lacks } = await load();
+      goOn = rows[0] ?? box.lastElementChild;                   // the reader goes on at the first new line
+      wrong.replaceChildren(...(lacks ? [msg("warn", "", LACKS)] : []));       // not before: a shorter page would jump
+      note();
     } catch (problem) {
       wrong.replaceChildren(msg(problem.early ? "warn" : "bad", "More lines could not be loaded.",
         problem instanceof Refusal ? problem.message : 'Press "Show more" to try again.', withId(problem)));
@@ -221,10 +253,11 @@ async function pages(path, values, line, nothing, box = el("ul", { class: "list"
     if (![more, document.body].includes(document.activeElement)) return;         // the reader is somewhere else by now
     if (goOn !== more) goOn.tabIndex = -1;                      // a line can take the focus from the program, but not from the Tab key
     goOn.focus({ preventScroll: true });
-    if (wrong.firstChild) more.scrollIntoView({ block: "nearest" });             // the message has pushed the button down
+    if (goOn === more) more.scrollIntoView({ block: "nearest" });                // the message has pushed the button down
   }
   const first = await load();
-  return { first, list: el("div", { class: "stack" }, first.lines.length ? box : nothing, wrong, more) };
+  list.append(...[first.lines.length ? box : first.lacks ? gap() : nothing, wrong, more].filter(Boolean));
+  return { first, all, list };
 }
 
 // --- the ten screens -------------------------------------------------------------------------
@@ -255,7 +288,7 @@ async function explore() {
 
   async function find(values) {
     const { name, category, area } = values, times = time(values);
-    const { list } = await pages("/api/items", Object.fromEntries(Object.entries(values).filter(([, v]) => v)),
+    const { first, list } = await pages("/api/items", Object.fromEntries(Object.entries(values).filter(([, v]) => v)),
       item => itemRow(item, values.available_now),
       empty("Nothing fits", ["No item", name && `named "${name}"`, category && `in ${category}`,
         area && `in ${area}`, times ? `is ${times}.` : "is listed."].filter(Boolean).join(" "),
@@ -265,7 +298,9 @@ async function explore() {
     asked = values;
     results.replaceChildren(
       head("Explore", times ? `Items that are ${times}. Times are on the clock of each item.` : "The items near you come first.",
-        ...(values.available_now ? [again("Show all items", "sec", "available_now", "end")] : [])), list);
+        ...(values.available_now ? [again("Show all items", "sec", "available_now", "end")] : [])),
+      first.lacks && !first.lines.length ? gap(() => attempt(() => search(values), "Not searched.")) : list);    // the same search again
+    note();
     words.replaceChildren(el("b", {}, times ? times[0].toUpperCase() + times.slice(1) : "Any time"),
       el("span", { class: "small" }, [name, category, area].filter(Boolean).join(", ") || "All items"));
   }
@@ -504,8 +539,8 @@ async function borrowing() {
   const booked = state => items.flatMap(item => item.reservations.filter(r => r.state === state).map(r => [r, item]))
     .sort(([a], [b]) => Date.parse(a.start) - Date.parse(b.start)).map(([r, item]) => reservationRow(r, item));
   const next = [...items.filter(item => item.loan).map(item => loanRow(item.loan, item)), ...booked("Confirmed")], waiting = booked("Pending");
-  return [head("My borrowing", items.length > 0 && CLOCKS, link("explore", "Explore", "btn sec")),
-    !items.length && empty("Nothing is open", "Find a drill, tent or camera that is free when you need it.", link("explore", "Explore equipment", "btn")),
+  return [marked(items, head("My borrowing", items.length > 0 && CLOCKS, link("explore", "Explore", "btn sec"))),
+    !items.length && (lacking.has(items) ? gap() : empty("Nothing is open", "Find a drill, tent or camera that is free when you need it.", link("explore", "Explore equipment", "btn"))),
     next.length > 0 && el("section", {}, h(2, "Next up"), list(next)),
     waiting.length > 0 && el("section", {}, h(2, "Waiting for an answer"), list(waiting))];
 }
@@ -538,8 +573,8 @@ function requestRow(r, all) {
 
 async function requests() {
   waiting = await get("/api/requests");
-  return [head("Incoming requests", `A request holds no time until you approve it. ${CLOCKS}`),
-    waiting.length ? list(waiting.map(r => requestRow(r, waiting)))
+  return [marked(waiting, head("Incoming requests", `A request holds no time until you approve it. ${CLOCKS}`)),
+    waiting.length ? list(waiting.map(r => requestRow(r, waiting))) : lacking.has(waiting) ? gap()
       : empty("Nobody is waiting for an answer", "New requests for your items appear here and in Notifications.",
           link("equipment", "My equipment", "btn sec"))];
 }
@@ -578,7 +613,7 @@ async function equipment() {
     empty("No items listed", "List one physical unit at a time. Three drills are three items.", link("new", "List an item", "btn")));
   const some = first.lines.length > 0;
   if (some) list.prepend(legend());
-  return [head("My equipment", some && "The bars show seven days, from today.", some && link("new", "List an item", "btn")), list];
+  return [head("My equipment", some && "The bars show seven days, from today.", (some || first.lacks) && link("new", "List an item", "btn")), list];
 }
 
 const notMine = item => [head(item.name), msg("info", "Only the owner can manage this item."), link(`item/${item.code}`, "Look at the item", "btn sec")];
@@ -926,25 +961,50 @@ const disputed = item => msg("bad", "The return is disputed.", !item.issues.find
 // Where a notification leads: to the place where something can be done about it.
 const leads = n => n.type === "Reservation requested" ? "requests" : /^(Reminder|Loan|Return|Issue|Pickup)/.test(n.type) ? `pickup/${n.item}` : `item/${n.item}`;
 
-const noticeRow = n => el("li", { "data-unread": !n.read }, el("div", { class: "title" }, h(2, link(leads(n), n.type)), !n.read && chip("Unread")),
-  p(n.text), el("p", { class: "small muted" }, show(n.sent_at)));
+const noticeRow = (n, mark) => el("li", { "data-unread": !n.read, class: "row notice" }, el("div", {},
+    el("div", { class: "title" }, h(2, link(leads(n), n.type)), !n.read && chip("Unread")), p(n.text), el("p", { class: "small muted" }, show(n.sent_at))),
+  !n.read && mark);
 
 async function notifications() {
-  const { first: { unread: count, lines }, list } = await pages("/api/notifications", {}, noticeRow,
-    empty("No notifications yet", "Requests, reminders and changes to your loans appear here.", link("explore", "Explore equipment", "btn sec")));
-  const more = el("div", { role: "status" });
-  unread = count;                               // the menu shows it as soon as this screen is drawn
+  // Marks these lines as read, each in its place: all pages and the position of the reader stay.
+  const markRead = some => attempt(async () => {
+    const now = some.slice(0, 1000);            // the server takes no more at once
+    // N-1 alone names nothing: every item counts its own.
+    await call("POST", "/api/notifications/read", { shown: now.map(([n]) => ({ item: n.item, id: n.id })) });
+    for (const pair of now) {
+      const [n, old] = pair;
+      n.read = true;
+      old.replaceWith(pair[1] = row(n));
+    }
+    unread = Math.max(0, unread - now.length);
+    ring();
+    buttons(all);
+    now[0][1].tabIndex = -1;
+    now[0][1].focus({ preventScroll: true });   // the pressed button is gone
+  }, "Not marked as read.");
+  const reader = (some, attributes, text) => el("button", { type: "button", class: "btn sec", ...attributes, onclick: async event => {
+    const button = event.currentTarget;
+    button.disabled = true;                     // two quick presses would count twice
+    await markRead(some());
+    button.disabled = false;
+  } }, text);
+  const row = n => noticeRow(n, reader(() => all.filter(([one]) => one === n), { "aria-label": `Mark as read: ${n.type}, ${n.item}` }, "Mark as read"));
+  const these = reader(() => all.filter(([n]) => !n.read), {}, "Mark these as read"), more = el("div", { role: "status" });
+  const buttons = all => { these.hidden = !all.some(([n]) => !n.read); };
+
+  const { first, all, list } = await pages("/api/notifications", {}, row,
+    empty("No notifications yet", "Requests, reminders and changes to your loans appear here.", link("explore", "Explore equipment", "btn sec")),
+    { loaded: buttons });
+  count(first);                                 // the menu shows it as soon as this screen is drawn
   // The list never changes by itself under the reader. In a list over several items a number alone is not enough.
-  const known = new Set(lines.map(n => `${n.item} ${n.id}`));
-  news = newest => {
-    if (more.firstChild || newest.every(n => n.read || known.has(`${n.item} ${n.id}`))) return;
+  const newest = Math.max(...first.lines.map(n => Date.parse(n.sent_at)));
+  news = answer => {
+    const fresh = n => !n.read && !all.some(([one]) => one.item === n.item && one.id === n.id)
+      && (!lacking.has(answer) || Date.parse(n.sent_at) > newest);        // where others are missing, older ones move up
+    if (more.firstChild || !answer.lines.some(fresh)) return;
     more.append(msg("info", "More notifications have arrived.", el("button", { type: "button", class: "btn sec", onclick: () => draw(true) }, "Show them")));
   };
-  return [head("Notifications", CLOCKS, count > 0 && el("button", { type: "button", class: "btn sec", onclick: () => attempt(async () => {
-      await call("POST", "/api/notifications/read", { up_to: lines[0].id });
-      await draw();
-      say("All marked as read.");
-    }) }, "Mark all as read")), more, list];
+  return [head("Notifications", CLOCKS, these), more, list];
 }
 
 // One closed loan, or one reservation that ended without a loan.
@@ -962,15 +1022,16 @@ const logRow = e => el("li", {}, el("time", {}, show(e.at)), el("p", {}, `${doer
 async function activity(code) {
   const log = () => el("ul", { class: "list log" });
   if (code) {
-    const [item, { first, list }] = await Promise.all([get(`/api/items/${code}`), pages(`/api/items/${code}/activity`, {}, logRow, null, log())]);
+    const [item, { first, list }] = await Promise.all([get(`/api/items/${code}`), pages(`/api/items/${code}/activity`, {}, logRow, null, { box: log() })]);
     return [head(`History: ${item.name}`, `${code}. ${item.mine ? "Who did what, and when." : "Only the entries that you are part of."}`,
         item.mine ? link(`manage/${code}`, "Manage", "btn sec") : link(`item/${code}`, "Item details", "btn sec")),
-      first.lines.length ? list : empty(item.mine ? "Nothing has happened yet" : "You have no part in the history of this item.")];
+      first.lines.length || first.lacks ? list : empty(item.mine ? "Nothing has happened yet" : "You have no part in the history of this item.")];
   }
-  const [past, all] = await Promise.all([pages("/api/past", {}, pastRow), pages("/api/activity", {}, logRow, null, log())]);
-  if (!all.first.lines.length) return [head("Activity"), empty("Nothing has happened yet", "Your lending and borrowing appears here.")];
+  const [past, all] = await Promise.all([pages("/api/past", {}, pastRow), pages("/api/activity", {}, logRow, null, { box: log() })]);
+  if (!all.first.lines.length) return [head("Activity"), all.first.lacks ? all.list
+    : empty("Nothing has happened yet", "Your lending and borrowing appears here.")];
   return [head("Activity", `Entries are never edited or removed. ${CLOCKS}`),
-    past.first.lines.length > 0 && el("section", {}, h(2, "Past lending and borrowing"), past.list),
+    (past.first.lines.length > 0 || past.first.lacks) && el("section", {}, h(2, "Past lending and borrowing"), past.list),
     el("section", {}, h(2, "Log"), all.list)];
 }
 
@@ -1066,6 +1127,7 @@ async function draw(moved = false, asked = false) {
     if (turn !== drawing) return;
     main.setAttribute("aria-busy", "true");
     main.replaceChildren(head("Loading"), el("div", { class: "stack" }, el("div", { class: "skel" }), el("div", { class: "skel" })));
+    note();
   }, 300);
   try {
     if (demo && !asked && !back) demo = await get("/api/demo");          // first, because "in 11 hours" needs the time that is valid now
@@ -1076,6 +1138,7 @@ async function draw(moved = false, asked = false) {
   if (turn !== drawing) return;                 // a newer screen was asked for in the meantime
   main.removeAttribute("aria-busy");
   main.replaceChildren(...screen.filter(Boolean));
+  note();
   if (kept?.screen === screen) history.replaceState(kept.mark, "");
   const nav = document.getElementById("nav");
   nav.hidden = document.getElementById("menu").hidden = !me;
@@ -1104,18 +1167,21 @@ function openMenu(open) {
 function ring() {
   const place = document.getElementById("to-notifications");
   if (!place) return;                           // the first screen is still on its way, and draw calls this again
-  const count = () => unread > 0 && [" ", el("span", { class: "count" }, String(unread)), el("span", { class: "sr" }, " unread")];
-  place.replaceChildren(...["Notifications", count()].flat().filter(Boolean));
-  document.getElementById("menu").replaceChildren(...[icon("menu"), "Menu", count()].flat().filter(Boolean));
+  const number = () => unread > 0 && [" ", el("span", { class: "count" }, String(unread)), el("span", { class: "sr" }, " unread")];
+  place.replaceChildren(...["Notifications", number()].flat().filter(Boolean));
+  document.getElementById("menu").replaceChildren(...[icon("menu"), "Menu", number()].flat().filter(Boolean));
 }
+
+// Where some items are missing, their notices are not counted. So the number does not go down then.
+const count = answer => { unread = lacking.has(answer) ? Math.max(unread, answer.unread) : answer.unread; };
 
 async function bell() {                         // reads this member's own list and opens no item
   if (!me || document.hidden) return;
   const answer = await get("/api/notifications").catch(() => null);
   if (!answer || !me) return;                   // the next one will come
-  unread = answer.unread;
+  count(answer);
   ring();
-  news?.(answer.lines);
+  news?.(answer);
 }
 
 let bellSoon;

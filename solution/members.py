@@ -6,7 +6,7 @@ from clock import Clock
 from database import Database
 from log import note
 from models import OPERATOR, PRODUCT, Member, NotSignedIn, Refused, TooManyTries
-from storage import count_change, from_row, insert, next_number, to_row
+from storage import from_row, insert, next_number, to_row
 
 MOST_WRONG_SIGN_INS = 5
 PAUSE = timedelta(minutes=15)
@@ -77,7 +77,6 @@ class Members:
         with self.database.writing() as db:
             db.execute("UPDATE members SET name = %s, general_area = %s, profile = %s WHERE id = %s",
                        (name, general_area, profile, member_id))
-            count_change(db, member_id)
         return self.get(member_id)
 
     def get(self, member_id: str) -> Member:
@@ -87,6 +86,11 @@ class Members:
     def name(self, actor: str) -> str:
         """The name to show for whoever acted: a member, the operator or the product."""
         return actor if actor in (OPERATOR, PRODUCT) else self.get(actor).name
+
+    def names(self, actors: set[str]) -> dict[str, str]:
+        """The same for everybody on a page of a list, with one question."""
+        found = self.database.ask("SELECT id, name FROM members WHERE id = ANY(%s)", [list(actors)]) if actors else []
+        return {actor: actor for actor in actors} | {row["id"]: row["name"] for row in found}
 
     def _with_email(self, email: str) -> Member | None:
         found = self.database.ask("SELECT * FROM members WHERE email = %s", [email.lower()])

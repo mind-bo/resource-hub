@@ -12,12 +12,13 @@ import pytest
 from psycopg.errors import IntegrityError
 
 from clock import TestClock
-from database import Database
+from database import ShardDatabase
 from explain import read
-from helpers import (ALL_COMMANDS, BORROWER, DETROIT, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, open_database, saved,
+from helpers import (ALL_COMMANDS, BORROWER, DETROIT, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, in_shards, open_database, saved,
                      snapshot)
 from log import Log
 from models import Refused, ReservationState
+from shards import BUCKETS
 from sweep import start_sweep
 from test_api import RESERVE, book, lend
 from test_races import at_once
@@ -65,7 +66,7 @@ def test_every_screen_is_the_same_after_a_restart(first_run, record_property):
         ana.post("/api/items/EQ-1001/reports/dispute", {"account": "It is not here"})
         ben.send("PATCH", "/api/me", {"name": "Benjamin", "general_area": "Ypsilanti, MI", "profile": "I camp."})
         ana.post("/api/items/EQ-1002/steps/pause")
-        cal.post("/api/notifications/read", {"up_to": "N-3"})
+        read_all(cal)
         before.extend([person.get(screen).json() for person in (ana, ben, cal) for screen in SCREENS])
 
     url, cookies = first_run(act)
@@ -108,6 +109,12 @@ def test_the_demo_goes_on_where_it_stopped(first_run):
         assert cal.get("/api/borrowing").json()[0]["reservations"][0]["pickup_code"] == "4822"
 
 
+def read_all(person):
+    """What a person's screen sends for "Mark these as read"."""
+    lines = person.get("/api/notifications").json()["lines"]
+    assert person.post("/api/notifications/read", {"shown": [{"item": n["item"], "id": n["id"]} for n in lines]}).status_code == 204
+
+
 def book_and_wait(ana, ben, cal):
     book(ana, ben)
     ana.wait(28 * 60)
@@ -128,16 +135,16 @@ def test_deadlines_that_passed_while_the_program_was_off(new_url, record_propert
         assert [(r.state, r.end_reason) for r in desk.reservations] == [("Expired", "pickup missed"),
                                                                         ("Expired", "approval timed out")]
         assert [(e.record, e.at) for e in desk.activity[-2:]] == [("R-2", at(9, 10)), ("R-1", at(9, 14, 30))]
-        assert states_in(catalog.database) == (["Confirmed", "Pending"] if when == "only looked at" else ["Expired"] * 2)
+        assert states_in(catalog) == (["Confirmed", "Pending"] if when == "only looked at" else ["Expired"] * 2)
         catalog.apply_deadlines()
 
 
-def states_in(database):
+def states_in(catalog):
     """What the database has for each reservation. A look at the desk would apply the deadlines to it."""
-    return [row["state"] for row in database.ask("SELECT state FROM reservations ORDER BY item_id, id")]
+    return [row["state"] for row in in_shards(catalog, "SELECT state FROM reservations ORDER BY item_id, id")]
 
 
-def catalog_later(url, now, kind=Database):
+def catalog_later(url, now, kind=ShardDatabase):
     from catalog import Catalog
     return Catalog(open_database(url, kind), TestClock(now), lambda: "4821")
 
@@ -186,10 +193,12 @@ def test_the_sweep_goes_on_when_one_item_fails(new_database, tmp_path, record_pr
     assert lines[broken]["error"] == "ZeroDivisionError"
     assert [line.get("item") for line in lines[broken - 2:broken]] == ["EQ-1002", None]     # loaded, undone, failed
     assert len({line["id"] for line in lines}) == 1
-    with catalog.database.writing() as db:
-        db.execute("SELECT * FROM items FOR UPDATE")            # its turn comes when the third is saved
-        done = [row["display_code"] for row in db.execute("SELECT display_code FROM items JOIN reservations ON item_id = items.id"
-                                                          " WHERE reservations.state = 'Expired' ORDER BY display_code")]
+    done = []
+    for shard in catalog.shards.shards:
+        with shard.writing() as db:
+            db.execute("SELECT * FROM items FOR UPDATE")        # its turn comes when the third is saved
+            done += [row["display_code"] for row in db.execute("SELECT display_code FROM items JOIN reservations ON item_id = items.id"
+                                                               " WHERE reservations.state = 'Expired' ORDER BY display_code")]
     record_property("items finished", ", ".join(done))
     assert done == ["EQ-1001", "EQ-1003"]
 
@@ -202,10 +211,10 @@ def test_the_program_starts_the_sweep(new_url, tmp_path, record_property):
         desk.add_window("M-101", at(9, 9), at(9, 18))
         desk.request_later("M-102", at(9, 14), at(9, 17))
     app.state.catalog.clock.advance(timedelta(days=3))
-    assert states_in(app.state.catalog.database) == ["Pending"]
+    assert states_in(app.state.catalog) == ["Pending"]
     with programs(url, 1, tmp_path):
         for _ in range(100):
-            if (states := states_in(app.state.catalog.database)) == ["Expired"]:
+            if (states := states_in(app.state.catalog)) == ["Expired"]:
                 break
             time.sleep(0.1)
     record_property("R-1 in the database", ", ".join(states))
@@ -226,7 +235,7 @@ def test_an_unexpected_error_leaves_nothing_behind(new_database):
 
 def test_opening_a_desk_without_changing_it_writes_nothing(new_database):
     catalog = catalog_on(new_database())
-    with catalog.database.connection() as db:       # this thread keeps it, so every row it writes is counted here
+    with catalog.shards.where[1001 % BUCKETS].connection() as db:       # this thread keeps it, so every row it writes is counted here
         before = db.written
         for door in (catalog.desk, catalog.look):
             with door("EQ-1001"):
@@ -255,16 +264,15 @@ def test_three_copies_on_one_database_have_one_winner(new_url, eager):
     ("INSERT INTO loans SELECT item_id, 'L-2', 'R-2', picked_up_at, due_at, NULL, NULL, 'Active' FROM loans", "one_open_loan"),
     ("INSERT INTO loans SELECT item_id, 'L-2', 'R-1', picked_up_at, due_at, NULL, due_at, 'Returned' FROM loans",
      "loans_item_id_reservation_id_key"),
-    ("INSERT INTO members VALUES ('M-999', 'X', 'p101@x', '', '', '')", "members_email_key"),
-    ("UPDATE items SET display_code = 'EQ-1001' WHERE id = 1002", "items_display_code_key"),
-    ("DELETE FROM items WHERE id = 1002", "foreign key"),
-    ("UPDATE reservations SET borrower_id = 'M-999'", "foreign key"),
+    ("UPDATE items SET display_code = 'EQ-1001' WHERE id = 1003", "items_display_code_key"),
+    ("DELETE FROM items WHERE id = 1003", "foreign key"),
+    ("INSERT INTO buckets VALUES (1)", "buckets_pkey"),
     ("UPDATE reservations SET state = 'Expired'", "check constraint"),
     ("UPDATE reservations SET state = 'Perhaps'", "check constraint"),
     ("UPDATE reservations SET state = 'Confirmed', pickup_code = '1', \"start\" ="
      " (SELECT \"start\" FROM reservations WHERE id = 'R-1') WHERE id = 'R-2'", "one_promise_at_a_time")],
-    ids=["a second open loan", "a second loan for one reservation", "an email used twice", "an item code used twice",
-         "deleting an item", "a borrower without an account", "expired without a reason", "a state that does not exist",
+    ids=["a second open loan", "a second loan for one reservation", "an item code used twice", "deleting an item",
+         "a bucket that is there already", "expired without a reason", "a state that does not exist",
          "a second promise for the same time"])
 def test_what_the_database_refuses_by_itself(new_database, statement, says, record_property):
     database = lent_out(new_database)
@@ -274,10 +282,17 @@ def test_what_the_database_refuses_by_itself(new_database, statement, says, reco
     assert re.search(says, str(refusal.value))
 
 
+def test_no_email_twice(new_database):
+    people = catalog_on(new_database(), 0).shards.people
+    with people.connection() as db, pytest.raises(IntegrityError, match="members_email_key"):
+        db.execute("INSERT INTO members VALUES ('M-999', 'X', 'p101@x', '', '', '')")
+
+
 def lent_out(new_database):
-    catalog = catalog_on(new_database(), 2)
+    """The shard of the drill, which has EQ-1001 and EQ-1003."""
+    catalog = catalog_on(new_database(), 3)
     with catalog.desk("EQ-1001") as desk:
         desk.borrow_now(BORROWER, at(8, 12))
         desk.request_later(OTHER, at(9, 14), at(9, 17))
         desk.hand_over(OWNER, "R-1", "4821", "Good")
-    return catalog.database
+    return catalog.shards.where[1001 % BUCKETS]

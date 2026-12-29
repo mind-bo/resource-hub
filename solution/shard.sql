@@ -1,50 +1,21 @@
--- Everything the product must remember. Times are moments (TIMESTAMPTZ), so the database compares and
--- orders them as moments, whatever zone they came in.
+-- One shard: a part of the items, each with everything about it. All shards have these same tables.
 
 CREATE EXTENSION btree_gist;                    -- lets one GiST index hold a number and a period, see reservations
 
-CREATE TABLE counters (                         -- the last number given out. Its row is locked until the commit,
-    name  TEXT PRIMARY KEY,                     -- so numbers appear in their own order, and none is lost
+CREATE TABLE buckets (                          -- the buckets that this shard has. A bucket is an item number modulo 1000
+    bucket     INTEGER PRIMARY KEY,
+    moving_to  INTEGER                          -- the shard that it was given to, until that one has it. NULL: it is ours
+);
+
+CREATE TABLE counters (                         -- how many changes each member made in this shard, see replica.py
+    name  TEXT PRIMARY KEY,
     last  INTEGER NOT NULL
-);
-INSERT INTO counters VALUES ('items', 1000), ('members', 100);
-
-CREATE TABLE members (
-    id            TEXT PRIMARY KEY,             -- M-101
-    name          TEXT NOT NULL,
-    email         TEXT NOT NULL UNIQUE,
-    general_area  TEXT NOT NULL,
-    password      TEXT NOT NULL,                -- salt and scrypt hash, never the password
-    profile       TEXT NOT NULL
-);
-
-CREATE TABLE sessions (
-    token_hash  TEXT PRIMARY KEY,               -- a hash of the cookie, never the cookie
-    member_id   TEXT NOT NULL REFERENCES members,
-    ends_at     TIMESTAMPTZ NOT NULL
-);
-
-CREATE TABLE notifications (
-    member_id  TEXT NOT NULL REFERENCES members,
-    id         INTEGER NOT NULL,                -- 12, shown as N-12: counted for each member
-    type       TEXT NOT NULL,
-    item       TEXT NOT NULL,
-    record     TEXT NOT NULL,
-    text       TEXT NOT NULL,
-    sent_at    TIMESTAMPTZ NOT NULL,
-    read       BOOLEAN NOT NULL,
-    PRIMARY KEY (member_id, id)
-);
-
-CREATE TABLE sign_in_tries (                    -- shared by all copies, or three copies would allow three times as many
-    who    TEXT PRIMARY KEY,                    -- the email, and the address that the visitor comes from
-    tries  TIMESTAMPTZ[] NOT NULL
 );
 
 CREATE TABLE items (
     id               INTEGER PRIMARY KEY,       -- 1001
     display_code     TEXT NOT NULL UNIQUE,      -- EQ-1001
-    owner_id         TEXT NOT NULL REFERENCES members,
+    owner_id         TEXT NOT NULL,
     name             TEXT NOT NULL,
     category         TEXT NOT NULL,
     description      TEXT NOT NULL,
@@ -84,7 +55,7 @@ CREATE TABLE availability (
 CREATE TABLE reservations (
     item_id            INTEGER NOT NULL REFERENCES items,
     id                 TEXT NOT NULL,           -- R-1
-    borrower_id        TEXT NOT NULL REFERENCES members,
+    borrower_id        TEXT NOT NULL,
     kind               TEXT NOT NULL CHECK (kind IN ('Borrow now', 'Book for later')),
     "start"            TIMESTAMPTZ NOT NULL,
     "end"              TIMESTAMPTZ NOT NULL,
@@ -177,14 +148,29 @@ CREATE TABLE reminders_sent (
     PRIMARY KEY (item_id, type, record)
 );
 
-CREATE TABLE listing_keys (                     -- listing makes the item, so its key stands apart
-    actor    TEXT NOT NULL,
-    key      TEXT NOT NULL,
-    asked    TEXT NOT NULL,
-    item_id  INTEGER NOT NULL REFERENCES items,
-    PRIMARY KEY (actor, key)
+CREATE TABLE notifications (                    -- N-1 is counted per item too. The member is in another database
+    item_id    INTEGER NOT NULL REFERENCES items,
+    id         INTEGER NOT NULL,
+    member_id  TEXT NOT NULL,
+    type       TEXT NOT NULL,
+    item       TEXT NOT NULL,
+    record     TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    sent_at    TIMESTAMPTZ NOT NULL,
+    read       BOOLEAN NOT NULL,
+    PRIMARY KEY (item_id, id)
 );
+CREATE INDEX notifications_by_member ON notifications (member_id, sent_at, item_id, id);
 
--- Only with --demo.
-CREATE TABLE demo_clock (id INTEGER PRIMARY KEY CHECK (id = 1), now TIMESTAMPTZ NOT NULL);      -- one row at most
-CREATE SEQUENCE demo_codes START 4821;          -- pickup codes must differ, and nobody goes by their order
+-- Rows that come from another shard wait here, where no question looks, until their bucket is ours. See move_items.py.
+CREATE SCHEMA arriving;
+CREATE TABLE arriving.items (LIKE items);
+CREATE TABLE arriving.availability (LIKE availability);
+CREATE TABLE arriving.reservations (LIKE reservations);
+CREATE TABLE arriving.loans (LIKE loans);
+CREATE TABLE arriving.checks (LIKE checks);
+CREATE TABLE arriving.issues (LIKE issues);
+CREATE TABLE arriving.activity (LIKE activity);
+CREATE TABLE arriving.first_results (LIKE first_results);
+CREATE TABLE arriving.reminders_sent (LIKE reminders_sent);
+CREATE TABLE arriving.notifications (LIKE notifications);

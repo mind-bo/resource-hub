@@ -62,7 +62,7 @@ def test_the_profile(people):
 
 @pytest.fixture
 def members(new_database):
-    members = Members(new_database(), TestClock(FRIDAY_10AM))
+    members = Members(new_database().people, TestClock(FRIDAY_10AM))
     members.sign_up("Ana", "ana@x", "right password", "Here")
     return members
 

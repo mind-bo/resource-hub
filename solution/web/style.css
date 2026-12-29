@@ -36,9 +36,9 @@ nav a[aria-current]{border-bottom-color:var(--pick);font-weight:700}
 nav a:hover{text-decoration:underline}
 .count{background:var(--pick);color:var(--ink);border-radius:99px;min-width:22px;padding:0 6px;font-size:14px;font-weight:800;text-align:center;line-height:22px}
 #menu{display:none;min-height:44px;align-items:center;gap:8px;padding:0 12px;border:2px solid var(--white);border-radius:var(--radius);background:var(--slate);color:var(--white);font:700 16px var(--font);cursor:pointer}
-#message{max-width:1180px;margin:0 auto}
-#message:not(:empty){padding:28px 24px 0}
-#message .msg{margin:0}
+#message,#partial{max-width:1180px;margin:0 auto}
+#message:not(:empty),#partial:not(:empty){padding:28px 24px 0}
+:is(#message,#partial) .msg{margin:0}
 /* The place of the message and the heading take the focus from the program. The ring goes round the message itself. */
 #message:focus,h1:focus{outline:none;box-shadow:none}
 #message:focus-visible .msg{outline:3px solid var(--slate);outline-offset:2px;box-shadow:0 0 0 6px var(--pick)}
@@ -155,7 +155,7 @@ input.codein{font-size:32px!important;font-weight:800;letter-spacing:.3em;text-a
 /* explore */
 /* The ground of the search reaches both edges of the window. A shadow is never too wide for the page, as a wider box would be. */
 .search{margin:-28px 0 28px;padding:18px 0;background:var(--tint);box-shadow:0 0 0 100vmax var(--tint);clip-path:inset(0 -100vmax)}
-#message:not(:empty)+main .search{margin-top:20px}
+:is(#message,#partial):not(:empty)~main .search{margin-top:20px}
 .search form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px;align-items:end}
 .search form>*{margin-top:0}
 .search .actions{grid-column:1/-1}
@@ -213,7 +213,7 @@ dialog .actions{margin-top:20px;justify-content:flex-end}
   header.open nav{position:absolute;left:0;right:0;top:100%;background:var(--slate);border-top:1px solid var(--slate-2);padding:8px 16px 16px;z-index:5;display:block}
   header.open nav a{display:flex;justify-content:space-between;border-top:0;border-bottom:1px solid var(--slate-2);font-size:18px}
   header.open nav a[aria-current]{border-bottom-color:var(--pick)}
-  #message:not(:empty){padding:20px 12px 0}
+  #message:not(:empty),#partial:not(:empty){padding:20px 12px 0}
   main{padding:20px 12px 48px}
   .search{margin:-20px 0 20px;padding:10px 0}
   .cols{grid-template-columns:minmax(0,1fr);gap:24px}
@@ -237,6 +237,8 @@ dialog .actions{margin-top:20px;justify-content:flex-end}
 
 /* notifications, activity */
 .list>li[data-unread]{background:var(--pick-tint);padding:16px 12px}
+.notice>div{flex:1 1 280px;min-width:0}
+.notice p{margin-top:10px}
 .log{max-width:820px}
 .log>li{display:grid;grid-template-columns:210px minmax(0,1fr);gap:0 16px;padding:12px 0}
 .log>li>*+*{margin-top:0}

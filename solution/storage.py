@@ -1,4 +1,5 @@
 """Turns the desk of one item into rows, and rows into a desk. Decides nothing."""
+import re
 from collections.abc import Callable
 from dataclasses import fields
 from datetime import datetime
@@ -71,6 +72,13 @@ def number_of(id: str | int) -> tuple[int, str]:
     return len(str(id)), str(id)
 
 
+def item_number(code: str) -> int:
+    """EQ-1001 -> 1001, which also says where the item lives."""
+    if not (found := re.fullmatch(r"EQ-([1-9][0-9]{0,8})", code, re.ASCII)):
+        raise NotFound("There is no item {}.", typed=code)
+    return int(found[1])
+
+
 def load(db: Connection, code: str, clock: Clock, new_code: Callable[[], str], rules: TimeRules,
          to_change: bool = False) -> tuple[LendingDesk, int]:
     """The desk of one item, as it was saved, and the ID of the item. To change it, wait until nobody else does."""
@@ -122,12 +130,14 @@ def next_number(db: Connection, name: str) -> int:
 
 
 def count_change(db: Connection, who: str) -> None:
-    """One more change of this member. The number reaches the replica together with the change, see replica.py.
-    It comes after the item and before the notifications in every transaction, so nobody waits in a circle."""
+    """One more change of this member in this shard. The number reaches the replica together with the change, see replica.py.
+    It comes after the item in every transaction, so nobody waits in a circle."""
     next_number(db, f"changes of {who}")
 
 
-def add_notifications(db: Connection, notices: list[Notification]) -> None:
-    """Counted for each member. Always in the order of the members, so that two transactions never wait for each other."""
-    for notice in sorted(notices, key=lambda notice: notice.member_id):
-        insert(db, "notifications", to_row(notice) | {"id": next_number(db, f"notifications of {notice.member_id}")})
+def add_notifications(db: Connection, item_id: int, notices: list[Notification]) -> None:
+    """Counted for each item, which we have to ourselves. They live with the item, also when it moves to another shard."""
+    if notices:
+        [last] = db.execute("SELECT coalesce(max(id), 0) AS last FROM notifications WHERE item_id = %s", (item_id,)).fetchone().values()
+        for number, notice in enumerate(notices, start=last + 1):
+            insert(db, "notifications", to_row(notice) | {"item_id": item_id, "id": number})

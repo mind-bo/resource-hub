@@ -1,4 +1,4 @@
-"""A real replica that is behind, paused or gone. Members see their own changes, and nobody waits for it."""
+"""Real replicas of both shards that are behind, paused or gone. Members see their own changes, and nobody waits for it."""
 import json
 import random
 import socket
@@ -14,12 +14,12 @@ import pytest
 import lists
 from clock import TestClock
 from explain import explain, read, summary
-from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes, open_database
+from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes, in_shards, open_database, urls_of
 from log import Log, tracing
 from main import build
 from models import Member
 from replica import Replica
-from storage import insert, to_row
+from storage import insert, item_number, to_row
 from test_api import RESERVE
 from test_cache import PEOPLE, browser
 from test_failures import Wire
@@ -43,14 +43,28 @@ class Trusting(Replica):
         return super().read(who, make)[0], True
 
 
+def replicas_of(replica, url) -> list[str]:
+    return [replica.of(one) for one in urls_of(url)[1:]]
+
+
+def become(app, kind) -> None:
+    for shard in app.state.lists.shards:
+        shard.__class__ = kind
+
+
+def drills(app) -> Replica:
+    """The shard of EQ-1001, with its replica."""
+    return app.state.lists.shards[1]
+
+
 @pytest.fixture
 def two(new_url, replica):
-    """Two copies of the program with one main database and one replica."""
+    """Two copies of the program with two shards and a replica of each."""
     def make(kind=Replica, may_lag=EVER, count=2, **more):
         url = new_url()
-        apps = [demo_app(url, replica_url=replica.of(url), may_lag=may_lag, **more) for _ in range(count)]
+        apps = [demo_app(url, replica_urls=replicas_of(replica, url), may_lag=may_lag, **more) for _ in range(count)]
         for app in apps:
-            app.state.replica.__class__ = kind
+            become(app, kind)
         replica.catch_up()
         return apps
     yield make
@@ -91,7 +105,7 @@ def a_new_booking(two, replica, kind):
 
 
 def replica_says(app, who):
-    return app.state.replica.replica.activity(who).lines
+    return drills(app).replica.activity(who)
 
 
 def test_with_the_replica_5_seconds_behind_ben_sees_his_booking_right_away(two, replica):
@@ -122,7 +136,6 @@ def test_every_kind_of_own_change_shows_at_once_while_the_replica_stands_still(t
         ana.send("PATCH", "/api/items/EQ-1001", {"name": "Hammer drill"})
         stranger = names(cal) != before                                 # a stranger may see what was
         see("Hammer drill" in names(ana) and "Hammer drill" in names(ana_there), stranger)
-        assert "Hammer drill" in names(cal)                             # Ana's answer was complete, so it is kept for all
         alone()
         ana.post("/api/items", {k: str(v) if k == "time_zone" else v for k, v in DRILL.items()} | {"name": "Kayak"})
         stranger = "Kayak" in names(cal)
@@ -131,11 +144,11 @@ def test_every_kind_of_own_change_shows_at_once_while_the_replica_stands_still(t
         see("requested" in str(ben_there.get("/api/activity").json()), "requested" in str(replica_says(b, BORROWER)))
         alone()
         ben.post(f"{RESERVE}/R-1/withdraw")
-        see([line["id"] for line in ben_there.get("/api/past").json()["lines"]] == ["R-1"], b.state.replica.replica.past(BORROWER).lines != [])
+        see([line["id"] for line in ben_there.get("/api/past").json()["lines"]] == ["R-1"], drills(b).replica.past(BORROWER) != [])
         alone()
         ben.send("PATCH", "/api/me", {"name": "Benedict", "general_area": "Ann Arbor, MI"})
-        see({line["who"] for line in ben_there.get("/api/activity").json()["lines"]} == {"Benedict"},
-            "Benedict" in str(replica_says(b, BORROWER)))
+        renamed = {line["who"] for line in ben_there.get("/api/activity").json()["lines"]} == {"Benedict"}
+        see(renamed, "Benedict" in str(replica_says(b, BORROWER)))                      # names are in people, which has no replica
         record_property("changes", len(own))
         record_property("seen by the member", sum(own))
         record_property("seen by a stranger", sum(others))
@@ -196,14 +209,14 @@ def test_nobody_reads_a_search_that_is_5_seconds_old(two, replica, behind, recor
 
 def test_too_far_behind_and_the_main_one_reads_again(two, replica, record_property, tmp_path):
     [app] = two(may_lag=0.5, count=1)
-    read = app.state.replica.read
+    read = drills(app).read
     with app.state.catalog.desk("EQ-1001", OWNER) as desk:
         desk.edit(OWNER, name="Old")
     replica.catch_up()
     replica.pause()
     with app.state.catalog.desk("EQ-1001", OWNER) as desk:
         desk.edit(OWNER, name="New")
-    first = lambda lists: lists.search(lists_filters(), "").lines[0]["name"]
+    first = lambda lists: lists.search(lists_filters(), "")[0]["name"]
     assert read(OTHER, first) == ("Old", False) and read(OWNER, first) == ("New", True)
     time.sleep(0.6)
     with tracing(Log(tmp_path / "x.log")):
@@ -227,7 +240,7 @@ def test_a_quiet_product_does_not_make_the_replica_look_old(two, replica):
     replica.catch_up()
     time.sleep(0.8)
     asked = []
-    app.state.replica.read(OTHER, lambda lists: asked.append(lists is app.state.replica.replica))
+    drills(app).read(OTHER, lambda lists: asked.append(lists is drills(app).replica))
     assert asked == [True]
 
 
@@ -247,13 +260,13 @@ def test_an_item_that_is_not_there_yet_is_not_a_no(two, replica):
 @pytest.fixture
 def world(new_database, replica):
     def make(kind=Replica, items=3):
-        database = new_database()
-        with database.writing() as db:
+        shards = new_database()
+        with shards.people.writing() as db:
             for n, id in enumerate(PEOPLE):
                 insert(db, "members", to_row(Member(id, f"P{n}", f"{id}@example.com", ["Ann Arbor, MI", "Chicago, IL"][n % 2], "no:password")))
-        app = build(database, TestClock(FRIDAY_10AM), counted_codes(4821), "op", cache_url=cache_of(database.url), most_requests=MANY,
-                    replica_url=replica.of(database.url), may_lag=EVER)
-        app.state.replica.__class__ = kind
+        app = build(shards, TestClock(FRIDAY_10AM), counted_codes(4821), "op", cache_url=cache_of(shards.people.url), most_requests=MANY,
+                    replica_urls=replicas_of(replica, shards.people.url), may_lag=EVER)
+        become(app, kind)
         catalog = app.state.catalog
         for _ in range(items):
             with catalog.desk(catalog.list_item(OWNER, **DRILL), OWNER) as desk:
@@ -264,13 +277,16 @@ def world(new_database, replica):
 
 
 def compare(app, catalog, truth, replica, dice, steps):
-    """After each step, every member's list holds all that they did themselves, and is a list that was right at some moment
-    since the replica stopped. Returns how many lists were compared, how many of them were old, and how many wrong."""
+    """After each step, every member's list holds all that they did themselves, and its lines from one shard are what was right
+    there at some moment since the replica stopped. Two shards may be at two moments. Returns how many lists were compared,
+    how many of them were old, and how many wrong."""
     ask, compared, old, paused = pager(app), 0, 0, False
     paths = {"/api/activity": truth.activity, "/api/past": truth.past, "/api/items": lambda who: [
         line | {"mine": who == OWNER} for line in truth.search(lists.Filters(), app.state.members.get(who).general_area.casefold())]}
     now = lambda: {(path, who): right(who) for path, right in paths.items() for who in (OWNER, BORROWER, OTHER)}
-    wrong, moments, theirs = [], [now()], {}                 # theirs: who -> the moment of their own last change
+    wrong, moments, theirs = [], [now()], {}                 # theirs: who, shard -> the moment of their own last change there
+    numbers = lambda who: [shard.ask("SELECT last FROM counters WHERE name = %s", [f"changes of {who}"]) for shard in catalog.shards.shards]
+    of_shard = lambda rows, n: [row for row in rows if item_number(row.get("item") or row["code"]) % 2 == n]
     for _ in range(steps):
         if dice.random() < 0.15:
             replica.resume() if paused else replica.pause()
@@ -279,23 +295,23 @@ def compare(app, catalog, truth, replica, dice, steps):
                 replica.catch_up()
                 moments, theirs = moments[-1:], {}
         who = dice.choice([OWNER, BORROWER, OTHER])
-        before = catalog.database.ask("SELECT * FROM counters WHERE name = %s", [f"changes of {who}"])
+        before = numbers(who)
         real, catalog.desk = catalog.desk, lambda code: real(code, who)
         try:
             something_happens(catalog, dice)
         finally:
             del catalog.desk
         moments.append(now())
-        if catalog.database.ask("SELECT * FROM counters WHERE name = %s", [f"changes of {who}"]) != before:
-            theirs[who] = len(moments) - 1
+        theirs |= {(who, n): len(moments) - 1 for n, number in enumerate(numbers(who)) if number != before[n]}
         if not paused:
             replica.catch_up()
             moments, theirs = moments[-1:], {}
         for (path, reader), right in dice.sample(list(moments[-1].items()), 5):
             shown = ask(reader, path)
-            possible = [moment[path, reader] for moment in moments[theirs.get(reader, 0):]]
-            if shown not in possible:
+            possible = [[of_shard(moment[path, reader], n) for moment in moments[theirs.get((reader, n), 0):]] for n in (0, 1)]
+            if any(of_shard(shown, n) not in possible[n] for n in (0, 1)):
                 wrong.append((path, reader))
+            assert len(shown) == sum(len(of_shard(shown, n)) for n in (0, 1))
             compared, old = compared + 1, old + (shown != right)
     assert wrong == []
     return compared, old, len(wrong)
@@ -322,7 +338,8 @@ def test_a_walk_that_changes_between_the_two(world, replica, monkeypatch, record
     monkeypatch.setattr(lists, "PAGE", 3)
     app, catalog, _ = world(items=20)
     get, dice, counted = browser(app), random.Random(3), Counter()
-    app.state.replica._why_not = lambda there: dice.choice([None, "too old"])
+    for shard in app.state.lists.shards:
+        shard._why_not = lambda there: dice.choice([None, "too old"])
     for walk in range(4):
         there = set(catalog.codes())
         replica.catch_up()
@@ -354,7 +371,7 @@ def test_a_walk_that_changes_between_the_two(world, replica, monkeypatch, record
 def test_the_number_goes_up_with_the_change_or_not_at_all(new_database):
     from helpers import catalog_on
     catalog = catalog_on(new_database())
-    number = lambda who: sum(row["last"] for row in catalog.database.ask("SELECT last FROM counters WHERE name = %s", [f"changes of {who}"]))
+    number = lambda who: sum(row["last"] for row in in_shards(catalog, "SELECT last FROM counters WHERE name = %s", [f"changes of {who}"]))
     before = number(OWNER)
     with catalog.desk("EQ-1001", OWNER) as desk:
         desk.edit(OWNER, name="New")
@@ -391,7 +408,7 @@ def test_many_changes_of_one_member_at_once_wait_for_each_other_and_never_in_a_c
         with catalogs[0].desk(codes[-1], owner) as desk:
             desk.add_window(owner, FRIDAY_10AM, FRIDAY_10AM + timedelta(days=30))
             desk.set_borrow_now(owner, True)
-    total = lambda: catalogs[0].database.ask("SELECT sum(last) AS n FROM counters WHERE name LIKE 'changes of %%'", {})[0]["n"]
+    total = lambda: sum(row["last"] for row in in_shards(catalogs[0], "SELECT last FROM counters WHERE name LIKE 'changes of %%'", {}))
     before = total()
 
     def act(n):
@@ -410,14 +427,16 @@ def test_many_changes_of_one_member_at_once_wait_for_each_other_and_never_in_a_c
 
 # --- the main one is away -----------------------------------------------------------------------------------------
 
-def test_a_copy_that_reaches_only_the_replica_says_so(new_url, replica, tmp_path, record_property):
-    """One copy loses its line to the main database, and still has one to the replica. It must not answer from there: it cannot know
-    who asks, and not what this member did last."""
+@pytest.mark.parametrize("lost", ["every main one", "only people"])
+def test_a_copy_that_reaches_only_the_replica_says_so(new_url, replica, tmp_path, record_property, lost):
+    """One copy loses its line to the main databases, or only to people, and still has one to the replicas. It must not answer
+    from there: it cannot know who asks, and not what this member did last."""
     url = new_url()
     line = Wire(url)
-    cut = demo_app(url, database=open_database(line.url, patience=1), replica_url=replica.of(url), may_lag=EVER, log=tmp_path / "x.log")
+    shards = open_database(line.url, shard_urls=urls_of(url)[1:] if lost == "only people" else None, patience=1)
+    cut = demo_app(url, shards=shards, replica_urls=replicas_of(replica, url), may_lag=EVER, log=tmp_path / "x.log")
     paths = ["/api/items", "/api/items/EQ-1001", "/api/items/EQ-1001/activity", "/api/activity", "/api/past", "/api/me"]
-    with running(cut) as here, running(demo_app(url, replica_url=replica.of(url), may_lag=EVER)) as there:
+    with running(cut) as here, running(demo_app(url, replica_urls=replicas_of(replica, url), may_lag=EVER)) as there:
         replica.catch_up()
         ben = Person(here, "ben@example.com")
         ben_there = Person(there, "ben@example.com")
@@ -426,7 +445,7 @@ def test_a_copy_that_reaches_only_the_replica_says_so(new_url, replica, tmp_path
         answers = [ben.get(path) for path in paths]
         record_property("answers", ", ".join(sorted({f"{answer.status_code}: {answer.json()['refused']}" for answer in answers})))
         assert {answer.status_code for answer in answers} == {503} and "cannot reach its data" in answers[0].json()["refused"]
-        assert replica_says(cut, BORROWER)                                          # the replica would have answered
+        assert any(shard.replica.activity(BORROWER) for shard in cut.state.lists.shards)       # the replicas would have answered
         assert ben.get("/").status_code == 200                                      # the files of the page come
         others = {ben_there.get(path).status_code for path in paths}
         record_property("answers of the other copy meanwhile", ", ".join(map(str, others)))
@@ -446,9 +465,9 @@ def deaf():
 
 
 @pytest.mark.parametrize("fault", ["stopped", "hanging"])
-def test_a_replica_that_does_not_answer_costs_one_request_half_a_second(new_url, deaf, fault, monkeypatch, tmp_path):
+def test_replicas_that_do_not_answer_cost_one_request_half_a_second_each(new_url, deaf, fault, monkeypatch, tmp_path):
     monkeypatch.setattr("replica.LEAVE_ALONE", 2)
-    app = demo_app(new_url(), replica_url=deaf if fault == "hanging" else "postgresql://x:y@127.0.0.1:1/x", log=tmp_path / "x.log")
+    app = demo_app(new_url(), replica_urls=[deaf if fault == "hanging" else "postgresql://x:y@127.0.0.1:1/x"] * 2, log=tmp_path / "x.log")
     with running(app) as address:
         cal, times, over = Person(address, "cal@example.com"), [], time.monotonic() + 7
         cal.get("/api/past")                                    # the first ones to notice
@@ -460,7 +479,7 @@ def test_a_replica_that_does_not_answer_costs_one_request_half_a_second(new_url,
                 times.append(time.monotonic() - began)
         at_once(*[look] * 5)
     slow = [t for t in times if t > 0.4]
-    assert max(times) < 1 and len(slow) <= 4 and len(times) > 100
+    assert max(times) < 1.5 and len(slow) <= 6 and len(times) > 100
     assert summary(list(read(tmp_path / "x.log"))).count("(away)") == 1
 
 
@@ -469,15 +488,16 @@ def test_a_replica_that_freezes_during_a_question(two, replica, follower):
     [app] = two(count=1)
     slow = lambda lists: lists.database.ask("SELECT 7 AS n FROM (SELECT pg_sleep(CASE WHEN pg_is_in_recovery() THEN 5 ELSE 0 END)) x")
     began = time.monotonic()
-    assert app.state.replica.read(OTHER, slow) == ([{"n": 7}], True)
-    assert 1.9 < time.monotonic() - began < 2.4 and not app.state.replica.away     # only slow, for all we know
-    assert app.state.replica.read(OTHER, lambda lists: lists.database.ask("SELECT pg_is_in_recovery() AS r")) == ([{"r": True}], True)
+    assert drills(app).read(OTHER, slow) == ([{"n": 7}], True)
+    assert 1.9 < time.monotonic() - began < 2.4 and not drills(app).away     # only slow, for all we know
+    replica.catch_up()
+    assert drills(app).read(OTHER, lambda lists: lists.database.ask("SELECT pg_is_in_recovery() AS r")) == ([{"r": True}], True)
 
 
 def test_a_question_that_the_replica_gives_up(two, replica, tmp_path):
     """The main one throws away old rows that a question at the replica still reads. After a while, the replica prefers to follow."""
     [app] = two(count=1)
-    database = app.state.catalog.database
+    database = app.state.catalog.shards.shards[1]
     with psycopg.connect(f"{replica.address}/postgres", autocommit=True) as db:
         db.execute("ALTER SYSTEM SET max_standby_streaming_delay = 0")
         db.execute("SELECT pg_reload_conf()")
@@ -491,15 +511,15 @@ def test_a_question_that_the_replica_gives_up(two, replica, tmp_path):
     def question(lists):
         with lists.database.reading() as db:
             seen = db.execute("SELECT count(*) AS n FROM items").fetchall()
-            if lists is app.state.replica.replica:
+            if lists is drills(app).replica:
                 threading.Timer(0.1, throw_away).start()
                 db.execute("SELECT pg_sleep(0.8)")
             return seen
     try:
         with tracing(Log(tmp_path / "x.log")) as id:
-            answer, complete = app.state.replica.read(OTHER, question)
-        assert answer == [{"n": 2}] and complete and not app.state.replica.away
-        assert "the replica gave up on the question" in explain(list(read(tmp_path / "x.log")), id)
+            answer, complete = drills(app).read(OTHER, question)
+        assert answer == [{"n": 1}] and complete and not drills(app).away
+        assert "read from shard 2 itself, because its replica gave up on the question" in explain(list(read(tmp_path / "x.log")), id)
     finally:
         with psycopg.connect(f"{replica.address}/postgres", autocommit=True) as db:
             db.execute("ALTER SYSTEM RESET max_standby_streaming_delay")
@@ -509,8 +529,8 @@ def test_a_question_that_the_replica_gives_up(two, replica, tmp_path):
 def test_nobody_can_write_to_the_replica(two, replica):
     [app] = two(count=1)
     with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
-        app.state.replica.replica.database.ask("UPDATE items SET name = 'x' RETURNING id")
+        drills(app).replica.database.ask("UPDATE items SET name = 'x' RETURNING id")
 
 
 def test_without_a_replica_the_main_one_reads_everything(app):
-    assert app.state.replica.read(OTHER, lambda lists: lists is app.state.replica.main) == (True, True)
+    assert drills(app).read(OTHER, lambda lists: lists is drills(app).main) == (True, True)

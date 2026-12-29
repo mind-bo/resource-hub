@@ -1,12 +1,14 @@
+import time
 from datetime import datetime, timedelta
 from itertools import count
 from zoneinfo import ZoneInfo
 
 from catalog import Catalog
 from clock import TestClock
-from database import Database
+from database import Database, ShardDatabase
 from desk import LendingDesk
 from models import OPERATOR, Category, Item
+from shards import BUCKETS, Shards
 
 DETROIT = ZoneInfo("America/Detroit")
 OWNER, BORROWER, OTHER = "M-101", "M-102", "M-103"     # Ana, Ben and Cal
@@ -40,10 +42,23 @@ def new_desk(start: datetime = FRIDAY_10AM) -> LendingDesk:
 OPEN = []
 
 
-def open_database(url, kind=Database, **options) -> Database:
+def urls_of(url) -> list[str]:
+    """All databases that go with this address: people, shard 1 and shard 2."""
+    return [url, f"{url}_1", f"{url}_2"]
+
+
+def shard_url(url, code="EQ-1001") -> str:
+    """The shard where this item is in a new product: odd numbers in shard 2, even ones in shard 1."""
+    return urls_of(url)[1 + int(code[3:]) % BUCKETS % 2]
+
+
+def open_database(url, kind=ShardDatabase, shard_urls=None, **options) -> Shards:
     """The tests start hundreds of threads on one item, so they wait longer than the product does."""
-    OPEN.append(kind(url, **{"patience": 30} | options))
-    return OPEN[-1]
+    options = {"patience": 30} | options
+    databases = [Database(url, **options)]
+    databases += [kind(one, name=f"shard {n}", **options) for n, one in enumerate(shard_urls or urls_of(url)[1:], start=1)]
+    OPEN.extend(databases)
+    return Shards(databases[0], databases[1:])
 
 
 def close_pools() -> None:
@@ -51,21 +66,60 @@ def close_pools() -> None:
         OPEN.pop().pool.close()
 
 
+def in_shards(catalog, question, values=None) -> list[dict]:
+    """The rows of all shards."""
+    return catalog.shards.ask_each(question, values)
+
+
+def change_all(shards, *statements) -> None:
+    for shard in shards.shards:
+        for statement in statements:
+            with shard.connection() as db:
+                db.execute(statement)
+
+
+def move_or_finish(shards, bucket: int, to: int) -> dict:
+    """On a slow computer a move can break off, and then its items may be in neither shard. As the tool tells whoever moves: run it again."""
+    import move_items
+    from database import Unreachable
+    over = time.monotonic() + 60
+    while True:
+        try:
+            return move_items.move(shards, bucket, to)
+        except Unreachable:
+            assert time.monotonic() < over, "A move could not be finished"
+            time.sleep(0.1)
+
+
 def counted_codes(first: int):
     codes = count(first)
     return lambda: str(next(codes))
 
 
-def catalog_on(database, items=1, new_code=lambda: "4821", kind=Catalog) -> Catalog:
-    """A catalog in this database, with 300 members and some drills that are open all year."""
-    with database.writing() as db:
+def three_of_a_bucket(shards, items=130):
+    """A catalog that begins at EQ-1001, goes on at EQ-2001 and then at EQ-3001, so some buckets have three items."""
+    catalog = catalog_on(shards, items - 70)
+    for start in (2000, 3000):
+        with shards.people.writing() as db:
+            db.execute("UPDATE counters SET last = %s WHERE name = 'items'", [start])
+        fill(catalog, 35)
+    return catalog
+
+
+def catalog_on(shards, items=1, new_code=lambda: "4821", kind=Catalog) -> Catalog:
+    """A catalog in these databases, with 300 members and some drills that are open all year."""
+    with shards.people.writing() as db:
         db.execute("INSERT INTO members SELECT 'M-' || n, 'P' || n, 'p' || n || '@x', '', '', '' FROM generate_series(100, 399) n")
         db.execute("UPDATE counters SET last = 399 WHERE name = 'members'")
-    catalog = kind(database, TestClock(FRIDAY_10AM), new_code)
+    catalog = kind(shards, TestClock(FRIDAY_10AM), new_code)
+    fill(catalog, items)
+    return catalog
+
+
+def fill(catalog, items) -> None:
     for _ in range(items):
         with catalog.desk(catalog.list_item(OWNER, **DRILL)) as desk:
             desk.add_window(OWNER, FRIDAY_10AM, FRIDAY_10AM + timedelta(days=365))
-    return catalog
 
 
 def saved(catalog, code="EQ-1001") -> LendingDesk:

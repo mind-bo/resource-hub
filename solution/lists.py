@@ -1,17 +1,16 @@
-"""Which lines belong on a page? The database answers with one page, however long the list is. Decides nothing."""
+"""Which lines belong on a page? Each shard answers with one page at most, however long the list is. Decides nothing."""
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from clock import Clock, to_utc
 from database import Database
 from desk import TimeRules
 from log import note
-from models import NotFound, NotUnderstood, Refused
+from models import NotUnderstood, Refused
 
 PAGE = 20                   # lines on a page
 HOUR = timedelta(hours=1)
@@ -119,8 +118,8 @@ WITH mine(item_id, record) AS (
         JOIN issues i ON i.item_id = l.item_id AND i.loan_id = l.id WHERE r.borrower_id = %(who)s)
 """
 ACTIVITY = MY_RECORDS + """
-SELECT a.*, items.display_code, items.time_zone, coalesce(members.name, a.who) AS name
-FROM activity a JOIN items ON items.id = a.item_id LEFT JOIN members ON members.id = a.who
+SELECT a.*, items.display_code, items.time_zone
+FROM activity a JOIN items ON items.id = a.item_id
 WHERE a.item_id IN ({items}) AND (items.owner_id = %(who)s OR (a.item_id, a.record) IN (SELECT * FROM mine))
   AND (a.at, a.item_id, a.id) < (%(at)s, %(item)s, %(id)s)
 ORDER BY a.at DESC, a.item_id DESC, a.id DESC LIMIT %(count)s
@@ -130,9 +129,9 @@ ONE_ITEM = "SELECT id FROM items WHERE display_code = %(code)s"
 
 PAST = """
 SELECT coalesce(l.id, r.id) AS id, coalesce(l.state, r.state) AS state, r.end_reason, l.closed_at, r."start", r."end",
-       r.item_id, r.id AS reservation, r.borrower_id = %(who)s AS mine, members.name AS borrower,
+       r.item_id, r.id AS reservation, r.borrower_id, r.borrower_id = %(who)s AS mine,
        items.display_code, items.name AS item_name, items.time_zone
-FROM reservations r JOIN items ON items.id = r.item_id JOIN members ON members.id = r.borrower_id
+FROM reservations r JOIN items ON items.id = r.item_id
      LEFT JOIN loans l ON l.item_id = r.item_id AND l.reservation_id = r.id
 WHERE (r.item_id, r.id) IN (SELECT item_id, id FROM reservations WHERE borrower_id = %(who)s
                             UNION SELECT r.item_id, r.id FROM items JOIN reservations r ON r.item_id = items.id
@@ -144,12 +143,20 @@ ORDER BY r."start" DESC, r.item_id DESC, r.id COLLATE "C" DESC LIMIT %(count)s
 
 
 class Lists:
+    """The lists of one shard: of each, the first lines after a place, and one line more than a page holds."""
+
     def __init__(self, database: Database, clock: Clock, rules: TimeRules = TimeRules()):
         self.database = database
         self.clock = clock
         self.rules = rules
 
-    def search(self, filters: Filters, near: str, after: str | None = None) -> Page:
+    def at_one_moment[T](self, ask: Callable[["Lists"], T]) -> tuple[T, list[int]]:
+        """What ask finds, and the buckets that this shard had at that same moment."""
+        with self.database.reading() as db:
+            ours = db.execute("SELECT array_agg(bucket) AS buckets FROM buckets WHERE moving_to IS NULL").fetchone()
+            return ask(self), ours["buckets"] or []
+
+    def search(self, filters: Filters, near: str, after: str | None = None) -> list:
         """Items in the area near come first, the oldest listing first."""
         where, last = read_place(after, part, number) if after else ("near", 0)
         now = self.clock.now()
@@ -157,22 +164,21 @@ class Lists:
             (filters.name, NAME), (filters.area, AREA), (filters.category, CATEGORY),
             (filters.available_now, READY), (filters.available_now or filters.start, FREE)] if wanted)
         rows = []
-        with self.database.reading() as db:
-            values = {"name": filters.name, "category": filters.category, "area": filters.area, "near": near,
-                      "now": now, "claimed_by": now - self.rules.return_answer,
-                      "asked": Jsonb(self._periods(db, filters, now) if FREE in more else {})}
-            for name, same_area in ("near", "="), ("far", "<>"):
-                if where == name and len(rows) <= PAGE:
-                    rows += db.execute(SEARCH.format(same_area=same_area, more=more),
-                                       values | {"last": last, "count": PAGE + 1 - len(rows)}).fetchall()
-                    where, last = "far", 0
+        values = {"name": filters.name, "category": filters.category, "area": filters.area, "near": near,
+                  "now": now, "claimed_by": now - self.rules.return_answer,
+                  "asked": Jsonb(self._periods(filters, now) if FREE in more else {})}
+        for name, same_area in ("near", "="), ("far", "<>"):
+            if where == name and len(rows) <= PAGE:
+                rows += self.database.ask(SEARCH.format(same_area=same_area, more=more),
+                                          values | {"last": last, "count": PAGE + 1 - len(rows)})
+                where, last = "far", 0
         note("searched", lines=len(rows))
-        return cut(rows, lambda row: ("near" if row["area_folded"] == near else "far", row["id"]))
+        return rows
 
-    def _periods(self, db: Connection, filters: Filters, now: datetime) -> dict[str, list[str]]:
+    def _periods(self, filters: Filters, now: datetime) -> dict[str, list[str]]:
         """2 PM is another moment in Detroit than in Chicago, so work out the period once for every zone."""
         found = {}
-        for row in db.execute("SELECT DISTINCT time_zone FROM items"):
+        for row in self.database.ask("SELECT DISTINCT time_zone FROM items"):
             zone = row["time_zone"]
             try:
                 start, end = (to_utc(t.replace(tzinfo=ZoneInfo(zone))) if t else None for t in (filters.start, filters.end))
@@ -184,49 +190,50 @@ class Lists:
                 found[zone] = [t.isoformat() for t in (start, end, end + self.rules.inspection_buffer)]
         return found
 
-    def equipment(self, who: str, after: str | None = None) -> Page:
-        """The codes of a member's items, the newest first, so that what you just listed is on the first page."""
+    def equipment(self, who: str, after: str | None = None) -> list:
+        """A member's items, the newest first, so that what you just listed is on the first page."""
         [last] = read_place(after, number) if after else [2**62]
-        rows = self._all("SELECT id, display_code FROM items WHERE owner_id = %(who)s AND id < %(last)s"
+        return self._all("SELECT id, display_code FROM items WHERE owner_id = %(who)s AND id < %(last)s"
                          " ORDER BY id DESC LIMIT %(count)s", who=who, last=last)
-        return cut(rows, lambda row: [row["id"]])
 
-    def activity(self, who: str, code: str | None = None, after: str | None = None) -> Page:
+    def activity(self, who: str, code: str | None = None, after: str | None = None) -> list:
         """What happened to this member's items and borrowings, or to one item. The newest first."""
-        if code and not self._codes("display_code = %(who)s", code):
-            raise NotFound("There is no item {}.", typed=code)
         at, item, id = read_place(after, moment, number, number) if after else (AFTER_ALL, 0, 0)
-        rows = self._all(ACTIVITY.format(items=ONE_ITEM if code else MY_ITEMS),
-                         who=who, code=code, at=at, item=item, id=id)
-        return cut(rows, lambda row: (row["at"], row["item_id"], row["id"]))
+        return self._all(ACTIVITY.format(items=ONE_ITEM if code else MY_ITEMS), who=who, code=code, at=at, item=item, id=id)
 
-    def past(self, who: str, after: str | None = None) -> Page:
+    def past(self, who: str, after: str | None = None) -> list:
         """Closed loans, and reservations that ended without one. The one that started last comes first."""
         start, item, id = read_place(after, moment, number, str) if after else (AFTER_ALL, 0, "")
-        rows = self._all(PAST, who=who, start=start, item=item, id=id)
-        return cut(rows, lambda row: (row["start"], row["item_id"], row["reservation"]))
+        return self._all(PAST, who=who, start=start, item=item, id=id)
+
+    def notices(self, who: str, after: str | None = None) -> list:
+        """The newest first."""
+        at, item, id = read_place(after, moment, number, number) if after else (AFTER_ALL, 0, 0)
+        return self._all("SELECT notifications.*, items.time_zone FROM notifications JOIN items ON items.id = item_id"
+                         " WHERE member_id = %(who)s AND (sent_at, item_id, notifications.id) < (%(at)s, %(item)s, %(id)s)"
+                         " ORDER BY sent_at DESC, item_id DESC, notifications.id DESC LIMIT %(count)s", who=who, at=at, item=item, id=id)
+
+    def unread(self, who: str) -> list:
+        return self.database.ask("SELECT count(*) AS unread FROM notifications WHERE member_id = %s AND NOT read", [who])
 
     # These lists are short, because their lines go away by themselves. The desk still has the last word on each item.
 
-    def borrowing(self, who: str) -> list[str]:
-        return self._codes("""id IN (SELECT item_id FROM reservations r WHERE borrower_id = %(who)s
+    def borrowing(self, who: str) -> list:
+        return self._items("""id IN (SELECT item_id FROM reservations r WHERE borrower_id = %(who)s
             AND (state IN ('Pending', 'Confirmed') OR EXISTS (SELECT * FROM loans WHERE item_id = r.item_id
                                                               AND reservation_id = r.id AND closed_at IS NULL)))""", who)
 
-    def requests(self, who: str) -> list[str]:
-        return self._codes("owner_id = %(who)s AND EXISTS"
+    def requests(self, who: str) -> list:
+        return self._items("owner_id = %(who)s AND EXISTS"
                            " (SELECT * FROM reservations WHERE item_id = items.id AND state = 'Pending')", who)
 
-    def disputes(self) -> list[str]:
+    def disputes(self) -> list:
         """Also returns that nobody answered: their 48 hours may have passed since the last sweep."""
-        return self._codes("id IN (SELECT item_id FROM loans WHERE closed_at IS NULL"
+        return self._items("id IN (SELECT item_id FROM loans WHERE closed_at IS NULL"
                            " AND state IN ('Disputed', 'Return claimed'))")
 
-    def _codes(self, where: str, who: str | None = None) -> list[str]:
-        rows = self.database.ask(f"SELECT display_code FROM items WHERE {where} ORDER BY id", {"who": who})
-        codes = [row["display_code"] for row in rows]
-        note("searched", lines=len(codes))
-        return codes
+    def _items(self, where: str, who: str | None = None) -> list:
+        return self._all(f"SELECT id, display_code FROM items WHERE {where} ORDER BY id", who=who)
 
     def _all(self, question: str, **values) -> list:
         rows = self.database.ask(question, values | {"count": PAGE + 1})

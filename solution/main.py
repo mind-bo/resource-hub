@@ -11,16 +11,16 @@ from api import make_app
 from cache import Recent
 from catalog import Catalog
 from clock import Clock, DemoClock, SystemClock
-from database import Database, ReplicaDatabase
+from database import Database, ReplicaDatabase, ShardDatabase, Unreachable
+from gather import AllLists
 from limit import Limit
-from lists import Lists
 from log import Log
 from members import Members
 from models import Category, Member
 from notifications import Notifications
 from notifier import Notifier
-from replica import Replica
 from sessions import Sessions
+from shards import Shards
 from shared import Shared
 from sweep import start_sweep
 from tracing import Tracing
@@ -28,12 +28,21 @@ from tracing import Tracing
 DETROIT = ZoneInfo("America/Detroit")
 DEMO_START = datetime(2027, 1, 8, 10, 0, tzinfo=DETROIT)
 DEMO_PASSWORD = "demo-password"
-DATABASE_URL = "postgresql://resourcehub:demo@127.0.0.1:5432/resourcehub"        # docker compose up db
+PEOPLE_URL = "postgresql://resourcehub:demo@127.0.0.1:5432/resourcehub"
+SHARD_URLS = ("postgresql://resourcehub:demo@127.0.0.1:5433/resourcehub"            # shard 1
+              " postgresql://resourcehub:demo@127.0.0.1:5434/resourcehub")           # shard 2. A new one goes to the end
 CACHE_URL = "redis://127.0.0.1:6379"                 # nobody there? It works without
 
 
 def random_code() -> str:
     return f"{secrets.randbelow(10_000):04d}"
+
+
+def open_shards(**options) -> Shards:
+    """All databases that the environment names."""
+    people = Database(os.environ.get("PEOPLE_URL", PEOPLE_URL))
+    urls = os.environ.get("SHARD_URLS", SHARD_URLS).split()
+    return Shards(people, [ShardDatabase(url, name=f"shard {n}", **options) for n, url in enumerate(urls, start=1)])
 
 
 def demo_codes(database: Database) -> Callable[[], str]:
@@ -68,23 +77,23 @@ def add_demo(catalog: Catalog, members: Members) -> list[str]:
     return emails
 
 
-def build(database: Database, clock: Clock, new_code: Callable[[], str], operator_key: str,
+def build(shards: Shards, clock: Clock, new_code: Callable[[], str], operator_key: str,
           log: Log | None = None, cache_url: str = CACHE_URL, most_requests: int = 100,
-          replica_url: str | None = None, may_lag: float = 4) -> Tracing:
-    """Wire everything together. Everything worth keeping is in the database, and the cache may be lost."""
-    members = Members(database, clock)
+          replica_urls: list[str] = [], may_lag: float = 4) -> Tracing:
+    """Wire everything together. Everything worth keeping is in the databases, and the cache may be lost."""
+    people = shards.people
+    members = Members(people, clock)
     shared = Shared(cache_url)
     recent = Recent(shared, clock)
-    catalog = Catalog(database, clock, new_code, tell=Notifier(members).tell, changed=recent.item_changed)
+    catalog = Catalog(shards, clock, new_code, tell=Notifier(members).tell, changed=recent.item_changed)
     accounts = []
     if isinstance(clock, DemoClock):
-        with database.alone():                  # three copies start together, and one of them adds the people
+        with people.alone():                    # three copies start together, and one of them adds the people
             accounts = add_demo(catalog, members)
-    lists = Lists(database, clock)
-    replica = Replica(lists, ReplicaDatabase(replica_url) if replica_url else None, may_lag)
-    app = make_app(catalog, members, Sessions(database, clock), Notifications(database),
-                   lists, replica, recent, Limit(shared, most_requests), operator_key, accounts, log)
-    app.state.catalog, app.state.members, app.state.recent, app.state.replica = catalog, members, recent, replica
+    lists = AllLists(shards, members, clock, [ReplicaDatabase(url, name=f"replica {n}") for n, url in enumerate(replica_urls, start=1)], may_lag)
+    app = make_app(catalog, members, Sessions(people, clock), Notifications(shards),
+                   lists, recent, Limit(shared, most_requests), operator_key, accounts, log)
+    app.state.catalog, app.state.members, app.state.recent, app.state.lists = catalog, members, recent, lists
     return app
 
 
@@ -105,29 +114,33 @@ def main() -> None:
     options.add_argument("--no-log", action="store_true", help="only to measure what the log costs")
     given = options.parse_args()
     log = None if given.no_log else Log(f"{given.name}.log")
-    database = Database(os.environ.get("DATABASE_URL", DATABASE_URL))
     try:
-        check_kind(database, given.demo)
+        shards = open_shards()
+    except Unreachable as error:                # people must be there, and at the very first start every shard too
+        raise SystemExit(f"The database {error} does not answer.") from None
+    people = shards.people
+    try:
+        check_kind(people, given.demo)
     except SystemExit:
-        database.pool.close()                   # its threads would hold us for a while
+        shards.close()                          # its threads would hold us for a minute
         raise
     limits = {"cache_url": os.environ.get("CACHE_URL", CACHE_URL),
               "most_requests": int(os.environ.get("REQUEST_LIMIT", 100)),      # of one person in 10 seconds
-              "replica_url": os.environ.get("REPLICA_URL"),                    # none? Then the main one reads everything
+              "replica_urls": os.environ.get("REPLICA_URLS", "").split(),      # one for each shard, or none at all
               "may_lag": float(os.environ.get("REPLICA_MAY_LAG", 4))}          # seconds
     if given.demo:
-        app = build(database, DemoClock(database, DEMO_START), demo_codes(database), "demo-operator", log, **limits)
+        app = build(shards, DemoClock(people, DEMO_START), demo_codes(people), "demo-operator", log, **limits)
         print(f"Demo. Sign in as ana@example.com, ben@example.com or cal@example.com with {DEMO_PASSWORD}")
     else:
         operator_key = os.environ.get("OPERATOR_KEY")
         if not operator_key:                    # one that you chose is never printed: Docker keeps what we print
             operator_key = secrets.token_urlsafe(16)
             print(f"The operator's key for settle.py is {operator_key}")
-        app = build(database, SystemClock(), random_code, operator_key, log, **limits)
+        app = build(shards, SystemClock(), random_code, operator_key, log, **limits)
     start_sweep(app.state.catalog, log=log)
     print(f"ResourceHub, copy {given.name}, is open on http://{given.host}:{given.port}. Ctrl+C closes it.", flush=True)
     uvicorn.run(app, host=given.host, port=given.port, log_level="warning", proxy_headers=False)   # a visitor cannot say where they come from
-    database.pool.close()
+    shards.close()
 
 
 if __name__ == "__main__":

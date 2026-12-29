@@ -8,8 +8,7 @@ import psycopg
 import pytest
 
 import web
-from database import Database
-from helpers import close_pools, open_database
+from helpers import close_pools, open_database, urls_of
 from web import WINDOW, Person, demo_app, running
 
 NUMBERS = count(1)
@@ -39,7 +38,11 @@ def server():
                 psycopg.connect(f"{address}/resourcehub").close()
                 break
             time.sleep(0.1)
-        Database(f"{address}/resourcehub").pool.close()         # makes the tables, once
+        with psycopg.connect(f"{address}/postgres", autocommit=True) as db:
+            for shard in urls_of("resourcehub")[1:]:
+                db.execute(f"CREATE DATABASE {shard}")
+        open_database(f"{address}/resourcehub")                  # makes the tables and gives out the buckets, once
+        close_pools()
         yield address
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
@@ -53,7 +56,7 @@ def follower(server):
         if f":{server.rpartition(':')[2]}->" in line)
     address = subprocess.run(["docker", "inspect", main, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"],
                              capture_output=True, text=True, check=True).stdout.strip()
-    name = subprocess.run(["docker", "run", "-d", "--rm", "-e", "PGPASSWORD=test", "--add-host", f"db:{address}", "--user", "postgres",
+    name = subprocess.run(["docker", "run", "-d", "--rm", "-e", "PGPASSWORD=test", "-e", "FOLLOWS=db", "--add-host", f"db:{address}", "--user", "postgres",
                            "-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql", "-v", f"{web.HERE}/replica.sh:/replica.sh:ro",
                            "--entrypoint", "sh", "postgres:18-alpine", "/replica.sh"], capture_output=True, text=True, check=True).stdout.strip()
     try:
@@ -129,14 +132,15 @@ def cache_server():
 
 @pytest.fixture
 def new_url(server):
-    """Makes a new database with empty tables, as often as you call it. A copy takes a few hundredths of a second."""
+    """Makes a new set of databases with empty tables, as often as you call it: people, whose address you get, and two shards."""
     made = []
 
     def new_url() -> str:
         name = f"test_{next(NUMBERS)}"
         with psycopg.connect(f"{server}/postgres", autocommit=True) as db:
-            db.execute(f"CREATE DATABASE {name} TEMPLATE resourcehub STRATEGY file_copy")
-        made.append(name)
+            for new, template in zip(urls_of(name), urls_of("resourcehub")):
+                db.execute(f"CREATE DATABASE {new} TEMPLATE {template} STRATEGY file_copy")
+                made.append(new)
         return f"{server}/{name}"
 
     yield new_url

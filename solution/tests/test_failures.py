@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
-from database import Database, Unreachable
-from helpers import DRILL, FRIDAY_10AM, OWNER, catalog_on, open_database
+from database import Unreachable
+from helpers import DRILL, FRIDAY_10AM, OWNER, catalog_on, in_shards, open_database, shard_url, urls_of
 from log import Log
 from storage import next_number
 from sweep import start_sweep
@@ -66,7 +66,7 @@ def test_a_copy_that_dies_with_the_lock_gives_it_back_at_once(slow_and_quick, re
     assert waited < 0.5
     assert lost.result() is None                                # Ben has no answer, and nothing of his was saved
     assert send(quick, ben, drill)[1]["refused"].startswith("The slot is taken")
-    booked = saved(url, "SELECT borrower_id, state FROM reservations")
+    booked = saved(urls_of(url)[1:], "SELECT borrower_id, state FROM reservations")
     record_property("reservations", len(booked))
     assert booked == [("M-103", "Confirmed")]
 
@@ -83,7 +83,7 @@ def test_a_copy_that_freezes_with_the_lock_loses_it_after_two_seconds(slow_and_q
     status, answer = late.result()
     assert status == 503 and "nothing is done twice" in answer["refused"]
     assert send(quick, ben, drill)[1]["refused"].startswith("The slot is taken")
-    booked = saved(url, "SELECT borrower_id, state FROM reservations")
+    booked = saved(urls_of(url)[1:], "SELECT borrower_id, state FROM reservations")
     record_property("saved by the frozen copy", sum(who == "M-102" for who, _ in booked))
     assert booked == [("M-103", "Confirmed")]
 
@@ -109,7 +109,7 @@ def test_a_copy_that_freezes_in_the_middle_of_its_questions_loses_the_lock_too(n
         status, answer = late.result()
         assert status == 503 and "nothing is done twice" in answer["refused"]
         assert send(quick, ben, drill)[1]["refused"].startswith("The slot is taken")
-        booked = saved(url, "SELECT borrower_id, state FROM reservations")
+        booked = saved(urls_of(url)[1:], "SELECT borrower_id, state FROM reservations")
         record_property("saved by the frozen copy", sum(who == "M-102" for who, _ in booked))
         assert booked == [("M-103", "Confirmed")]
 
@@ -118,7 +118,7 @@ def test_a_copy_that_is_asked_to_stop_finishes_first(slow_and_quick):
     url, drill, (ben, _), slow, _, program = slow_and_quick
     answer = strike(slow, ben, drill, program, signal.SIGTERM).result()
     assert answer[1]["state"] == "Confirmed" and program.wait(5) in (0, -signal.SIGTERM)
-    assert saved(url, "SELECT borrower_id, state FROM reservations") == [("M-102", "Confirmed")]
+    assert saved(urls_of(url)[1:], "SELECT borrower_id, state FROM reservations") == [("M-102", "Confirmed")]
 
 
 class Wire:
@@ -160,8 +160,8 @@ class Wire:
 def test_a_line_cut_at_the_commit_is_settled_by_the_same_key(new_url, tmp_path, when, then, record_property):
     """The copy cannot know whether it was saved. It says so, and the same key finds out."""
     url = new_url()
-    wire = Wire(url)
-    with programs(url, 1, tmp_path) as [(good, _)], running(demo_app(wire.url, log=(log := tmp_path / "cut.log"))) as cut:
+    wire = Wire(shard_url(url, "EQ-1003"))                      # the drill that prepare() lists first
+    with programs(url, 1, tmp_path) as [(good, _)], running(demo_app(url, shards=open_database(url, shard_urls=[shard_url(url, "EQ-1002"), wire.url]), log=(log := tmp_path / "cut.log"))) as cut:
         [drill] = prepare([good], 1)
         ben, cal = Person("Ben", [good]), Person("Cal", [good])
         wire.cut = when
@@ -169,14 +169,14 @@ def test_a_line_cut_at_the_commit_is_settled_by_the_same_key(new_url, tmp_path, 
         record_property("first answer", f"{status}: {answer['refused']}")
         assert status == 503 and "cannot reach its data" in answer["refused"]
         assert '"unsure"' in log.read_text()
-        assert saved(url, "SELECT count(*) FROM reservations") == [(then,)]
+        assert saved(urls_of(url)[1:], "SELECT id FROM reservations") == [("R-1",)] * then
         wire.cut = None
         status, answer = send(good, ben, drill)                 # as the page does: the same key, and perhaps another copy
         record_property("second answer", f"{status}: {answer['id']} is {answer['state']}")
         assert (status, answer["id"], answer["state"]) == (200, "R-1", "Confirmed")
         assert send(cut, ben, drill) == (status, answer)        # and the first copy has a new connection
         assert send(cut, cal, drill)[0] == 409
-        booked = saved(url, "SELECT borrower_id FROM reservations")
+        booked = saved(urls_of(url)[1:], "SELECT borrower_id FROM reservations")
         record_property("reservations", len(booked))
         assert booked == [("M-102",)]
 
@@ -184,23 +184,19 @@ def test_a_line_cut_at_the_commit_is_settled_by_the_same_key(new_url, tmp_path, 
 def test_nobody_waits_for_a_lock_longer_than_three_seconds(new_url):
     url = new_url()
     catalog, other = catalog_on(open_database(url)), catalog_later(url, FRIDAY_10AM)
-    short = Database(url, patience=0.3)
-    catalog.database = short
-    try:
-        with other.desk("EQ-1001"):
-            began = time.monotonic()
-            with pytest.raises(Unreachable), catalog.desk("EQ-1001"):
-                pass
-            assert 0.2 < time.monotonic() - began < 1
-        with catalog.desk("EQ-1001"):
+    catalog.shards = open_database(url, patience=0.3)
+    with other.desk("EQ-1001"):
+        began = time.monotonic()
+        with pytest.raises(Unreachable), catalog.desk("EQ-1001"):
             pass
-    finally:
-        short.pool.close()
+        assert 0.2 < time.monotonic() - began < 1
+    with catalog.desk("EQ-1001"):                               # at once: a lock that took long is not a shard that is away
+        pass
 
 
 def test_a_full_pool_says_so_and_recovers(new_url):
     """Ten connections and more people than that. Nobody waits for ever, and nobody needs two."""
-    database = open_database(new_url(), patience=0.5, size=2)
+    database = open_database(new_url(), patience=0.5, size=2).people
     held, go = threading.Barrier(3), threading.Event()
 
     def hold():
@@ -249,7 +245,7 @@ def watch(url, question, act) -> set[tuple]:
     gaps, done = set(), threading.Event()
 
     def read():
-        database = open_database(url)
+        database = open_database(url).people
         while not done.is_set():
             numbers = [row["n"] for row in database.ask(question)]
             gaps.update((a, b) for a, b in zip(numbers, numbers[1:]) if b != a + 1)
@@ -265,11 +261,24 @@ def watch(url, question, act) -> set[tuple]:
 def test_numbers_become_visible_in_their_order(new_url, record_property):
     """So "newer than the last one I saw" never misses one. A sequence of the database cannot promise that."""
     catalogs = [catalog_on(open_database(url := new_url())), catalog_later(url, FRIDAY_10AM)]
-    gaps = watch(url, "SELECT id AS n FROM items ORDER BY id", lambda n: catalogs[n % 2].list_item(OWNER, **DRILL))
-    record_property("gaps seen in the items", len(gaps))
-    assert gaps == set()
+    seen, late, done = [], set(), threading.Event()
 
-    database = catalogs[0].database
+    def read():
+        numbers = lambda: {row["id"] for row in in_shards(catalogs[0], "SELECT id FROM items")}
+        while not done.is_set():
+            first, then = numbers(), numbers()              # two shards are not one moment. But the next question finds them all
+            late.update(n for n in range(1001, max(first) + 1) if n not in then)
+            seen.append(len(first))
+    reader = threading.Thread(target=read)
+    reader.start()
+    with ThreadPoolExecutor(12) as threads:
+        list(threads.map(lambda n: catalogs[n % 2].list_item(OWNER, **DRILL), range(400)))
+    done.set()
+    reader.join()
+    record_property("gaps seen in the items", len(late))
+    assert late == set() and len(set(seen)) > 20
+
+    database = catalogs[0].shards.people
     with database.writing() as db:
         db.execute("CREATE TABLE early (n INTEGER); CREATE TABLE late (n INTEGER); CREATE SEQUENCE numbers")
 
@@ -322,9 +331,8 @@ def test_another_copy_shows_a_change_at_once(new_url, record_property):
 
 
 def test_the_sweep_survives_a_database_that_is_away(new_url, tmp_path):
-    wire = Wire(url := new_url())
-    app = demo_app(wire.url)
-    app.state.catalog.database.pool.close()
+    app = demo_app(new_url())
+    app.state.catalog.shards.people.pool.close()
     stopped = start_sweep(app.state.catalog, every=0.05, log=Log(file := tmp_path / "sweep.log"))
     time.sleep(0.5)
     stopped.set()
