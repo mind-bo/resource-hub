@@ -61,3 +61,14 @@ class Person:
 
     def wait(self, minutes):
         assert self.post("/api/demo/wait", {"minutes": minutes}).status_code == 200
+
+
+def every_page(person, path, **query) -> list:
+    """Walk from the first page to the last."""
+    lines, after = [], None
+    while True:
+        page = person.web.get(httpx.URL(path).copy_merge_params(query | ({"after": after} if after else {}))).json()
+        lines += page["lines"]
+        after = page["next"]
+        if after is None:
+            return lines

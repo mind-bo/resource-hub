@@ -1,56 +1,70 @@
-# Challenge 6 — Caching
+# Challenge 7 — Pagination
 
-**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 1,874 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md)
+**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 1,945 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md)
 
-**Other branches:** Before this: `challenge-05-sqlite`. Next: `challenge-07-pagination`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
+**Other branches:** Before this: `challenge-06-caching`. Next: `challenge-08-observability`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
 
 Run every command on this page in the folder `solution`.
 
 ## Problem
 
-The program is correct now, and slow. Before we speed anything up, we measure. The first thing you write in this challenge is `browse.py`: it fills a file with 1,000 items that were each lent ten times, starts `python main.py` on it, and lets invented people click around. First one person, who clicks again as soon as an answer arrives. This is Challenge 5:
+The PRD measures speed with 100,000 items and 1 million past reservations. So the first thing you write in this challenge is `fill.py`, which makes such a file in 18 seconds. Then ask the program from Challenge 6 for its first page, before anything is in its cache:
 
-```
-1 people, 1000 items with 10 past loans, a change every 10 s. 111 answers in 30 s
-Still waiting when we stopped: 1
-milliseconds        count   median      95%
-(a change)              2     14.9     18.1
-a popular search       19    385.0    485.8
-a rare search           4    376.9    383.3
-all items              32    387.1   3665.7
-an item page           56      2.2      3.1
-```
+| Challenge 6, on 100,000 items | Time |
+|---|---|
+| One search, which opens the desk of every item | 30 seconds |
+| One sweep, which should run every 10 seconds | 95 seconds |
 
-The **median** is the middle value: half the answers were faster. **95%** means that 95 of 100 answers were at least as fast as this. The PRD wants 95% of searches under 300 ms (QR-03), with 100 times as many items as here.
+And the answer to that search would be a list of 98,400 items. Nobody reads that, and a phone could not show it.
 
-Now 20 people, who read for about two seconds between clicks. In 60 seconds they got 26 answers, and all of them were item pages. **No search was ever answered**, and after a minute all 20 people were still waiting.
+It is not only search. "My borrowing", "My equipment", "Incoming requests" and "Activity" open every item too, to find the few that belong to one person. The cache cannot help with any of this. It makes the second visit fast, and here the first one never ends.
 
-Why? A search opens the desk of every item, and that takes nearly all of the 0.38 seconds. Searches that overlap make each other worse. Python runs one thread at a time, and every small read from SQLite is a moment at which the threads change places. Without the web in between, one search took 0.37 seconds, two at once took 4, and four at once took 43. Your numbers will differ, the shape should not.
-
-And it is mostly the same work again. Everybody opens the Explore page first, and everybody gets the same thousand lines.
+Two ideas solve it. **Send one page at a time**, and **let the database find the lines**, so that the program never looks at an item that is not on the page. Both sound easy, and each hides a trap. Pages get slow and wrong if you number them. And a database knows only what was saved, while our deadlines count from the moment they pass, saved or not.
 
 ## Product
 
-No new command, no new screen, no new route. Explore, search and item pages answer faster when somebody has asked for the same thing a moment ago. The page does not say how old a result is. Whoever books from an old one reads the refusal, with the next free time.
+Long lists show 20 lines, and a button **Show more** that adds the next 20 below. You stay where you are. If the next lines cannot be loaded, the page says so beside the button, and what you have stays. Whoever opens an item from a long result and goes back finds the same lines, at the same place. No other screen or rule changes.
+
+| List | Comes in pages? | Order |
+|---|---|---|
+| Explore and every search | yes | items in your general area first, then the others; the oldest listing first |
+| My equipment | yes | the newest listing first, so that what you just listed is on the first page |
+| Notifications | yes | the newest first |
+| Activity: the log, and the history of one item | yes | the newest first |
+| Activity: "Past lending and borrowing" | yes | what started last comes first |
+| My borrowing, Incoming requests, the operator's disputes | no | their lines go away by themselves: a request is answered or expires within 24 hours |
+
+The routes stay, with one more parameter, and a new shape for the answer. `GET /api/past` is new, because two long lists cannot share one `after`:
+
+```
+GET /api/items?available_now=true                    200 {"lines": [... 20 items], "next": "near,1157"}
+GET /api/items?available_now=true&after=near,1157    200 {"lines": [... 20 items], "next": "near,1313"}
+...                                                  200 {"lines": [... the rest], "next": null}
+GET /api/items?after=near,x                          422 {"refused": "That is not a place in this list."}
+```
+
+`after` goes with `/api/items`, `/api/equipment`, `/api/notifications`, `/api/activity`, `/api/past` and `/api/items/{code}/activity`. A program sends back what it got as `next`, and never makes one up.
 
 ### The strict rules
 
-**An old answer may be shown, and it never decides (BR-14).** Reserving, approving and handing over load the item from the file, as before. Whoever books from an old result gets the refusal we have had since Challenge 3, with the next free time.
+**"No repeats or gaps" (FR-11).** A person walks through a list, and meanwhile the list changes. This is what we promise, for one walk with the same filters:
 
-| What you look at | How old can it be? |
+| An item that, during the walk ... | is shown |
 |---|---|
-| Any change that was saved, by anyone | not old at all: whoever asks after the change was answered sees it |
-| A stranger's item page, or a search, after a deadline has passed | less than 5 seconds |
-| An item you own, or have ever asked for | never old |
-| My borrowing, My equipment, Incoming requests, Notifications, Activity | never old |
+| fits the search all the time | exactly once |
+| is added, or begins to fit | at most once: yes if its place is still ahead, no if the reader has passed it |
+| stops fitting | at most once: yes if its page was read before that, no if after |
+| is moved to another area by its owner | once, twice or not at all |
 
-The PRD allows more than that: "Search may be a few seconds out of date". Five seconds is a choice made here. It fits the target that Challenge 11 must meet later, a change shows in search in under 5 seconds (QR-05).
+Every line that is shown was right when its page was read. The last row is the one exception, and it has a reason. "Near you" is part of the order, so an owner who edits the area moves the item to another place in the list. Everything else in the order is a number that never changes.
 
-**One person's view is never given to another.** A pickup address, a pickup code, or the name of a borrower must not appear on the page of someone who is not part of it, however the pages are reused.
+**A page is as true as the desk (BR-08).** A search answers as if every desk had been opened at that moment, also for a deadline that passed a second ago and that no sweep has saved. As in Challenge 6, a search may be up to five seconds old, and it never decides (BR-14).
+
+**An old file keeps everything.** The program changes a file from Challenge 5 or 6 to the new form when it starts, completely or not at all.
 
 ### What this delivers
 
-BR-14 for search results, and the exception row "Search shows a slot that has just gone". It is also the first step toward QR-03, which the PRD gives to Challenges 6 to 8. This challenge does not reach it.
+FR-11, and FR-09 for a large catalog. It is a big step toward QR-03 (95% of searches under 300 ms). "Run It" shows what we measured, and Challenge 8 checks it properly.
 
 ## Programming
 
@@ -58,67 +72,58 @@ The thinking order stays the same: **run-time first** (data, process, infrastruc
 
 ### Run-time — What's Actually Happening
 
-![Ben, Ana and Cal use browsers that send HTTP requests to the ResourceHub process, as before. Ben borrows EQ-1001 now. His thread takes the turn to write, the desk is loaded from the file and saved in one commit, and after that the cache is told that EQ-1001 has changed. Ana opens the page of EQ-1001, which she owns, so her answer always comes from a desk loaded from the file, with her pickup address in it. Cal searches for what is available now. His thread asks a new part called Recent, which holds only what anyone may see: item pages by code and search results by filters, each with the moment it was made, for 5 seconds at most. If the answer is not kept there, the thread looks at the items and keeps the result. The database file, the sweep, the web folder and the clock are carried over.](./diagram.png)
+![Ben, Ana and Cal use browsers that send HTTP requests to the ResourceHub process. Ben borrows EQ-1001 and Ana opens the page of her own drill, as in Challenge 6, through a desk made from the file. When Ben's change is saved, the desk now also saves wake_at, the moment at which it must be opened next. Cal has pressed Show more: his request says after=near,1157, and the answer holds 20 lines and the next place, near,1313. His thread asks the cache Recent, which keeps a page of results by filters, area and place. If it is not kept, a new part called Lists asks the database for 21 lines with an id greater than 1157, and opens no desk. The sweep asks the database which items are due and opens only those. The file has user_version 2, the column wake_at and six new indexes; the rest is carried over.](./diagram.png)
 
 #### Data
 
-A **cache** is a second copy of something, kept where it can be reached faster than the original. Ours is a dictionary in the memory of the process. It is allowed to be old, to be incomplete, and to vanish. The file stays the only truth.
+**By number or by place?** The first idea for pages is a number: page 3 is "skip 40 lines, then give me 20". SQL has words for it, `LIMIT 20 OFFSET 40`. It has two faults:
 
-What is worth keeping? Something that is asked for often, slow to make, and the same for many people. The last point needs work, because two people never see quite the same thing:
+![Three rows of boxes show the same list. First, at 10:00, Cal gets page 1 with four items: drill and tent from his area, camera and ladder from elsewhere. At 10:01 Ana lists a new saw in Cal's area, which belongs after the tent and moves four items to the right. Second, page 2 by number skips four lines, and the ladder comes again. If the drill had been retired instead, the kayak would never be shown. Third, page 2 by place asks what comes after far,1004, and gets kayak and stove: nothing twice, nothing missing. At the bottom, the work for page 1,000 of 98,400 items: by number 19,980 lines are read, sorted and thrown away in 88 milliseconds; by place one look into the index leads to the 20 lines in 0.08 milliseconds.](./concept.png)
 
-| Part of the answer | Differs by person? | So |
+1. **It is wrong while the list changes.** The number counts from the start. Whatever is added or removed before your place moves every line after it.
+2. **It gets slower with every page.** To skip 19,980 lines, the database must first find them.
+
+So we do not say how many lines to skip. We say which line we saw last: "what comes after EQ-1004?" This is a **cursor**, also called keyset pagination. On this page we call it a **place**. For it to work, the order must be **total**: no two lines may share a place. The time of an entry is not enough, because two things can happen in the same moment. So each place ends in something unique:
+
+| List | Place | Example |
 |---|---|---|
-| name, category, state, calendar, next free time | no | keep it |
-| `mine` on a search line, and "nearby first" | yes | keep the owner's ID beside the line, and work out both for each person |
-| pickup address, pickup code, the reservation behind "taken" | yes, and it is private | never keep it |
+| search | near or far, item number | `near,1157` |
+| My equipment, Notifications | number | `1490` |
+| Activity | time, item number, entry number | `2026-12-23T03:18:00.000000+00:00,65905,62` |
+| Past | start, item number, reservation | `2026-12-22T02:38:00.000000+00:00,80888,R-9` |
 
-There are three ways to deal with the private part:
+There is a price. You cannot jump to page 1,000, because nobody knows which line it begins with until someone has walked there. And we do not say "page 3 of 4,920", since counting all lines costs as much as finding them. For a list with a "Show more" button neither is missed.
 
-| Way | For | Against |
-|---|---|---|
-| One entry per person and page | simple | 100 visitors of one drill make 100 entries, each used about once; private data lies in memory for everyone |
-| Keep everything, and remove the private part for each person | one entry | one forgotten field is a leak |
-| **Keep only what a stranger may see**; whoever is part of the item reads the file (our choice) | nothing private is in the cache, so nothing private can leak | the owner and the borrowers of an item get no speed on that page |
+**Indexes.** "What comes after 1004" is fast only if the database can go straight to it. An **index** is a sorted copy of one or a few columns, each with a pointer to its row, like the index of a book. The primary key has one already. Without another one, "all items of Ana" means reading 100,000 rows; with it, one look finds the first and the rest lie beside it. Every index must be kept right at each change, so we add one for each question we ask, and no more. This challenge has six.
 
-The last one is also what the final architecture describes. There, every read may be a few seconds behind, except one: a member's own changes are read from the truth.
+**What the file does not know.** The row says that R-1 is Confirmed. It is 2:31 PM, the pickup deadline was 2:30, and the sweep comes in eight seconds. Is the drill free? By BR-08 it is. So the question to the database must hold the time in it: a Confirmed reservation blocks only if its pickup deadline is still ahead. The same goes for a return that nobody answered for 48 hours: the item counts as Missing from then on.
 
-So the cache has two dictionaries, together called `Recent`:
-
-```
-pages      "EQ-1002"                                  -> 10:00:01, the page a stranger gets
-searches   ("drill", None, "", None, None, False)     -> 10:00:03, [("M-101", {...}), ("M-104", {...})]
-```
-
-The left side is the **key**. It must hold everything that changes the answer, and nothing that does not. The key of a search has all six filters, with capitals removed, because `Drill` and `drill` find the same. It does not have the person.
+**When to open an item next.** The desk knows the next moment at which time alone changes something: an approval deadline, the start of a pickup, a due time, a reminder. It now saves that moment with the item, in the new column `wake_at`. For most items there is none.
 
 #### Process
 
-One read of the cache:
+One page of a search:
 
-1. Cal's thread builds the key and looks into the dictionary.
-2. If there is an answer less than five seconds old, that is a **hit**. The thread adds what is personal and sends it. No desk is opened.
-3. If not, that is a **miss**. The thread waits for its turn to make an answer, and looks once more: perhaps someone made it while it waited.
-4. If it is still missing, the thread notes the time and how many changes there have been, opens the desks as in Challenge 5, and keeps the result.
+1. Cal presses "Show more". His browser sends the filters again, and the `next` of the last page as `after`.
+2. His thread looks into the cache. The key holds the filters, Cal's area and the place. All three change the answer.
+3. Not there? The thread works out what "2 PM" means in each time zone that occurs in the catalog, because a pickup time is typed on the clock of the item (BR-16).
+4. It asks for 21 items after this place, in the area that Cal lives in. If fewer come, it asks for the others.
+5. 20 are shown. The 21st is only a sign that there is more. The place of the 20th becomes `next`.
 
-A kept answer goes out of date in two ways, and each needs its own cure.
+**The sweep** asks which items have a `wake_at` that has passed, and opens those. Each one saves its deadline, tells its people, and writes down its next moment. On the large file, asking when nothing is due took about 0.01 ms.
 
-**Something was saved.** Right after a commit that changed an item, the thread that committed removes the item's page and *all* search results. All of them, because the drill may just have entered or left any of them. Finding out which is harder than asking again. Only then does the answer to the change leave. So when Ben reads "Confirmed", no old copy is left, and his next click shows the new state.
+**Activity** has a problem that search has not: an entry that is not in the file cannot be on a page. A deadline that has passed is an entry that is still missing. So before one member's Activity is read, the program saves what is due on the items that this member owns or has ever asked for. Mostly that is nothing. My borrowing and Incoming requests need no such step. The database only names the items that may have a line, and the desk of each has the last word.
 
-**Time passed.** At 2:30 PM the drill becomes free, because Ben did not collect it. Nobody saved anything, so nobody removes anything. "Available now", the next free time and every deadline change like this. That is what the five seconds are for. This is called a **time to live**. It is a promise about the worst case.
+**One search at a time?** That was a rule in Challenge 6, because four at once were a hundred times slower than one. Is it still needed? We measured both kinds of work again, with 20 threads that never pause, one or four of them at a time:
 
-Could we use only one of them? Only removing would leave the 2:30 PM case wrong until the next commit. Only running out would show Ana her own new item after five seconds, and she would list it twice.
+| 20 threads, 95% are faster than | one at a time | four at a time |
+|---|---|---|
+| an item page, which loads a desk | 29 ms | 451 ms |
+| a rare search, which reads 100,000 names and finds nothing | 449 ms | 310 ms |
+| the slowest search we found: a time at which nothing is free | 4,469 ms | 3,096 ms |
+| the plain first pages | 11 ms | 184 ms |
 
-**The slow reader.** Removing has a gap, and it is the main idea of this challenge:
-
-![A time axis with three parts. In the first, the fault: Dee searches and her thread reads that the drill is free, but it is slow. Ben borrows the drill, commits, and every kept search is removed. Then Dee's thread finishes and puts what it read into the cache. Cal searches after that and is told that the drill is free, although the file says it is taken. In the second part, the cure: the cache counts changes. Dee's thread began at 7 and finds 8 when it is done, so it keeps nothing. Cal's search finds nothing kept, reads the file, and gets a list without the drill. In the third part: whichever list Cal has on his screen, his booking loads the drill from the file in one transaction and is refused with the next free time.](./concept.png)
-
-Dee read before the commit and stored after the removal. This is Challenge 3's "check, then change" with a gap in between, only that the check is now a slow read. The cure is a number. `changes` goes up with every removal. A thread remembers it before reading, and keeps its answer only if it is still the same. Dee still gets her own answer. She asked before Ben's commit, so for her it was true.
-
-**Many misses at the same moment.** Whenever the Explore page runs out, all 20 people may miss together. Without care they would start 20 searches, and the Problem section shows how that ends. So **one thread makes, and the others wait**. They then find the answer it kept. This crowd is called a **cache stampede**.
-
-We let one search at a time run, even when two people ask for *different* things. That sounds wasteful. But one after the other took 0.7 seconds here, and both at once took 4.
-
-**Everything else is as before.** The sweep still opens each item every 10 seconds. If that changes nothing, nothing is removed.
+(100,000 items, one run.) The reason is the hand-over. Python runs one thread at a time, but SQLite works on its own while it searches, and four cores can do that side by side. At every row that it hands to Python, the thread must wait for its turn again. A desk of the large file is about 100 rows, and a search that finds little hands over almost none. So **loading desks stays one at a time, and searches may go on four at a time**. The small ones lose a little by this. The slow ones no longer hold everybody up.
 
 #### Infrastructure
 
@@ -131,324 +136,366 @@ Nothing new. The same machine, process and file.
     O  ◄───────► │  │ browser     │◄──┐      │ ResourceHub process       │  │
    /|\           │  └─────────────┘   │ HTTP │ (python main.py)          │  │
    Ben           │  ┌─────────────┐   ├─────►│                           │  │
-    O  ◄───────► │  │ browser     │◄──┤:8000 │ look ──► Recent (memory)  │  │
-   /|\           │  └─────────────┘   │      │  │ miss                   │  │
-   Cal           │  ┌─────────────┐   │      │  ▼                        │  │
-    O  ◄───────► │  │ browser     │◄──┘      │ Catalog ◄── every change  │  │
+    O  ◄───────► │  │ browser     │◄──┤:8000 │ search ► Recent ► Lists   │  │
+   /|\           │  └─────────────┘   │      │ change ► Catalog, a desk  │  │
+   Cal           │  ┌─────────────┐   │      │ sweep  ► which are due?   │  │
+    O  ◄───────► │  │ browser     │◄──┘      │                           │  │
    /|\           │  └─────────────┘          └───────┬───────────▲───────┘  │
-                 │                            writes │           │ rows     │
+                 │                            writes │           │ 21 rows  │
                  │                            ┌──────▼───────────┴───────┐  │
-                 │                            │ disk: demo.db and its WAL│  │
+                 │                            │ disk: demo.db, version 2 │  │
+                 │                            │ and its indexes          │  │
                  │                            └──────────────────────────┘  │
                  └──────────────────────────────────────────────────────────┘
 ```
 
-This challenge grows **data**, by a second copy that may be old. **Process** gets one new step after each commit, and no new thread. **Infrastructure** does not grow, and the file's schema does not change, so a file from Challenge 5 works as it is.
+This challenge grows **data**: three columns, six indexes, and a place in every long list. **Process** does less than before, with the same threads. **Infrastructure** does not grow.
 
 ### Compile-Time — How to Implement It
 
 The run-time asks these things of the code:
 
-1. A dictionary that forgets what changed, what is old, and what is too much.
-2. A call after every commit that changed an item.
-3. Two routes that ask the cache first, and add the personal part afterwards.
-4. A way to measure, before and after.
+1. A second version of the schema, and a way to get there from the first.
+2. A question to the database that knows as much about "free" as the desk does.
+3. One way to cut and continue every long list.
+4. The next moment of each item.
+5. A large file, and proof at that size.
 
-#### The model: `Entry`
+#### The model: `schema_2.sql`
+
+Never edit `schema.sql` again. Files out there were made with it. The change is a second file, a **migration**:
+
+```sql
+ALTER TABLE items ADD COLUMN name_folded TEXT NOT NULL DEFAULT '';      -- without capitals, for searching
+ALTER TABLE items ADD COLUMN area_folded TEXT NOT NULL DEFAULT '';
+ALTER TABLE items ADD COLUMN wake_at TEXT;      -- the next moment at which time alone changes something, or NULL
+
+UPDATE items SET name_folded = casefold(name), area_folded = casefold(general_area),
+                 wake_at = '2000-01-01T00:00:00.000000+00:00';      -- long ago: the first sweep opens every item once
+
+CREATE INDEX items_by_area  ON items (area_folded);                 -- nearby first
+CREATE INDEX items_by_owner ON items (owner_id);                    -- My equipment, Incoming requests, Activity
+CREATE INDEX items_by_zone  ON items (time_zone);                   -- which zones are there?
+CREATE INDEX items_to_wake  ON items (wake_at) WHERE wake_at IS NOT NULL;               -- the sweep
+CREATE INDEX reservations_by_borrower ON reservations (borrower_id, "start");           -- My borrowing, Activity
+CREATE INDEX reservations_that_block  ON reservations (item_id, blocked_until)          -- search by time
+    WHERE state IN ('Confirmed', 'Fulfilled');
+
+PRAGMA user_version = 2;
+```
+
+And in `Database`, all steps that a file is missing, in one transaction:
+
+```python
+STEPS = [HERE / "schema.sql", HERE / "schema_2.sql"]        # step n makes version n out of version n - 1
+...
+        db.create_function("casefold", 1, str.casefold, deterministic=True)
+        with self.writing():                        # all missing steps, or none
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > len(STEPS):
+                raise SystemExit(f"{path} has schema {version}, and this program knows {len(STEPS)}.")
+            for step in STEPS[version:]:            # a new file has version 0, so it takes every step
+                db.executescript(step.read_text())
+```
+
+Things worth noticing:
+
+1. **A new file takes the same steps as an old one.** There is no second, complete schema that could differ from what a migrated file looks like.
+2. **We store the folded text.** SQLite's own `lower` knows only the letters A to Z. `str.casefold` makes `Äpfel` and `ÄPFEL` equal, as search has done since Challenge 4. SQLite can borrow a Python function, and we need that only once, for the old rows. After that, `rows_of` in `storage.py` writes the columns together with the name.
+3. **We do not compute `wake_at` in SQL.** That would be a second copy of the desk's rules, for one use. Instead every item is due at once, and the first sweep lets each desk work it out. On 100,000 items the migration took 1.3 seconds and that first sweep 2 minutes, one small transaction after another, while people go on working.
+4. **There is no way back.** The program of Challenge 6 refuses the new file: `demo.db has schema 2, and this program needs 1.` Copy the file before the first start.
+
+#### The model: `Page` and `Filters`
+
+New file `lists.py`:
 
 ```python
 @dataclass(frozen=True)
-class Entry:
-    made_at: datetime           # when we began to read the file, so never later than what the answer shows
-    answer: Any
+class Page:
+    lines: list
+    next: str | None        # the place of the last line, if there are more lines after it
 ```
 
-Why the beginning, and not the end? A search that takes two seconds is already two seconds old when it is done.
+`Filters` is frozen too, with `name, category, area, start, end, available_now`. A frozen dataclass can be the key of a dictionary, so it goes into the cache's key as it is.
 
-#### The library: `Cache`
+#### The library: cutting and continuing
 
-New file `cache.py`. This is the whole class, apart from `forget_all`, which clears the dictionary in the same way:
+Two functions serve all six lists:
 
 ```python
-class Cache:
-    """A dictionary of answers that forgets: what has changed, what is old, and what is too much."""
+def cut(rows: list, place: Callable) -> Page:
+    """We always ask for one line more than a page holds. If it came, there is a next page."""
+    more = len(rows) > PAGE
+    return Page(rows[:PAGE], ",".join(str(part) for part in place(rows[PAGE - 1])) if more else None)
 
-    def __init__(self, clock: Clock, limit: int):
-        self.clock = clock
-        self.limit = limit
-        self.entries: dict[Hashable, Entry] = {}        # oldest first
-        self.changes = 0                    # how often something was forgotten because it had changed
-        self.lock = threading.Lock()        # for the three above, held for a moment
-        self.turn = threading.Lock()        # one thread makes an answer, the others wait for it
 
-    def get(self, key: Hashable, make: Callable[[], Any]) -> Any:
-        """The answer kept under this key. If there is none, make it and keep it."""
-        if found := self._find(key):
-            return found.answer
-        with self.turn:
-            if found := self._find(key):            # someone else made it while we waited
-                return found.answer
-            changes, made_at = self.changes, self.clock.now()
-            answer = make()                         # reads the file, and takes its time
-            self._keep(key, Entry(made_at, answer), changes)
-            return answer
-
-    def forget(self, key: Hashable) -> None:
-        with self.lock:
-            self.changes += 1
-            self.entries.pop(key, None)
-
-    def _find(self, key: Hashable) -> Entry | None:
-        now = self.clock.now()
-        with self.lock:
-            entry = self.entries.get(key)
-        return entry if entry and entry.made_at <= now < entry.made_at + KEEP_FOR else None
-
-    def _keep(self, key: Hashable, entry: Entry, changes: int) -> None:
-        with self.lock:
-            if self.changes != changes:
-                return                              # it was read before a change, so it may be old already
-            self.entries.pop(key, None)             # so that a new entry goes to the end
-            self.entries[key] = entry
-            if len(self.entries) > self.limit:
-                del self.entries[next(iter(self.entries))]          # the oldest
+def read_place(text: str, *kinds: Callable) -> list:
+    """near,1040 -> ["near", 1040]. Anyone can write anything here, so check it."""
+    try:
+        return [kind(part) for kind, part in zip(kinds, text.split(","), strict=True)]
+    except ValueError:
+        raise NotUnderstood("That is not a place in this list.") from None
 ```
+
+This is what a list looks like with them:
+
+```python
+    def equipment(self, who: str, after: str | None = None) -> Page:
+        """The codes of a member's items, the newest first, so that what you just listed is on the first page."""
+        [last] = read_place(after, number) if after else [2**62]
+        rows = self._all("SELECT id, display_code FROM items WHERE owner_id = :who AND id < :last"
+                         " ORDER BY id DESC LIMIT :count", who=who, last=last)
+        return cut(rows, lambda row: [row["id"]])
+```
+
+If a place has several parts, compare them together. SQL can: `(a.at, a.item_id, a.id) < (:at, :item, :id)`, with the same three columns in `ORDER BY ... DESC`.
+
+**A place gives no rights.** It says where to continue, never whose list it is. `who` always comes from the session, so Ana's place in Ben's request shows Ben his own lines.
+
+#### The library: the search
+
+One long question, in three layers. The first two say how each item stands *now*:
+
+```sql
+standing AS (
+    SELECT items.*,
+        EXISTS (SELECT * FROM loans WHERE item_id = items.id AND closed_at IS NULL) AS on_loan,
+        CASE WHEN EXISTS (SELECT * FROM loans WHERE item_id = items.id AND closed_at IS NULL
+                          AND state = 'Return claimed' AND return_claimed_at <= :claimed_by)
+             THEN 'Missing' ELSE state END AS state_now,
+        EXISTS (SELECT * FROM issues WHERE item_id = items.id AND type = 'damage' AND outcome IS NULL) AS damaged
+    FROM items),
+lines AS (
+    SELECT *, state_now = 'In service' AND NOT on_loan AS ready,
+        state_now IN ('In service', 'Awaiting inspection') AND NOT paused AND NOT damaged AS open_to_requests
+    FROM standing)
+```
+
+`:claimed_by` is 48 hours ago. The third layer picks and continues:
+
+```sql
+SELECT * FROM lines
+WHERE state <> 'Retired' AND instr(name_folded, :name) AND instr(area_folded, :area)
+  AND (:category IS NULL OR category = :category)
+  AND id > :last AND area_folded {same_area} :near {time}
+ORDER BY id LIMIT :count
+```
+
+`{same_area}` is `=` for the first part of the list and `<>` for the second. `{time}` is empty unless the search has a time. Then it is this, with `AND ready` in front for "available now":
+
+```sql
+  AND open_to_requests AND EXISTS (SELECT * FROM asked WHERE zone = lines.time_zone
+      AND EXISTS (SELECT * FROM availability a WHERE item_id = lines.id AND kind = 'window'
+                  AND a."start" <= asked."start" AND asked."end" <= a."end")
+      AND NOT EXISTS (SELECT * FROM availability a WHERE item_id = lines.id AND kind = 'owner block'
+                      AND a."start" < asked."end" AND asked."start" < a."end")
+      AND NOT EXISTS (SELECT * FROM reservations r WHERE item_id = lines.id AND state IN ('Confirmed', 'Fulfilled')
+                      AND r."start" < asked.blocked_until AND asked."start" < r.blocked_until
+                      AND (state = 'Fulfilled' OR pickup_deadline > :now)))
+```
+
+`asked` is a small table with one line per time zone: the period, as UTC text, and its end with the inspection buffer. Python makes it with `to_utc` and hands it over as JSON, which SQLite reads with `json_each`.
 
 Things worth noticing:
 
-1. **Two locks, for two lengths of time.** `turn` is held while an answer is made, up to seconds. `lock` is held for one look into the dictionary. A hit takes only `lock`, so it never waits for a search that is being made.
-2. **The order of the two lines in `get` matters.** `changes` is read *before* `make()` begins. Read afterwards, it would always match.
-3. **Waiting is safe.** Suppose Cal arrives after Ben's commit, while Dee's old search is still running. He waits for the turn. Dee keeps nothing, so he finds nothing, and makes his own. He never gets what was read before he asked.
-4. **`changes` counts for the whole cache, not per key.** A change to the tent can stop the drill's page from being kept. That costs a repeated read of one item. A count per item would avoid it, and would be a second dictionary that must be kept small.
-5. **The clock is the product's `Clock`.** `TestClock` can make an answer five seconds old in a test. In the demo the clock stands still, so there an answer goes away only through a change or through `wait`. If the clock is set back, an entry from "the future" is not used either.
-6. **An error is not kept.** If `make` raises, nothing is stored. An item that does not exist yet may exist in a second.
-7. **`make` is a function**, as in Challenge 4's `once`. The cache knows nothing of items or people.
+1. **Two questions instead of one sorted one.** "Near first" as one `ORDER BY` would sort all 98,400 lines for every page. Asked one after the other, each part follows an index that is already in order. Both run in one `reading()` block, so they see the same moment.
+2. **This is a second copy of rules that the desk already has.** We said since Challenge 1 that rules live in one place. A search cannot ask 100,000 desks, so here we pay for speed with a copy, and then we must prove that both say the same. That is the most important test of this page. The copy decides nothing. If it were wrong, a line would be wrong, and the booking would still be right.
+3. **No desk is opened, not even for the 20 lines.** Opening 20 took 8 ms, and 0.8 seconds with four people at once. `views.found` makes the line from the row, with the same fields as before.
+4. **A time that does not exist** in one zone, because the clocks skip it that night, leaves out the items there. Until now, it refused the whole search. This is a choice made here.
 
-**Why a limit?** Every different search is a new entry, and anyone can type new ones all day. When the limit is reached, the oldest entry goes. Many caches remove what was not *used* for the longest time instead (LRU, least recently used). With five seconds to live, the oldest entry is about to run out anyway, and a Python dictionary already remembers in which order entries came.
+#### The desk: `next_moment`
 
-The limits are 50 searches and 1,000 pages (choices made here). A page takes about 3 KB of memory, and a list of 1,000 items about 1 MB. So the worst case is about 50 MB. The number of entries is a rough measure when one can be 300 times as big as another. Once lists come in pages, that problem is gone.
-
-#### The library: `Recent`
+The only new method of the desk. No rule changes:
 
 ```python
-class Recent:
-    """What anyone may see: item pages by item code, search results by filters. Nothing about one person."""
-
-    def __init__(self, clock: Clock):
-        self.pages = Cache(clock, limit=1000)
-        self.searches = Cache(clock, limit=50)
-
-    def item_changed(self, code: str) -> None:
-        """An item can enter or leave any search result, so all of them go."""
-        self.pages.forget(code)
-        self.searches.forget_all()
+    def next_moment(self, after: datetime) -> datetime | None:
+        """The next moment at which a deadline passes or a reminder may be due. Until then, time changes nothing."""
+        moments = [at for at, _ in self._deadlines()]
+        for r in self.reservations:
+            if r.state is ReservationState.CONFIRMED:
+                moments += [r.start - self.rules.reminder, r.start]     # at its start, an item not ready is a risk
+        ...
+        return min((m for m in moments if m > after), default=None)
 ```
 
-Two caches, because they lose their entries differently, and because a page should not wait while a search is made.
-
-#### What changes in `Catalog`
-
-`Catalog` gets one more function to call, `changed`, next to `tell`. Everybody changes an item through `desk`, so this is the only place, besides `list_item`, that must remember it:
+The dots stand for the open loan: an hour before its due time and the due time itself, or 24 hours after the claim. `Catalog.desk` saves the result with everything else:
 
 ```python
-            after = storage.rows_of(desk)
-            storage.save(db, item_id, before, after)
-        if after != before:                 # the commit is done, and nobody has been answered yet
-            self.changed(display_code)
+            opened = desk.apply_deadlines()
+            yield desk
+            for notice in self.tell(desk):
+                storage.add_notification(db, notice)
+            desk.wake_at = desk.next_moment(after=opened)
 ```
 
-The `if` stands *outside* the `with` block. Inside, the commit would still be to come: another thread could read the old state after the removal, and keep it with a correct count. `after != before` is what keeps the sweep from emptying the cache every 10 seconds.
+Why `after=opened`, and not "after now"? A deadline could pass while the block runs. Asked with a later "now", the desk would leave it out, and nobody would ever wake for it. A moment too early costs one visit for nothing. A moment too late costs a reminder.
 
-The desk itself does not change at all, and `look` and `desk` do not know that there is a cache.
-
-#### What changes in `api.py`
-
-An item page asks the file first whether this person is part of the item:
+The sweep is the same loop as before, over fewer codes:
 
 ```python
-    @app.get("/api/items/{code}")
-    def item(who: Who, code: str) -> dict:
-        def page(reader: str) -> dict:
-            with catalog.look(code) as desk:
-                return show.details(desk, reader)
-
-        if catalog.is_part_of(code, who):
-            return page(who)                # their own records come from the file, and are never kept
-        return recent.pages.get(code, lambda: page(STRANGER))
+    def apply_deadlines(self, member_id: str | None = None) -> None:
+        """Save every deadline that has passed and send every reminder that is due. For one member: on their items."""
+        due = self.database.connection.execute(
+            "SELECT display_code FROM items WHERE wake_at <= :now AND (:who IS NULL OR owner_id = :who OR EXISTS"
+            " (SELECT * FROM reservations WHERE item_id = items.id AND borrower_id = :who)) ORDER BY wake_at",
 ```
 
-`STRANGER` is the text `"nobody"`, which is no member's ID. So the page for everyone is drawn by the same `details` that has decided since Challenge 4 who sees what. We wrote no second list of private fields, which someone would have to keep up to date. `is_part_of` is one SELECT: does this member own the item, or is there any reservation of theirs on it? It took 0.003 ms.
+Write `ORDER BY id` there, and SQLite reads every item, because it wants to save itself the sorting. `EXPLAIN QUERY PLAN` in front of a question tells you such things. `SCAN items` is the line to look for.
 
-The search keeps its function `fits`. Only the end is different:
+#### What changes in `cache.py`, `api.py` and `app.js`
+
+The one lock `turn` becomes a few, and the key chooses one. The same question always gets the same lock, so 40 people who miss at once still make one answer:
 
 ```python
-        def look(desk: LendingDesk) -> tuple[str, dict] | None:
-            return (desk.item.owner_id, show.item(desk, STRANGER)) if fits(desk) else None
-
-        filters = name.casefold(), category, area.casefold(), start, end, available_now     # not who
-        found = recent.searches.get(filters, lambda: each_desk(look))
-        lines = [line | {"mine": owner == who} for owner, line in found]        # new lines: the kept ones stay as they are
-        near = members.get(who).general_area.casefold()
-        return sorted(lines, key=lambda line: line["general_area"].casefold() != near)      # nearby first
+        with self.turns[hash(key) % len(self.turns)]:       # the same key always means the same turn
 ```
 
-Things worth noticing:
+`pages` keeps one turn, `searches` gets four. The limit of `searches` goes from 50 to 1,000, because an entry is now 20 lines, about 24 KB in memory. In `api.py` the search route becomes shorter: the function `fits` is gone, and the key is `(filters, near, after)`. The near area is new in it, because the order now comes from the database. So the popular searches are shared by people of one area.
 
-1. **A kept answer belongs to everybody, so nobody may change it.** `line | {...}` makes a new dictionary. Writing `line["mine"] = True` would tell the next person that Ana's drill is theirs.
-2. **The other lists are not cached.** My borrowing or Incoming requests are asked for by one person, and must be right at once. They still open every item.
-3. **A name is on the page too.** If Ana changes her profile, no item changes, so `edit_profile` calls `recent.pages.forget_all()`. Whenever something new appears on a page, ask who removes it when it changes. If you forget one, the five seconds limit the damage.
+`each_desk` stays for the short lists and for the 20 items of My equipment, and gets the codes as a parameter. In the browser one function, `pages`, makes the button and asks for the next page. All the long lists use it.
 
-#### The tool: `browse.py`
+The button is off while a page is on its way. This is not decoration. A place makes the answer of the server right, but `after` in the browser changes only when that answer comes, so two quick presses would ask twice with the same place, and get the same 20 lines twice:
 
-It must run in the Challenge 5 folder as well, so it uses only what exists there: `python main.py --file ... --port 8001` as a separate process, and `http.client` with one open connection per person. Two parts deserve care.
+```js
+  async function next() {
+    more.disabled = true;                       // two quick presses have the same place, so they would bring the same lines twice
+```
 
-**Filling the file.** Thousands of past loans through HTTP would take minutes. But a `LendingDesk` needs no server. For each item, make one with a `TestClock` in the past, let it lend and take back ten times, and save it once:
+"No repeats" is a promise of the whole product, so the button has to keep it as well as the database. After a failure `after` is still the old one, and the next press asks for the same page.
+
+The way back works without a request. `draw` keeps the last list of Explore: its elements, how far it was scrolled, and what had the focus. When the browser goes back to that step of its history, `draw` puts them there again. The list can be as old as the visit to the item. That is allowed, since a list never decides. A press on "Explore" always makes a new one.
+
+#### The tools: `fill.py` and `walk.py`
+
+**`fill.py`** must be fast, and its rows must be possible. Rows written by hand in SQL are fast, and soon wrong. Desks make right rows, but 100,000 of them take too long. So do both: 500 real desks live ten reservations each, on a `TestClock` in the past, and some have something going on now. Then SQL copies these patterns until there are 100,000 items. Only what differs is replaced:
 
 ```python
-            for _ in range(loans):
-                r = desk.borrow_now(borrower, clock.now() + timedelta(hours=3))
-                desk.hand_over(owner, r.id, r.pickup_code, "Good")
-                clock.advance(timedelta(hours=2))
-                desk.acknowledge_return(owner)
-                desk.inspect(owner, passed=True, notes="Good")
-                clock.advance(timedelta(hours=22))
-            desk.told = len(desk.activity)              # nobody needs a notice about these
-            storage.save(db, 1001 + n, {}, storage.rows_of(desk))
+        "items": {"id": "c.item_id", "display_code": "'EQ-' || c.item_id", "owner_id": role("t.owner_id"),
 ```
 
-**Clicking like people.** The mix decides the result, so say what it is. Ours is 25% the Explore page without filters, 20% one of three popular searches, 5% a search that nobody else makes, and 50% item pages, some of them much more popular than others. The mix is invented. The last group of searches is there to keep us honest: a cache cannot help it.
+It uses a random generator with a fixed start, so the same moment gives the same file. It leaves out the request keys, which a real file would have.
+
+**`walk.py`** measures pages by number and by place on that file. Then it starts the server and walks through all pages over HTTP, while two people list, move, borrow and retire about 20 items a second.
 
 ### Build order
 
-1. Copy `challenge-5-lending-desk` to `challenge-6-lending-desk` and run its tests. Write `browse.py`, and write down what it says about the old program.
-2. Write `Cache`, and test it alone with a `TestClock`: hit, removal, five seconds, the limit, an error.
-3. Write the slow reader as a test. Take the count out, see it fail, and put it back. Do the same with 40 threads and the second look inside `turn`.
-4. Add `Recent`, and call `changed` in `Catalog.desk` and `Catalog.list_item`. Test that a sweep that changes nothing removes nothing.
-5. Put the cache into the two routes. Now compare the program with a second one on the same file that has no cache.
-6. Switch the removal off, and let people race for items from results that never change.
-7. Run `browse.py` again.
+1. Copy `challenge-6-lending-desk` to `challenge-7-lending-desk` and run its tests. Keep a file that Challenge 5 or 6 made, for step 2.
+2. Write `schema_2.sql` and the steps in `Database`. Test that the old file keeps every row, and that a step that fails leaves version 1.
+3. Write `fill.py`. Open some of the copies as desks and check them.
+4. Write pages by number first, with `OFFSET`. Measure page 1,000, and see a line twice. Then write `cut`, `read_place` and `Lists.search` for the plain list.
+5. Add the filters and the time. Keep the old way, which opens every desk, in the tests, and compare both after random commands and waits.
+6. Move the other lists over, one at a time, against the same comparison. Then the "Show more" button.
+7. Add `next_moment` and `wake_at`, and let the sweep use it. Test that an item that is not due has nothing to save.
+8. Put the place into the cache's key. Run `walk.py` and `browse.py`, and decide with numbers how many searches may run at once.
 
 ## Run It
 
-First the exception row, by hand:
-
-```bash
-cd solution
-python main.py --demo
+```
+$ python fill.py big.db
+members            10,000
+items             100,000
+reservations    1,019,800
+loans             807,600
+activity        6,248,600
+notifications     249,600
+1.2 GB in 18 s
+$ python main.py --file big.db
 ```
 
-Let Ana open a window for the drill, today (Friday, January 8) from 10:00 AM to 6:00 PM. Open Explore as Cal in one browser, press "Available now", and leave the page open: there is the drill. As Ben, in another browser, borrow it with "Borrow now" until 12:00 PM: `R-1 is Confirmed.` Cal's screen is out of date now. No cache is needed for that, a screen that stays open is enough. Let Cal follow the drill to "Reserve", and fill in "Borrow now" until 12:00 PM as well. The page asks the file while he is still choosing, and says "That time is not free." If he presses "Borrow now" all the same, the server decides:
+Sign in as `p6@example.com` with `demo-password`. Explore shows 20 items in Ann Arbor. Press "Available now", then "Show more". The network tab of the browser shows `after=near,1157`. Stop the server, and walk to the end:
 
 ```
-The slot is taken for part of that time. The next free time is Fri, Jan 8, 2027, 12:30 PM to 2:30 PM.
+$ python walk.py big.db
+98,400 items on 4,920 pages of 20. Milliseconds in the database, the median of 15:
+  page   by number    by place
+     1       16.15        0.09
+    10       16.58        0.09
+   100       22.83        0.09
+  1000       87.75        0.08
+  4920      197.29        0.08
+Explore, by place, over HTTP:
+  4,922 pages in 9 s, 185 items changed or added. Median of the first 100: 1.7 ms, of the last 100: 1.3 ms
+  Of 98,277 items that nobody changed, 0 repeated and 0 missing
+Available now, by place, over HTTP:
+  4,288 pages in 22 s, 427 items changed or added. Median of the first 100: 4.7 ms, of the last 100: 4.9 ms
+  Of 85,566 items that nobody changed, 0 repeated and 0 missing
+Explore, pages 701 to 1,000 by number, in the database:
+  300 pages in 27 s, 517 items changed or added. Median of the first 100: 76.6 ms, of the last 100: 89.8 ms
+  Of 5,738 items that nobody changed, 46 repeated and 20 missing
 ```
 
-If Cal searches again, the drill is gone from the list at once. Now let each of the three open its page. This is what the server sends them for the same `GET /api/items/EQ-1001`:
+(Python 3.13 on 4 cores. Your numbers will differ, the shape should not.) Then `browse.py`, with more kinds of clicks than in Challenge 6, run in both folders: 20 people, 60 seconds, a change every 10 seconds.
 
-| | Ana | Ben | Cal |
-|---|---|---|---|
-| Pickup address | yes | yes, with `R-1` | no |
-| Code `4821` | no | yes | no |
-| Calendar, 10:00 AM to 12:30 PM | taken, `R-1` | taken, `R-1` | taken |
-| Comes from | the file | the file | the cache, from the second visit on |
+| 20 people, 60 s | Challenge 6, 1,000 items: answers | median | 95% | Now, 1,000 items: answers | median | 95% | Now, 100,000 items: answers | median | 95% |
+|---|---|---|---|---|---|---|---|---|---|
+| all items | 10 | 351 ms | 1,108 ms | 131 | 3 ms | 4 ms | 121 | 3 ms | 4 ms |
+| a later page | 7 | 11 ms | 823 ms | 56 | 3 ms | 4 ms | 55 | 4 ms | 5 ms |
+| a popular search | 5 | 6 ms | 685 ms | 87 | 3 ms | 4 ms | 93 | 4 ms | 15 ms |
+| a search by time | 4 | 598 ms | 917 ms | 49 | 4 ms | 5 ms | 55 | 8 ms | 11 ms |
+| a rare search | 1 | 977 ms | 977 ms | 25 | 3 ms | 4 ms | 25 | 25 ms | 36 ms |
+| an item page | 32 | 12 ms | 121 ms | 218 | 3 ms | 5 ms | 217 | 4 ms | 6 ms |
+| my activity | 1 | 19,730 ms | 19,730 ms | 34 | 3 ms | 4 ms | 30 | 6 ms | 26 ms |
 
-Now the measurement:
+Challenge 6 gave 60 answers here, and all 20 people were waiting at the end. Now nobody waits, with a hundred times as many items. (Challenge 6 does not know `after`, so its "later page" is the whole list.) With 100 people and a change every second for 40 seconds, still nobody was left waiting, and 95% of the rare searches took under 31 ms.
 
-```
-$ python browse.py --people 1 --pause 0
-1 people, 1000 items with 10 past loans, a change every 10 s. 687 answers in 30 s
-Still waiting when we stopped: 0
-milliseconds        count   median      95%
-(a change)              2     15.1     18.4
-a popular search      124      1.8    382.6
-a rare search          31    376.8   1932.0
-all items             190      4.9      8.2
-an item page          342      1.8      2.4
-```
+So with this mix of clicks, 95% of every kind of search are far under the 300 ms of QR-03. That says nothing about the worst search. If 20 people ask at the same moment for a time at which nothing is free, they wait much longer than 300 ms: see "What's Missing".
 
-And 20 people, `python browse.py --seconds 60`, before and after:
-
-| 20 people, 60 s, a change every 10 s | Challenge 5: answers | median | 95% | Challenge 6: answers | median | 95% |
-|---|---|---|---|---|---|---|
-| all items | 0 | | | 136 | 9 ms | 2,504 ms |
-| a popular search | 0 | | | 100 | 5 ms | 2,214 ms |
-| a rare search | 0 | | | 22 | 593 ms | 2,686 ms |
-| an item page | 26 | 194 ms | 318 ms | 280 | 8 ms | 17 ms |
-
-(Python 3.13 on 4 cores, 1,000 items with 10 past loans each. The table compares one run of each program. In a second run of the new one, the medians were about the same, and the slowest 5% of "all items" began at 3.6 seconds.)
-
-Read the 95% column before you are pleased. **Most searches are now fast, and the slowest still take over 2 seconds.** Those are the misses, and they are slow because a search still opens every item. They are slowest while the sweep is opening every item too. QR-03 looks at exactly this column, so it is not met.
-
-Two more runs show where the limits are:
-
-- **A long history.** With 20 items that were lent 500 times each, one person's item page went from 61 ms to 1.2 ms (medians).
-- **A change every second.** With 20 people again, the median of "all items" is 2.6 seconds, because every change removes all searches, often before the next one is finished. A cache works when there is much more looking than changing. In a neighborhood that is so. It would not be with 100,000 items and their owners.
+Your old `demo.db` works too. Start `python main.py --demo` in the new folder, and your loans are where you left them.
 
 ## Done When
 
-The PRD's check is: **browsing is measurably faster, and an out-of-date result never leads to a wrong booking.** The first half is the table above. A test also counts: after one search, four more people who ask for the same open no desk at all.
-
-For the second half, the test takes the worst cache there could be. `NeverForgets` ignores every change, and the clock stands still, so its answers stay for good:
-
-| Test | Expects |
-|---|---|
-| 20 people book 50 items at once, over HTTP, from a result that always says "all free" | each item confirmed once, 950 refusals, each with the next free time |
-| Six threads book random slots from results made before the first booking | no two Confirmed reservations of an item overlap, buffer included (BR-04) |
-| The exception row "Search shows a slot that has just gone" | Cal's result still shows the drill; reserving it is refused |
-
-And the cache itself:
+The PRD's check is: **with 100,000 items, page 1,000 is about as fast as page 1, with no repeats or gaps.** The table and the walk above show both, at that size. In a test, time is a poor judge, so there we count the steps that SQLite needs for a page. That number is the same on every machine: for each kind of search, no page costs four times as much as the usual one, in lists of up to 200 pages.
 
 | Area | Test |
 |---|---|
-| Compared with no cache | 1,000 random commands, waits and sweeps, with six random readers after each. A second program without a cache reads the same file, with its clock set to earlier moments. Every cached answer equals the file's answer at a moment less than 5 seconds ago and not before the last change. For people who are part of the item, it equals the answer now |
-| Nothing private | after each of these steps, the text of everything kept contains no address, code, email, borrower, record ID or account; a stranger who opens the page after Ana and Ben reads nothing of theirs |
-| Slow reader | a reader is stopped between reading and keeping, while a commit comes: the next reader gets the new state, and so does one who was already waiting |
-| Many readers | an owner saves 300 numbered changes while 4 people read: nobody who asks after change *n* was answered reads a smaller number |
-| Stampede | 40 threads miss at once: the answer is made once |
-| Time | Ben's pickup deadline passes, and nothing is saved: he sees it at once, a stranger after 5 seconds |
-| Own changes | a new item, a cancelled reservation and a new profile name show at once, with a clock that stands still |
-| "Now" on a kept page | the page says 10:00:57, and it is 10:01:01 already: "Borrow now" asks from 10:02 on, and the free drill is called free |
+| The same answers as opening every desk | random commands and waits, often to the exact moment of a deadline or just before it, and no sweep. After each, four searches with random filters, alone and together, are walked to the end. Every line and every field equals what the old way says. 60 long runs, 48,000 searches, no difference. The personal lists are compared in the same way |
+| No repeats or gaps | 144 walks while items are added, changed, retired and moved. The table in "The strict rules" is checked for every item, and so is "right when its page was read" |
+| Newest first | new lines arrive on top during a walk of the other five lists: the walk gives exactly the lines that were there when it began |
+| Places | 11 texts that are no place are refused with 422; Ana's place shows Ben nothing of hers |
+| Due items | at random moments, every item that is not due is opened as a test: no row would change, and nobody would be told anything. After a sweep nothing is due |
+| Migration | a file made by Challenge 5 keeps every row and has the same schema as a new file; a failing step leaves version 1 as it was; 8 starts at the same moment upgrade it once; its people go on with their loan |
+| The large file | the copies are valid desks without overlaps; the same moment gives the same rows; no list reads a whole table |
+| The browser | 25 tents: 20 lines, one press, the rest below, also when one is added in between. Two presses at once bring one page. A page that does not come is said beside the button, all lines stay, and the next press asks again. A person walks to the end of 60 items while their owner lists, retires and moves some. Back from an item leads to the same lines, words and place |
+| What ended last | Pickup and return finds it with two first pages, also after a reload. If the past list does not have it on its first page, nothing is shown, and never an older one |
 
-**The tests must be able to fail.** With `PutsBack`, a cache that ignores the count, the slow reader's old copy comes back, and the test of 300 changes found 65 old answers in one run. If the page kept for everyone is drawn for the owner instead of a stranger, the test of private words finds the address and Ben's name.
+**The tests must be able to fail.** Take one rule out of the question to the database, such as `pickup_deadline > :now` or the buffer, and the comparison finds a wrong line. We tried five. One test found a real mistake of ours, the `ORDER BY id` above.
 
-**Every earlier test still passes**, and none had to be adapted.
+**Every earlier test still passes.** Those that read a list now read its `lines`. "A second search opens no item" now counts questions to the database, once for each area. The walkers of Challenge 6 collect their 50 items from three pages.
 
-What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The table with times before and after is a measurement with `browse.py`, and it is not part of the saved run.
+What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The walk on 100,000 items and the table of times are measurements with `walk.py` and `browse.py`, and they are not part of the saved run.
 
 ## What's Missing
 
-- **The first visit and the rare search.** Both cost as much as before, and a search over 100,000 items would need more than half a minute. The database has to narrow the search, so that a miss is cheap. Challenge 7.
-- **My borrowing, My equipment, Incoming requests and Activity** open every item for one person, and several at once slow each other down as searches did. Challenge 7.
-- **The sweep** still opens every item every 10 seconds, and it makes the slowest searches slower. Challenge 7 lets the file say which items are due.
-- **Seeing it.** How many reads were hits? Which request was the slow one? We can only guess from outside. Challenge 8.
-- **A second program.** The cache hears only of commits made in its own process. A second program on the same file, or a change made with `sqlite3` by hand, is noticed after five seconds. Bookings stay right. Challenge 9 runs two copies, and Challenge 11 gives all copies one shared cache.
-- **Someone who asks for thousands of different things** keeps the searches busy and pushes popular answers out. Limits on excessive requests come with Challenge 11.
-
-The open points of earlier challenges stay open, such as a forgotten password.
+- **Seeing it.** We measured from outside, with invented people. Which request was slow, and why? And do we meet QR-03 and QR-04 under real use? Challenge 8.
+- **The slowest search** has to read all items to find that nothing fits. A time at which nothing is free took 0.22 seconds, and 1.5 seconds (median) when 20 people ask for different ones at once. Challenge 8 measures whether this matters. Challenge 17 has a read view for search.
+- **One item with a very long history.** Its desk still loads everything. With 1,000 past reservations, opening its page took 164 ms for a stranger and a change 86 ms. The usual item has ten, so we left it. Pages do not suffer: they open no desk for a search.
+- **Your own long history.** A page of Activity reads all entries of your items and sorts them, because they lie with their items and not with you. For the usual member that is under a millisecond in the database, for an owner of 500 items 10 ms. The read views of Challenge 17 keep them ready.
+- **First results are kept for good.** Every change leaves its answer in the file, for request keys that nobody will use again. No challenge names a cleaning.
+- **Numbers that are given out late.** Our item numbers are given inside the only transaction that writes, so a higher number is never visible before a lower one. With many writers that is not true, and a line could appear behind a reader's place. Think of it in Challenge 10.
 
 ## Notes
 
-- **Measure first.** We would have guessed that one search is slow. We would not have guessed that four at once are a hundred times slower than one. The measurement decided the design: one search at a time matters as much as the cache.
-- **A cache makes the usual case fast, not the worst one.** The median shows the hits, the 95% shows the misses. If the misses are too slow, more cache is the wrong answer.
-- **Remove for what changes, let run out for what you cannot hear.** The time to live is also a net under every removal you forgot.
-- **Remove, do not update.** The thread that commits could put the new page into the cache itself. Then two commits could put their pages there in the wrong order. A removed entry is never wrong.
-- **What you never keep, you cannot leak.** The privacy of the cache follows from one line, `page(STRANGER)`, and not from the care of whoever changes it next.
-- **Correct first was worth it.** The rule "only the transaction decides" is from Challenge 5. Because of it, a broken cache is a nuisance here. If `desk` had used the cache, every fault in this page would have been a double booking.
+- **A place, not a number.** "Skip 19,980" depends on everything that happened before your place. "After EQ-20980" does not.
+- **The order is a promise.** Sort by something that never changes and is unique, and paging is easy. We have one part that can change, the area, and it is the one exception in our promise.
+- **An index is an answer prepared for one question.** Without it the answer is still right, only slow. So tests of results are not enough, and one test asks the database for its plan.
+- **A copy of a rule needs a judge.** The search repeats what the desk knows. The random comparison is what makes that acceptable.
+- **The cache matters less now.** Challenge 6 made the popular pages fast. This challenge made all of them cheap, and a cheap miss is worth more than a frequent hit. We keep the cache, since it still saves work when many people ask for the same page.
 
-### Two other ways we did not take
+### Three other ways we did not take
 
 | Way | What it would buy | Why not now |
 |---|---|---|
-| Keep each item once, and make every search from the kept items | a change removes one item and no search; rare searches become fast too | the whole catalog must fit into memory; Challenge 7 gets rare searches from an index instead |
-| Leave searches in place after a commit, and let them only run out | the cache survives frequent changes | members would not see their own changes at once. One could remember who changed something and send only them to the file, which is what Challenge 12 needs |
+| Save all due deadlines before each search, and ask only about saved states | no time in the question to the database | a search would have to wait for its turn to write, and Challenge 5 promised that looking waits for nobody |
+| Remember the whole result for each person who walks | not even the exception for a moved item | memory for every reader, and old results; the PRD asks for less |
+| A full-text index for names | rare words found without reading 100,000 names | the reading takes 20 ms, and it finds parts of words as before |
 
 ### Toward the final architecture
 
 | Today | Becomes | In challenge |
 |---|---|---|
-| `Recent`, a dictionary in the process | Shared cache (Redis), one for all app copies | 11 |
-| The commit's own thread removes the entries | the same in the shared cache, for all copies | 11 |
-| `is_part_of`, then the file | Own recent changes, read from the item shards and not from a copy | 12, 13 |
-| A miss opens every desk | a query that reads one page of results, then read replicas and read views | 7, 12, 17 |
-| `browse.py`, a tool you start by hand | measurements the running program makes itself | 8 |
-| `limit`, against too many entries | Limits on excessive requests | 11 |
+| `Lists` asks the same file that takes the changes | Read replicas answer browsing and history | 12 |
+| `standing` and `lines`, worked out for each question | Read views for search, My borrowing, My equipment, Incoming requests and the activity history | 17 |
+| `schema_2.sql`, run when the program starts | the same idea for the shared Central Postgres, before the new program starts | 10 |
+| `wake_at`, and a sweep that asks every 10 seconds | Job queue for reminders and expiring requests, then a Reservation workflow for each reservation | 14, 18 |
+| Items in order of one number for the whole catalog | Item shards: each has its own order, and lists must be put together | 13 |
+| `walk.py` and `browse.py`, started by hand | measurements the running program makes itself | 8 |

@@ -3,6 +3,7 @@ from sqlite3 import Row
 from zoneinfo import ZoneInfo
 
 from database import Database
+from lists import PAGE, Page, cut, number, read_place
 from models import Notification
 from storage import from_row
 
@@ -13,12 +14,19 @@ class Notifications:
     def __init__(self, database: Database):
         self.database = database
 
-    def of(self, member_id: str) -> list[Notification]:
+    def of(self, member_id: str, after: str | None = None) -> Page:
         """Newest first. The file has the times in UTC; here each is on the clock of its item again (BR-16)."""
+        [last] = read_place(after, number) if after else [2**62]
         rows = self.database.connection.execute(
-            "SELECT n.*, items.time_zone FROM notifications n JOIN items ON items.display_code = n.item"
-            " WHERE n.member_id = ? ORDER BY n.id DESC", (member_id,))
-        return [self._notice(row) for row in rows]
+            "SELECT notifications.*, items.time_zone FROM notifications JOIN items ON items.display_code = notifications.item"
+            " WHERE member_id = ? AND notifications.id < ? ORDER BY notifications.id DESC LIMIT ?",
+            (member_id, last, PAGE + 1)).fetchall()
+        page = cut(rows, lambda row: [row["id"]])
+        return Page([self._notice(row) for row in page.lines], page.next)
+
+    def unread(self, member_id: str) -> int:
+        return self.database.connection.execute(
+            "SELECT count(*) FROM notifications WHERE member_id = ? AND NOT read", (member_id,)).fetchone()[0]
 
     def _notice(self, row: Row) -> Notification:
         notice = from_row(Notification, row)

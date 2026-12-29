@@ -66,7 +66,7 @@ def test_a_handover_sent_twice_starts_one_loan(people, record_property):
     body = {"code": "4821", "condition": "Good"}
     first = ana.post(f"{RESERVE}/R-1/handover", body, key="h")
     again = ana.post(f"{RESERVE}/R-1/handover", body, key="h")
-    loans = [e["what"] for e in ana.get("/api/items/EQ-1001/activity").json()].count("started")
+    loans = [e["what"] for e in ana.get("/api/items/EQ-1001/activity").json()["lines"]].count("started")
     record_property("loans", loans)
     assert first.text == again.text and first.json()["loan"]["id"] == "L-1"
     assert loans == 1
@@ -128,7 +128,7 @@ def test_listing_10_times_at_once_lists_one_item(people, eager):
     answers = at_once(*[lambda: cal.post("/api/items", ladder, key="l")] * 10)
     assert {a.text for a in answers} == {'{"code":"EQ-1003"}'}
     assert cal.post("/api/items", ladder | {"name": "Stool"}, key="l").status_code == 422
-    assert len(cal.get("/api/equipment").json()) == 1
+    assert len(cal.get("/api/equipment").json()["lines"]) == 1
 
 
 def test_an_unexpected_error_keeps_no_result():

@@ -104,7 +104,7 @@ def test_nothing_is_told_twice(told):
 
 
 def types(person):
-    return [n["type"] for n in person.get("/api/notifications").json()["notifications"]][::-1]
+    return [n["type"] for n in person.get("/api/notifications").json()["lines"]][::-1]
 
 
 def reminders(person):
@@ -144,7 +144,7 @@ def test_a_new_pickup_address_is_told_to_the_borrower_who_needs_it(people, recor
     change = lambda **what: ana.send("PATCH", "/api/items/EQ-1001", what)
     for what in ({"pickup_address": "9 Other Road"}, {"pickup_address": "9 Other Road"}, {"condition_notes": "Worn"}):
         assert change(**what).status_code == 200
-    lines = lambda person: [n["text"] for n in person.get("/api/notifications").json()["notifications"] if n["type"] == "Pickup address changed"]
+    lines = lambda person: [n["text"] for n in person.get("/api/notifications").json()["lines"] if n["type"] == "Pickup address changed"]
     [text] = lines(ben)
     assert text.startswith("Ana changed the pickup address of Cordless power drill") and "Road" not in text
     assert ben.item()["reservations"][0]["pickup_address"] == "9 Other Road"
@@ -163,7 +163,7 @@ def test_the_next_borrower_is_warned_once(people):
     assert reminders(cal).count("reservation at risk") == 1
     ana.wait(50)
     assert types(cal)[-1] == "Reservation cancelled"
-    assert "Reason: item not ready" in cal.get("/api/notifications").json()["notifications"][0]["text"]
+    assert "Reason: item not ready" in cal.get("/api/notifications").json()["lines"][0]["text"]
 
 
 def test_reminders_come_without_a_visitor(app, people, record_property):
@@ -193,10 +193,10 @@ def test_reading(people):
     seen = ana.get("/api/notifications").json()
     ben.post(RESERVE, SLOT)                                     # arrives while Ana is reading
     for _ in range(2):                                          # doing it twice is the same as once
-        assert ana.post("/api/notifications/read", {"up_to": seen["notifications"][0]["id"]}).status_code == 204
+        assert ana.post("/api/notifications/read", {"up_to": seen["lines"][0]["id"]}).status_code == 204
     after = ana.get("/api/notifications").json()
-    assert (seen["unread"], after["unread"], len(after["notifications"])) == (2, 1, 3)
-    assert ben.get("/api/notifications").json() == {"unread": 0, "notifications": []}
+    assert (seen["unread"], after["unread"], len(after["lines"])) == (2, 1, 3)
+    assert ben.get("/api/notifications").json() == {"unread": 0, "lines": [], "next": None}
 
 
 def test_times_are_on_the_clock_of_the_item(app, people, record_property):                          # BR-16
@@ -207,13 +207,20 @@ def test_times_are_on_the_clock_of_the_item(app, people, record_property):      
     for code in ("EQ-1001", "EQ-1003"):
         ana.post(f"/api/items/{code}/windows", WINDOW)
         assert ben.post(f"/api/items/{code}/reservations", SLOT).status_code == 200
-    sent = {n["item"]: n["sent_at"] for n in ana.get("/api/notifications").json()["notifications"]}
+    sent = {n["item"]: n["sent_at"] for n in ana.get("/api/notifications").json()["lines"]}
     record_property("Detroit", sent["EQ-1001"])
     record_property("Chicago", sent["EQ-1003"])
     assert sent == {"EQ-1001": "2027-01-08T10:00:00-05:00", "EQ-1003": "2027-01-08T09:00:00-06:00"}
     rows = app.state.catalog.database.connection.execute("SELECT DISTINCT sent_at FROM notifications").fetchall()
     record_property("in the file", ", ".join(row["sent_at"] for row in rows))
     assert [row["sent_at"] for row in rows] == ["2027-01-08T15:00:00.000000+00:00"]
+    ana.wait(60)
+    for _ in range(10):                                         # 20 newer ones push the two onto the second page
+        r = ben.post("/api/items/EQ-1003/reservations", SLOT).json()["id"]
+        assert ben.post(f"/api/items/EQ-1003/reservations/{r}/withdraw").status_code == 200
+    second = ana.get("/api/notifications", after=ana.get("/api/notifications").json()["next"]).json()
+    assert {n["item"]: n["sent_at"] for n in second["lines"]} == sent and second["next"] is None
+    record_property("on the second page", ", ".join(sorted(n["sent_at"] for n in second["lines"])))
 
 
 def test_a_notification_never_holds_the_code_or_the_address(people):

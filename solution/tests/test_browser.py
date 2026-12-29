@@ -251,19 +251,350 @@ def test_every_screen_is_usable(open_browser, people, size, record_property):   
     press(page, "Retire item")
     expect(page.get_by_role("alertdialog")).to_be_visible()
     measure("the question")
-    if size == PHONE:
-        shot(page, "dialog-retire-phone", full_page=False)
     page.keyboard.press("Escape")
     if size == PHONE:
         page.get_by_role("button", name="Menu").click()
         measure("the menu")
-        shot(page, "menu-open-phone")
         page.goto("/#/explore")
         page.locator(".search summary").click()
         measure("the open search")
     for what, number in count.items():
         record_property(what, number)
     assert page.problems == []
+
+
+def test_show_more_adds_the_next_page_below(open_browser, people):                        # FR-11
+    """25 tents: 20 lines, and the rest after one press. A tent listed in between is there once."""
+    ana, ben, cal = people
+    tent = {"name": "Tent", "category": "Camping and outdoor gear", "description": "x", "accessories": [],
+            "condition_notes": "x", "general_area": "Ann Arbor, MI", "pickup_address": "x", "time_zone": "America/Detroit"}
+    for _ in range(25):
+        assert ana.post("/api/items", tent).status_code == 200
+    page = open_browser("cal")
+    lines, codes = page.locator(".list > li"), lambda: page.locator(".list .code").all_inner_texts()
+    expect(lines).to_have_count(20)
+    first = codes()
+    ana.post("/api/items", tent)
+    page.get_by_role("button", name="Show more").click()
+    expect(lines).to_have_count(28)                     # 2 at the start, 25, and the one listed just now
+    assert codes()[:20] == first and codes() == [f"EQ-{1001 + n}" for n in range(28)]
+    expect(page.get_by_role("button", name="Show more")).to_be_hidden()
+
+    mine = open_browser("ana")
+    visit(mine, "My equipment")
+    expect(mine.get_by_role("heading", name="My equipment")).to_be_visible()
+    equipment = mine.locator("main h2 a")
+    expect(equipment).to_have_count(20)
+    assert "Tent" in equipment.first.inner_text()       # the newest first
+    mine.get_by_role("button", name="Show more").click()
+    expect(equipment).to_have_count(27)
+    visit(mine, "Activity")
+    mine.get_by_role("button", name="Show more").click()
+    expect(mine.locator("main li")).to_have_count(28)   # one window, and 27 times listed
+    assert page.problems == mine.problems == []
+
+
+THING = {"name": "Tent", "category": "Camping and outdoor gear", "description": "x", "accessories": [], "condition_notes": "x",
+         "general_area": "Ann Arbor, MI", "pickup_address": "x", "time_zone": "America/Detroit"}
+
+
+def list_items(person, number):
+    """New tents, after the two items of the demo. Returns their codes."""
+    return [person.post("/api/items", THING).json()["code"] for _ in range(number)]
+
+
+ROWS = ".list > li"
+FOCUSED_ROW = "[...document.querySelectorAll('.list > li')].indexOf(document.activeElement) + 1"        # 0 is no line
+TOP_OF = "number => document.querySelectorAll('.list > li')[number - 1].getBoundingClientRect().top"
+IN_VIEW = """element => { const { top, bottom } = element.getBoundingClientRect();
+                          return document.contains(element) && top >= 0 && bottom < innerHeight + 1; }"""      # a scroll ends on a whole pixel
+
+
+def codes_on(page):
+    return page.locator(".list .code").all_inner_texts()
+
+
+def test_two_quick_presses_bring_one_page(open_browser, people, record_property):
+    """The place of the next page changes only when an answer has come. Two presses before that would ask for the same page."""
+    ana, ben, cal = people
+    list_items(ana, 45)
+    page, asked = open_browser("cal", viewport=PHONE), []
+    page.on("request", lambda request: "after=" in request.url and asked.append(request.url))
+    more = page.get_by_role("button", name="Show more")
+    more.evaluate("button => { button.click(); button.click(); }")
+    expect(page.locator(ROWS).nth(39)).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    codes = codes_on(page)
+    record_property("lines", len(codes))
+    record_property("different", len(set(codes)))
+    assert len(codes) == len(set(codes)) == 40 and len(asked) == 1
+    more.dblclick()                                             # and with a mouse, which needs a moment for the second press
+    expect(more).to_be_hidden()
+    assert codes_on(page) == [f"EQ-{1001 + n}" for n in range(47)]
+    assert page.problems == []
+
+
+def test_a_page_that_does_not_come_is_said_beside_the_button(open_browser, people, record_property):
+    """Without an answer everything stays, and the keyboard goes on where the reader is."""
+    ana, ben, cal = people
+    list_items(ana, 45)
+    page = open_browser("cal", viewport=PHONE)
+    rows, more, wrong = page.locator(ROWS), page.get_by_role("button", name="Show more"), page.locator("main [role=alert] .msg")
+    more.scroll_into_view_if_needed()                           # at the lower edge, so the message has no room below the list
+    shot(page, "show-more-phone", full_page=False)
+    page.route("**/api/items?*", lambda route: route.abort())
+    more.focus()
+    page.keyboard.press("Enter")
+    expect(wrong).to_have_text('More lines could not be loaded. Press "Show more" to try again.')
+    record_property("message in view", in_view := wrong.evaluate(IN_VIEW))
+    assert in_view and more.evaluate(IN_VIEW)
+    expect(rows).to_have_count(20)
+    expect(more).to_be_focused()
+    expect(page.locator("#message")).to_be_empty()              # nothing is said far above
+    shot(page, "lines-not-loaded-phone", full_page=False)
+
+    page.unroute("**/api/items?*")
+    before = page.evaluate(TOP_OF, 20)
+    page.keyboard.press("Enter")                                # the same button, and the same page
+    expect(rows).to_have_count(40)
+    record_property("moved in px", moved := page.evaluate(TOP_OF, 20) - before)
+    assert moved == 0 and page.evaluate(FOCUSED_ROW) == 21
+    expect(wrong).to_have_count(0)
+    page.keyboard.press("Tab")
+    expect(rows.nth(20).get_by_role("link").first).to_be_focused()                  # the Tab key goes on from there
+
+    page.route("**/api/items?*", lambda route: route.fulfill(status=422, json={"refused": "That is not a place in this list."}))
+    more.click()
+    expect(wrong).to_have_text("More lines could not be loaded. That is not a place in this list.")        # the server's own words
+    page.unroute("**/api/items?*")
+    more.click()
+    expect(rows).to_have_count(47)
+    expect(more).to_be_hidden()
+    assert page.evaluate(FOCUSED_ROW) == 41                     # the button is gone, and the keyboard is not at the top
+    assert codes_on(page) == [f"EQ-{1001 + n}" for n in range(47)]
+    assert page.problems == []
+
+
+def test_a_reader_who_went_on_is_not_called_back(open_browser, people):
+    """The next lines take their time, and meanwhile somebody goes to the search. The focus must stay there."""
+    ana, ben, cal = people
+    list_items(ana, 25)
+    page, held = open_browser("cal"), []
+    page.route("**/api/items?*", held.append)
+    press(page, "Show more")
+    page.get_by_label("Name").focus()
+    held[0].continue_()
+    expect(page.locator(ROWS)).to_have_count(27)
+    expect(page.get_by_label("Name")).to_be_focused()
+
+
+def test_a_person_walks_to_the_end_while_items_change(open_browser, people, record_property):                    # FR-11
+    """60 items, and Cal presses until the button is gone. Before the first two presses Ana lists one, retires one that was shown and one that was not, and moves one."""
+    ana, ben, cal = people
+    codes = ["EQ-1001", "EQ-1002", *list_items(ana, 58)]
+    page = open_browser("cal", viewport=PHONE)
+    rows, more = page.locator(ROWS), page.get_by_role("button", name="Show more")
+    expect(rows).to_have_count(20)
+    presses, became, changes = 0, {}, [(4, 30, 7), (11, 50, 55)]        # number 7 is moved after it was shown, number 55 before
+    while more.is_visible():
+        if changes:
+            shown, ahead, moved = changes.pop(0)
+            [new] = list_items(ana, 1)
+            for n in (shown, ahead):
+                assert ana.post(f"/api/items/{codes[n]}/steps/retire").status_code == 200
+            assert ana.send("PATCH", f"/api/items/{codes[moved]}", {"general_area": "Chicago, IL"}).status_code == 200
+            became |= {new: "listed", codes[shown]: "retired after it was shown", codes[ahead]: "retired before it was shown",
+                       codes[moved]: "moved after it was shown" if moved < 20 else "moved before it was shown"}
+        count = rows.count()
+        more.click()
+        presses += 1
+        expect(rows.nth(count)).to_be_visible()
+    lines = codes_on(page)
+    times = {code: lines.count(code) for code in [*codes, *became]}
+    untouched = [code for code in codes if code not in became]
+    record_property("presses", presses)
+    record_property("lines on the screen", len(lines))
+    record_property("items that nobody touched", len(untouched))
+    record_property("of these missing", missing := sum(times[code] == 0 for code in untouched))
+    record_property("of these twice", twice := sum(times[code] > 1 for code in untouched))
+    record_property("what became of each changed item", "; ".join(f"{code}, {what}: {times[code]} times" for code, what in became.items()))
+    assert (missing, twice, len(untouched), presses) == (0, 0, 54, 3)
+    assert set(lines) <= times.keys()
+    assert {what: times[code] for code, what in became.items()} == {
+        "listed": 1, "retired after it was shown": 1, "retired before it was shown": 0,
+        "moved after it was shown": 2, "moved before it was shown": 1}
+    assert page.problems == []
+
+
+def test_back_leads_to_the_same_place(open_browser, people, record_property):
+    ana, ben, cal = people
+    list_items(ana, 46)
+    page, asked = open_browser("cal", viewport=PHONE), []
+    show(page, "explore")
+    page.locator(".search summary").click()
+    fill(page, "Search", name="tent")
+    rows, more, name = page.locator(ROWS), page.get_by_role("button", name="Show more"), page.locator("[name=name]")
+    expect(page.locator(".search summary")).to_contain_text("tent")
+    more.click()
+    expect(rows).to_have_count(40)
+    chosen = rows.nth(35).get_by_role("link").first
+    chosen.scroll_into_view_if_needed()
+    codes, y = codes_on(page), page.evaluate("scrollY")
+    chosen.click()
+    expect(page.get_by_role("heading", name="About this item")).to_be_visible()
+    assert page.evaluate("scrollY") == 0
+    page.evaluate("scrollTo(0, 300)")                           # where the reader was on the item says nothing about the list
+    page.on("request", lambda request: "/api/" in request.url and asked.append(request.url))
+    page.go_back()
+    expect(rows).to_have_count(40)
+    record_property("lines after Back", rows.count())
+    record_property("moved in px", moved := page.evaluate("scrollY") - y)
+    assert codes_on(page) == codes and y > 2000 and moved == 0 and asked == []
+    expect(chosen).to_be_focused()
+    expect(name).to_have_value("tent")
+    expect(page.locator(".search summary")).to_contain_text("tent")
+    page.evaluate("scrollTo(0, 1000)")                          # another place, then forward to the item and back again
+    page.go_forward()
+    expect(page.get_by_role("heading", name="About this item")).to_be_visible()
+    page.go_back()
+    expect(rows).to_have_count(40)
+    assert page.evaluate("scrollY") == 1000
+    more.click()                                                # and it goes on from there
+    expect(rows).to_have_count(47)
+    assert len(set(codes_on(page))) == 47
+
+    visit(page, "Explore")                                      # the address is the same, and still it is a new list
+    expect(rows).to_have_count(20)
+    expect(name).to_have_value("")
+    expect(page.get_by_role("heading", name="Explore")).to_be_focused()
+    more.click()
+    expect(rows).to_have_count(40)
+    press(page, "+1 day")
+    expect(rows).to_have_count(20)
+    page.route("**/api/items?*", lambda route: route.abort())
+    press(page, "+1 day")                                       # a new list that does not come must not bring the old one back
+    expect(page.get_by_role("heading", name="This page did not load.")).to_be_visible()
+    page.unroute("**/api/items?*")
+    asked.clear()
+    press(page, "Try again")
+    expect(rows).to_have_count(20)
+    assert any("/api/items?" in url for url in asked)
+
+    show(page, "profile")
+    press(page, "Sign out")
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    page.go_back()
+    page.wait_for_timeout(300)
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    assert rows.count() == 0 and page.problems == []
+
+
+def test_back_does_not_show_another_search(open_browser, people):
+    """Two steps of the history belong to Explore. The older one must not get the list of the newer one."""
+    ana, ben, cal = people
+    page = open_browser("cal")
+    names = page.locator("main h2 a")
+    fill(page, "Search", name="tent")
+    expect(names).to_have_text(["Four-person tent"])
+    visit(page, "Four-person tent")
+    expect(page.get_by_role("heading", name="About this item")).to_be_visible()
+    visit(page, "Explore")
+    fill(page, "Search", name="drill")
+    expect(names).to_have_text(["Cordless power drill"])
+    visit(page, "Cordless power drill")
+    expect(page.get_by_role("heading", name="Cordless power drill")).to_be_visible()
+    page.go_back()
+    expect(names).to_have_text(["Cordless power drill"])        # the search that led there
+    page.go_back()
+    expect(page.get_by_role("heading", name="Four-person tent")).to_be_visible()
+    page.go_back()
+    expect(names).to_have_count(2)                              # a new list, because only one is kept
+    expect(page.get_by_label("Name")).to_have_value("")
+    assert page.problems == []
+
+
+def test_every_long_list_goes_on(open_browser, people):
+    """Notifications, both parts of Activity, and the history of an item. Each has a button of its own."""
+    ana, ben, cal = people
+    for _ in range(25):
+        r = ben.post("/api/items/EQ-1001/reservations", SLOT).json()["id"]
+        assert ben.post(f"/api/items/EQ-1001/reservations/{r}/withdraw").status_code == 200
+    page = open_browser("ana", viewport=PHONE)
+    more, count = page.get_by_role("button", name="Show more"), lambda place, number: expect(page.locator(place)).to_have_count(number)
+    show(page, "notifications")
+    for number in (20, 40, 50):
+        count(ROWS, number)
+        assert more.is_visible() == (number < 50)
+        if number < 50:
+            more.click()
+    assert page.locator("#to-notifications").inner_text().split() == ["Notifications", "50", "unread"]
+    show(page, "activity")
+    past, log = ROWS.replace(".list", ".list:not(.log)"), ".log > li"
+    count(past, 20), count(log, 20), expect(more).to_have_count(2)
+    more.first.click()                                          # the first button brings past lending, and nothing else
+    count(past, 25), count(log, 20), expect(more).to_have_count(1)
+    more.click()
+    count(log, 40), count(past, 25)
+    show(page, "activity/EQ-1001")
+    count(log, 20)
+    more.click(), count(log, 40)
+    more.click(), count(log, 52)                                # listed, one window, and 25 times two
+    expect(more).to_be_hidden()
+    assert page.problems == []
+
+
+def test_what_ended_last_is_found_or_left_out(open_browser, people, record_property):
+    """The history of the item says what ended last. The past list has the rest, but only its first page is read."""
+    ana, ben, cal = people
+    at, tent = "/api/items/EQ-1001", "/api/items/EQ-1002"
+    assert ana.post(at + "/windows", {"start": "2027-01-29T08:00", "end": "2027-01-29T18:00"}).status_code == 200
+    ben.post(at + "/reservations", SLOT | {"start": "2027-01-29T10:00", "end": "2027-01-29T11:00"})
+    ben.post(at + "/reservations/R-1/withdraw")                 # it ended first, and it would have begun last
+    ben.post(at + "/reservations", SLOT)
+    ana.post(at + "/reservations/R-2/approve")
+    ana.wait(29 * 60)
+    page, asked = open_browser("ben", viewport=PHONE), []
+    page.on("request", lambda request: "/api/past" in request.url and asked.append(request.url))
+    show(page, "pickup/EQ-1001")
+    for _ in range(2):
+        expect(page.locator(".box.strong")).to_contain_text("Expired: pickup missed")
+        expect(page.locator(".box.strong")).to_contain_text("It was not collected by Sat, Jan 9, 2027, 2:30 PM.")
+        expect(page.locator("aside")).to_contain_text("Collect by2:30 PM")
+        page.reload()
+    record_property("with a missed pickup Ben reads", page.locator(".box.strong h2").inner_text())
+
+    another = list_items(ana, 1)[0]
+    assert ana.post(f"/api/items/{another}/windows", {"start": "2027-01-28T08:00", "end": "2027-01-28T18:00"}).status_code == 200
+    for n in range(21):
+        r = ben.post(f"/api/items/{another}/reservations", SLOT | {"start": "2027-01-28T10:00", "end": "2027-01-28T11:00"}).json()
+        assert ben.post(f"/api/items/{another}/reservations/{r['id']}/withdraw").status_code == 200
+    first = ben.get("/api/past").json()["lines"]
+    assert [x["id"] for x in first if x["item"] == "EQ-1001"] == ["R-1"]            # the older one is there, the last one is not
+    show(page, "explore")
+    show(page, "pickup/EQ-1001")
+    expect(page.get_by_text("You have no reservation or loan of this item.")).to_be_visible()
+    assert "R-1" not in page.locator("main").inner_text() and page.locator(".box.strong").count() == 0
+    record_property("with 21 later ones Ben reads", page.locator("main .msg").inner_text())
+
+    lent = list_items(ana, 1)[0]                                # Cal borrows it, and his past list is short
+    ana.post(f"/api/items/{lent}/windows", {"start": "2027-01-09T14:00", "end": "2027-01-10T18:00"})
+    ana.post(f"/api/items/{lent}/steps/borrow-now-on")
+    code = cal.post(f"/api/items/{lent}/reservations", {"kind": "Borrow now", "end": "2027-01-09T20:00"}).json()["pickup_code"]
+    assert ana.post(f"/api/items/{lent}/reservations/R-1/handover", {"code": code, "condition": "Good"}).status_code == 200
+    ana.wait(60)
+    ana.post(f"/api/items/{lent}/steps/acknowledge")
+    ana.post(f"/api/items/{lent}/inspection", {"passed": True, "condition": "Clean"})
+    assert cal.get(f"/api/items/{lent}/activity").json()["lines"][0]["what"] == "freed the rest of its slot"
+    page = open_browser("cal")
+    page.on("request", lambda request: "/api/past" in request.url and asked.append(request.url))
+    show(page, f"pickup/{lent}")
+    expect(page.get_by_role("heading", name="Return acknowledged")).to_be_visible()
+    expect(page.locator("aside")).to_contain_text("Picked upSat, Jan 9, 2027, 3:00 PMDue backSat, Jan 9, 2027, 8:00 PMClosedSat, Jan 9, 2027, 4:00 PM")
+    record_property("after a passed inspection Cal reads", page.locator(".box.strong h2").inner_text())
+    asked.clear()
+    show(page, "pickup/EQ-1001")                                # Cal never asked for the drill
+    expect(page.get_by_text("You have no reservation or loan of this item.")).to_be_visible()
+    assert asked == [] and page.problems == []
 
 
 def test_what_people_write_is_shown_as_text(open_browser, people, record_property):
@@ -727,9 +1058,9 @@ def test_the_owner_cancels_a_confirmed_reservation(open_browser, people, screen,
     press(page, "Cancel reservation")
     agree(page, "Cancel reservation")
     says(page, "R-1 is Cancelled. Ben is told.")
-    record_property("R-1", ana.get("/api/activity").json()["past"][0]["reason"])
+    record_property("R-1", ana.get("/api/past").json()["lines"][0]["reason"])
     assert ana.item()["reservations"] == []
-    newest = ben.get("/api/notifications").json()["notifications"][0]
+    newest = ben.get("/api/notifications").json()["lines"][0]
     assert newest["type"] == "Reservation cancelled" and "Ana cancelled" in newest["text"]
 
 
@@ -1127,9 +1458,9 @@ def test_an_older_ending_is_not_shown_as_the_last(open_browser, people):
     lend(ana, ben)
     ana.post("/api/items/EQ-1001/steps/acknowledge")
     ana.post("/api/items/EQ-1001/inspection", {"passed": True, "condition": "Clean"})
-    assert ana.get("/api/items/EQ-1001/activity").json()[0]["what"] == "freed the rest of its slot"
+    assert ana.get("/api/items/EQ-1001/activity").json()["lines"][0]["what"] == "freed the rest of its slot"
     page, asked = open_browser("ben"), []
-    page.on("request", lambda request: request.url.endswith("/api/activity") and asked.append(request.url))
+    page.on("request", lambda request: "/api/past" in request.url and asked.append(request.url))
     show(page, "pickup/EQ-1001")
     expect(page.get_by_role("heading", name="Return acknowledged")).to_be_visible()
     expect(page.locator(".steps .done")).to_have_count(4)
@@ -1137,7 +1468,7 @@ def test_an_older_ending_is_not_shown_as_the_last(open_browser, people):
     assert len(asked) == 1
     show(page, "borrowing")
     page = open_browser("cal")                                  # nothing to look up, so nothing opens every item
-    page.on("request", lambda request: request.url.endswith("/api/activity") and asked.append(request.url))
+    page.on("request", lambda request: "/api/past" in request.url and asked.append(request.url))
     show(page, "pickup/EQ-1001")
     expect(page.get_by_text("You have no reservation or loan of this item.")).to_be_visible()
     assert len(asked) == 1

@@ -15,6 +15,7 @@ from cache import Recent
 from catalog import Catalog
 from clock import Clock, DemoClock, SystemClock
 from database import Database
+from lists import Lists
 from members import Members
 from models import Category, Member
 from notifications import Notifications
@@ -80,9 +81,9 @@ def build(database: Database, clock: Clock, new_code: Callable[[], str], operato
     recent = Recent(clock)
     catalog = Catalog(database, clock, new_code, tell=Notifier(members).tell, changed=recent.item_changed)
     accounts = add_demo(catalog, members) if isinstance(clock, DemoClock) else []
-    app = make_app(catalog, members, Sessions(database, clock), Notifications(database), recent,
-                   operator_key, accounts)
-    app.state.catalog, app.state.recent = catalog, recent
+    app = make_app(catalog, members, Sessions(database, clock), Notifications(database),
+                   Lists(database, clock), recent, operator_key, accounts)
+    app.state.catalog, app.state.members, app.state.recent = catalog, members, recent
     return app
 
 

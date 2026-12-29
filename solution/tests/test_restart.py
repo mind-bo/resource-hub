@@ -22,7 +22,7 @@ from text import show_time
 from web import SLOT, WINDOW, Person, demo_app, running
 
 SCREENS = ["/api/me", "/api/items", "/api/items/EQ-1001", "/api/items/EQ-1002", "/api/items/EQ-1001/activity",
-           "/api/borrowing", "/api/equipment", "/api/requests", "/api/activity", "/api/notifications", "/api/demo"]
+           "/api/borrowing", "/api/equipment", "/api/requests", "/api/activity", "/api/past", "/api/notifications", "/api/demo"]
 
 
 @contextmanager
@@ -98,7 +98,7 @@ def test_the_demo_goes_on_where_it_stopped(first_run):
     file, cookies = first_run(book_and_wait)
     with started(file, *cookies) as (_, (ana, ben, cal)):
         assert ana.get("/api/demo").json()["now"] == "2027-01-09T14:00:00-05:00"
-        assert len(ana.get("/api/items").json()) == 2                       # not listed a second time
+        assert len(ana.get("/api/items").json()["lines"]) == 2                       # not listed a second time
         slot = {"kind": "Book for later", "start": "2027-01-09T17:30", "end": "2027-01-09T18:30"}
         cal.post(RESERVE, slot)
         ana.post(f"{RESERVE}/R-2/approve")
@@ -332,5 +332,5 @@ def test_the_file_does_not_see_a_double_booking(new_database):
 def test_a_file_of_another_version_is_refused(new_file):
     file = new_file()
     Database(file).connection.execute("PRAGMA user_version = 7")
-    with pytest.raises(SystemExit, match="has schema 7, and this program needs 1"):
+    with pytest.raises(SystemExit, match="has schema 7, and this program knows 2"):
         Database(file)

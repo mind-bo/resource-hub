@@ -1,31 +1,5 @@
 {
  "groups": {
-  "api": {
-   "began": "2026-12-28 20:45 UTC",
-   "files": [
-    "test_api.py",
-    "test_same_request.py"
-   ],
-   "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "9e039a521a68"
-  },
-  "races": {
-   "began": "2026-12-28 20:45 UTC",
-   "files": [
-    "test_races.py",
-    "test_crash.py"
-   ],
-   "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "9e039a521a68"
-  },
-  "browser": {
-   "began": "2026-12-28 20:45 UTC",
-   "files": [
-    "test_browser.py"
-   ],
-   "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "9e039a521a68"
-  },
   "rest": {
    "began": "2026-12-28 20:45 UTC",
    "files": [
@@ -44,46 +18,71 @@
     "test_restart.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "9e039a521a68"
+   "code": "eb59016df5db"
+  },
+  "lists": {
+   "began": "2026-12-28 20:45 UTC",
+   "files": [
+    "test_lists.py",
+    "test_upgrade.py",
+    "test_fill.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "eb59016df5db"
+  },
+  "browser": {
+   "began": "2026-12-28 20:45 UTC",
+   "files": [
+    "test_browser.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "eb59016df5db"
+  },
+  "races": {
+   "began": "2026-12-28 20:45 UTC",
+   "files": [
+    "test_races.py",
+    "test_crash.py",
+    "test_api.py",
+    "test_same_request.py"
+   ],
+   "computer": "Python 3.13.18, Linux, 4 processors",
+   "code": "eb59016df5db"
   }
  },
  "runs": [
   [
-   "e9e8aac3dc29",
-   "2026-12-26 17:23 UTC, browser, races, api, rest: 1,843 passed"
+   "0630a2722202",
+   "2026-12-26 17:58 UTC, browser, lists, races, rest: 1,914 passed"
   ],
   [
-   "879eb453f6e8",
-   "2026-12-26 17:29 UTC, browser, races, api, rest: 1,843 passed"
+   "030a079d510e",
+   "2026-12-26 19:34 UTC, browser, lists, races, rest: 1,923 passed"
   ],
   [
-   "367c6f824eae",
-   "2026-12-26 19:29 UTC, browser, races, api, rest: 1,852 passed"
+   "deb5b5230663",
+   "2026-12-26 19:55 UTC, browser, lists, races, rest: 1,923 passed"
   ],
   [
-   "49b5cb12ba9a",
-   "2026-12-26 19:50 UTC, browser, races, api, rest: 1,852 passed"
+   "4a3c0419420a",
+   "2026-12-26 21:00 UTC, browser, lists, races, rest: 1,923 passed"
   ],
   [
-   "123bc418be13",
-   "2026-12-26 21:00 UTC, browser, races, api, rest: 1,852 passed"
+   "51be478effd1",
+   "2026-12-27 01:54 UTC, browser, lists, races, rest: 1,925 passed"
   ],
   [
-   "90aa77a7ba35",
-   "2026-12-27 01:54 UTC, browser, races, api, rest: 1,854 passed"
+   "9933f7d1d030",
+   "2026-12-27 21:53 UTC, browser, lists, races, rest: 1,926 passed"
   ],
   [
-   "bfcb834cc7f8",
-   "2026-12-27 21:53 UTC, browser, races, api, rest: 1,855 passed"
+   "59f602e4660b",
+   "2026-12-28 14:52 UTC, browser, lists, races, rest: 1,927 passed"
   ],
   [
-   "8102e4a88602",
-   "2026-12-28 14:52 UTC, browser, races, api, rest: 1,856 passed"
-  ],
-  [
-   "9e039a521a68",
-   "2026-12-28 20:45 UTC, browser, races, api, rest: 1,874 passed"
+   "eb59016df5db",
+   "2026-12-28 20:45 UTC, browser, lists, races, rest: 1,945 passed"
   ]
  ],
- "code": "9e039a521a68"
+ "code": "eb59016df5db"
 }

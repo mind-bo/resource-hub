@@ -9,7 +9,7 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, available_timezones
 
-from fastapi import Cookie, Depends, FastAPI, Header, Request, Response
+from fastapi import Cookie, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, NaiveDatetime, StringConstraints, model_validator
@@ -19,6 +19,7 @@ from cache import Recent
 from catalog import Catalog
 from clock import DemoClock, to_utc
 from desk import LendingDesk, check_length
+from lists import Filters, Lists, Page
 from members import Members
 from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
                     Reservation, ReservationKind, ReservationState, TooManyTries)
@@ -28,7 +29,6 @@ from text import show_next
 from views import STRANGER, Views
 
 WEB = Path(__file__).parent / "web"
-HOUR = timedelta(hours=1)
 
 STATUS = {NotSignedIn: 401, NotAllowed: 403, NotFound: 404, NotUnderstood: 422, TooManyTries: 429}
 STATE_OF_THINGS = 409           # every other refusal: the request is fine, and it does not fit right now
@@ -206,8 +206,15 @@ class Change:
 RequestKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=100)]
 
 
+After = Annotated[str | None, Query(max_length=100)]     # where a page begins: what the page before called next
+
+
+def shown(page: Page, line: Callable[[Any], dict]) -> dict:
+    return {"lines": [line(row) for row in page.lines], "next": page.next}
+
+
 def make_app(catalog: Catalog, members: Members, sessions: Sessions, notifications: Notifications,
-             recent: Recent, operator_key: str, demo_accounts: list[str] = []) -> FastAPI:
+             lists: Lists, recent: Recent, operator_key: str, demo_accounts: list[str] = []) -> FastAPI:
     app = FastAPI(title="ResourceHub", dependencies=[Depends(from_our_pages)], max_body_size=64 * 1024)
     show = Views(members)
 
@@ -246,10 +253,10 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
             first = desk.once(change.who, change.key, asked, answer)
         return send(first)                  # the with block has ended, so everything is saved
 
-    def each_desk(look: Callable[[LendingDesk], Any]) -> list:
-        """Look at every item in turn, and keep what look finds."""
+    def each_desk(codes: list[str], look: Callable[[LendingDesk], Any]) -> list:
+        """Look at these items in turn, and keep what look finds."""
         found = []
-        for code in catalog.codes():
+        for code in codes:
             with catalog.look(code) as desk:
                 if (seen := look(desk)) is not None:
                     found.append(seen)
@@ -297,32 +304,18 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     @app.get("/api/items")
     def search(who: Who, name: str = "", category: Category | None = None, area: str = "",
                start: NaiveDatetime | None = None, end: NaiveDatetime | None = None,
-               available_now: bool = False) -> list[dict]:
+               available_now: bool = False, after: After = None) -> dict:
         if not available_now and (start is None) != (end is None):
             raise NotUnderstood("Give a pickup time and a return time, or neither.")
-        def fits(desk: LendingDesk) -> bool:
-            item, zone = desk.item, desk.item.time_zone
-            if (item.state == "Retired" or name.casefold() not in item.name.casefold()
-                    or category not in (None, item.category) or area.casefold() not in item.general_area.casefold()):
-                return False
-            if available_now:
-                now = desk.clock.now()
-                until = to_utc(end.replace(tzinfo=zone)) if end else now + HOUR
-                return now < until and desk.is_ready and desk.is_open_to_requests and desk.is_available(now, until)
-            if start:
-                period = to_utc(start.replace(tzinfo=zone)), to_utc(end.replace(tzinfo=zone))
-                return (desk.clock.now() < period[0] < period[1] and desk.is_open_to_requests
-                        and desk.is_available(*period))
-            return True
-
-        def look(desk: LendingDesk) -> tuple[str, dict] | None:
-            return (desk.item.owner_id, show.item(desk, STRANGER)) if fits(desk) else None
-
-        filters = name.casefold(), category, area.casefold(), start, end, available_now     # not who
-        found = recent.searches.get(filters, lambda: each_desk(look))
-        lines = [line | {"mine": owner == who} for owner, line in found]        # new lines: the kept ones stay as they are
+        filters = Filters(name.casefold(), category, area.casefold(), start, end, available_now)
         near = members.get(who).general_area.casefold()
-        return sorted(lines, key=lambda line: line["general_area"].casefold() != near)      # nearby first
+
+        def make() -> tuple[list, str | None]:
+            page = lists.search(filters, near, after)
+            return [(row["owner_id"], views.found(row)) for row in page.lines], page.next
+
+        found, more = recent.searches.get((filters, near, after), make)         # not who
+        return {"lines": [line | {"mine": owner == who} for owner, line in found], "next": more}
 
     @app.get("/api/items/{code}")
     def item(who: Who, code: str) -> dict:
@@ -352,38 +345,42 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
                     "next_free": show.period(next_free, desk.item.time_zone)}
 
     @app.get("/api/items/{code}/activity")
-    def item_activity(who: Who, code: str) -> list[dict]:
-        with catalog.look(code) as desk:
-            return show.activity(desk, who)[::-1]
+    def item_activity(who: Who, code: str, after: After = None) -> dict:
+        catalog.apply_deadlines(who)            # a deadline is in the history once it is saved
+        return shown(lists.activity(who, code, after), views.entry)
 
     @app.get("/api/borrowing")
     def borrowing(who: Who) -> list[dict]:
         def look(desk: LendingDesk) -> dict | None:
             seen = show.details(desk, who)
             return seen if desk.item.owner_id != who and (seen["reservations"] or seen["loan"]) else None
-        return each_desk(look)
+        return each_desk(lists.borrowing(who), look)
 
     @app.get("/api/equipment")
-    def equipment(who: Who) -> list[dict]:
-        return each_desk(lambda desk: show.details(desk, who) if desk.item.owner_id == who else None)
+    def equipment(who: Who, after: After = None) -> dict:
+        page = lists.equipment(who, after)
+        return {"lines": each_desk([row["display_code"] for row in page.lines], lambda desk: show.details(desk, who)),
+                "next": page.next}
 
     @app.get("/api/requests")
     def requests(who: Who) -> list[dict]:
-        found = each_desk(lambda desk: show.records(desk, who) if desk.item.owner_id == who else None)
+        found = each_desk(lists.requests(who), lambda desk: show.records(desk, who))
         waiting = [r for records in found for r in records["reservations"] if r["state"] == ReservationState.PENDING]
         return sorted(waiting, key=lambda r: r["approval_deadline"])
 
     @app.get("/api/activity")
-    def activity(who: Who) -> dict:
-        found = each_desk(lambda desk: {"past": show.past(desk, who), "entries": show.activity(desk, who)})
-        entries = [entry for one in found for entry in one["entries"]]
-        return {"past": [x for one in found for x in one["past"]],
-                "entries": sorted(entries[::-1], key=lambda e: datetime.fromisoformat(e["at"]), reverse=True)}
+    def activity(who: Who, after: After = None) -> dict:
+        catalog.apply_deadlines(who)
+        return shown(lists.activity(who, after=after), views.entry)
+
+    @app.get("/api/past")
+    def past(who: Who, after: After = None) -> dict:
+        catalog.apply_deadlines(who)
+        return shown(lists.past(who, after), views.past)
 
     @app.get("/api/notifications")
-    def notices(who: Who) -> dict:
-        found = [views.notice(n) for n in notifications.of(who)]
-        return {"unread": sum(not n["read"] for n in found), "notifications": found}
+    def notices(who: Who, after: After = None) -> dict:
+        return {"unread": notifications.unread(who)} | shown(notifications.of(who, after), views.notice)
 
     @app.post("/api/notifications/read", status_code=204)
     def read_notices(who: Who, body: ReadUpTo) -> None:
@@ -456,7 +453,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
     @app.get("/api/disputes")
     def disputes(who: Annotated[str, Depends(operator)]) -> list[dict]:
-        return each_desk(show.dispute)
+        return each_desk(lists.disputes(), show.dispute)
 
     @app.post("/api/items/{code}/settlement")
     def settle(change: OperatorChange, code: str, body: Settlement) -> Response:

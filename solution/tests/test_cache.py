@@ -14,12 +14,13 @@ from cache import KEEP_FOR, Cache
 from clock import TestClock
 from database import Database
 from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, saved
+from lists import Lists
 from main import build, counted_codes
 from models import Member, NotFound, Refused, overlaps
 from storage import insert, to_row
 from test_api import RESERVE
 from test_races import at_once
-from web import SLOT, Person, running
+from web import SLOT, Person, every_page, running
 
 SECOND = timedelta(seconds=1)
 STRANGER, FAR_STRANGER = "M-104", "M-105"
@@ -211,13 +212,17 @@ def programs(new_file):
 
 
 def browser(app):
-    """browser(app)(who, path) is the answer that this person gets."""
+    """browser(app)(who, path) is the answer that this person gets. The operator's key goes along with every request."""
     from sessions import Sessions
     web, sessions = TestClient(app), Sessions(app.state.catalog.database, app.state.catalog.clock)
     cookies = {who: sessions.start(who) for who in PEOPLE}
 
-    def get(who, path):
-        return web.get(path, headers={"cookie": f"session={cookies[who]}"}).json()
+    def get(who, path, query=None):
+        answer = web.get(path, params=query, headers={"cookie": f"session={cookies[who]}", "authorization": "Bearer op"})
+        if answer.status_code == 401:               # 14 days have passed in this test
+            cookies[who] = sessions.start(who)
+            return get(who, path, query)
+        return answer.json()
     return get
 
 
@@ -288,7 +293,7 @@ def private_words(programs):
     assert "74821" in str(ask(BORROWER, "/api/items/EQ-1001")) and "Benedetto" in str(ask(OWNER, "/api/items/EQ-1001"))
     stranger = str(ask(STRANGER, "/api/items/EQ-1001"))
     assert "0 Secret Street" in str(ask(OWNER, "/api/items/EQ-1001"))       # and after the stranger, still theirs
-    assert [line["mine"] for who in (OWNER, STRANGER, OWNER) for line in ask(who, "/api/items")] == [True] * 3 + [False] * 3 + [True] * 3
+    assert [line["mine"] for who in (OWNER, STRANGER, OWNER) for line in ask(who, "/api/items")["lines"]] == [True] * 3 + [False] * 3 + [True] * 3
     return re.findall("Secret Street|74821|Benedetto|R-1", stranger)
 
 
@@ -307,24 +312,26 @@ def test_that_test_notices_a_page_kept_for_the_wrong_person(programs, monkeypatc
 
 # --- what it saves -----------------------------------------------------------------------------------------
 
-def test_a_second_search_opens_no_item(programs, record_property):
-    """Whoever asks, and however they write it. Only a new question opens the items."""
+def test_a_second_search_asks_nothing(programs, monkeypatch, record_property):
+    """Whoever asks, and however they write it. People from another area get another order, so another answer."""
     cached, _ = programs()
-    catalog, ask, opened = cached.state.catalog, browser(cached), []
-    look = catalog.look
+    catalog, ask, opened, asked = cached.state.catalog, browser(cached), [], []
+    look, search = catalog.look, Lists.search
     catalog.look = lambda code: opened.append(code) or look(code)
+    monkeypatch.setattr(Lists, "search", lambda *given: asked.append(given[2]) or search(*given))
     after = []
     for who in PEOPLE:
         ask(who, "/api/items?name=drill"), ask(who, "/api/items?name=DRILL")
-        after.append(len(opened))
-    record_property("items opened by the first search", after[0])
+        after.append(len(asked))
+    record_property("questions to the database by the first person", after[0])
     record_property("by the next four", after[-1] - after[0])
-    assert opened == CODES
+    record_property("items opened", len(opened))
+    assert asked == ["ann arbor, mi", "ypsilanti, mi"] and opened == []         # and no search opens a desk
     for who in (STRANGER, FAR_STRANGER):
         ask(who, "/api/items/EQ-1001")
-    assert opened == [*CODES, "EQ-1001"]
+    assert opened == ["EQ-1001"]
     ask(OWNER, "/api/items/EQ-1001"), ask(OWNER, "/api/items/EQ-1001")
-    assert opened == [*CODES, "EQ-1001", "EQ-1001", "EQ-1001"]          # the owner's page is never kept
+    assert opened == ["EQ-1001"] * 3                                # the owner's page is never kept
 
 
 # --- your own changes, and everybody else's --------------------------------------------------------------
@@ -333,7 +340,7 @@ def test_changes_show_at_once(app, people, record_property):
     """In the demo the clock stands still, so nothing here can come from an answer that ran out."""
     ana, ben, cal = people
     page, search = "/api/items/EQ-1001", "/api/items?start=2027-01-09T14:00&end=2027-01-09T17:00"
-    codes = lambda: [line["code"] for line in cal.web.get(search).json()]
+    codes = lambda: [line["code"] for line in cal.web.get(search).json()["lines"]]
     assert codes() == ["EQ-1001"] and len(cal.get(page).json()["calendar"]) == 1
     ben.post(RESERVE, SLOT)
     ana.post(f"{RESERVE}/R-1/approve")
@@ -350,7 +357,7 @@ def test_changes_show_at_once(app, people, record_property):
     ana.post("/api/items", {"name": "Drill 2", "category": "Power tools", "description": "x", "accessories": [],
                             "condition_notes": "x", "general_area": "x", "pickup_address": "x",
                             "time_zone": "America/Detroit"})
-    assert "EQ-1003" in [line["code"] for line in cal.get("/api/items").json()]
+    assert "EQ-1003" in [line["code"] for line in cal.get("/api/items").json()["lines"]]
     record_property("shown at once", ", ".join([*shown, "a new item"]))
     kept = dict(app.state.recent.pages.entries)
     app.state.catalog.apply_deadlines()
@@ -374,7 +381,7 @@ def old_answers(app, record_property):
                 for path in ("/api/items/EQ-1001", "/api/items?name=drill"):
                     least, seen = done[0], person.web.get(path).json()
                     answers.append(path)
-                    notes = (seen if isinstance(seen, dict) else seen[0])["condition_notes"]
+                    notes = (seen["lines"][0] if "lines" in seen else seen)["condition_notes"]
                     if (0 if notes == "Good" else int(notes)) < least:
                         wrong.append((path, least, notes))
 
@@ -404,7 +411,7 @@ def test_search_shows_a_slot_that_has_just_gone(programs, record_property):
     assert "EQ-1001" in str(ask(OTHER, free_now))
     with catalog.desk("EQ-1001") as desk:
         desk.borrow_now(BORROWER, at(8, 12))
-    seen = [line["code"] for line in ask(OTHER, free_now)]
+    seen = [line["code"] for line in ask(OTHER, free_now)["lines"]]
     record_property("Cal still sees", ", ".join(seen))
     assert "EQ-1001" in seen                                            # out of date
     with pytest.raises(Refused, match="taken for part of that time") as refusal, catalog.desk("EQ-1001") as desk:
@@ -432,7 +439,7 @@ def test_20_people_book_50_items_from_results_that_never_change(programs, record
             answers = []
             for n in range(50):
                 gate.wait(timeout=60)
-                results = person.web.get(free_now).json()
+                results = every_page(person, free_now)
                 assert len(results) == 50                   # it always says that everything is free
                 answers.append(person.post(f"/api/items/{results[n]['code']}/reservations",
                                            {"kind": "Borrow now", "end": "2027-01-08T13:00"}))
@@ -463,7 +470,7 @@ def test_random_bookings_from_out_of_date_results_never_overlap(programs, eager,
     def shop(n):
         rng = random.Random(n)
         for day, hour, hours in rng.sample(slots, 20):
-            for line in results[day, hour, hours]:
+            for line in results[day, hour, hours]["lines"]:
                 try:
                     with catalog.desk(line["code"]) as desk:
                         asked = desk.request_later(rng.choice([BORROWER, OTHER]), at(day, hour), at(day, hour + hours))

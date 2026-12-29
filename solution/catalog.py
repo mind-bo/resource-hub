@@ -60,10 +60,11 @@ class Catalog:
         with self.database.writing() as db:
             desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules)
             before = storage.rows_of(desk)
-            desk.apply_deadlines()
+            opened = desk.apply_deadlines()
             yield desk
             for notice in self.tell(desk):
                 storage.add_notification(db, notice)
+            desk.wake_at = desk.next_moment(after=opened)
             after = storage.rows_of(desk)
             storage.save(db, item_id, before, after)
         if after != before:                 # the commit is done, and nobody has been answered yet
@@ -77,9 +78,13 @@ class Catalog:
         desk.apply_deadlines()
         yield desk
 
-    def apply_deadlines(self) -> None:
-        """Save every deadline that has passed, and send every reminder that is due."""
-        for code in self.codes():
+    def apply_deadlines(self, member_id: str | None = None) -> None:
+        """Save every deadline that has passed and send every reminder that is due. For one member: on their items."""
+        due = self.database.connection.execute(
+            "SELECT display_code FROM items WHERE wake_at <= :now AND (:who IS NULL OR owner_id = :who OR EXISTS"
+            " (SELECT * FROM reservations WHERE item_id = items.id AND borrower_id = :who)) ORDER BY wake_at",
+            {"now": storage.to_column(self.clock.now()), "who": member_id}).fetchall()
+        for code, in due:
             try:
                 with self.desk(code):
                     pass                        # opening the desk applies its deadlines

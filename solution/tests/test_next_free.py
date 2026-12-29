@@ -89,7 +89,7 @@ LATE = {"kind": "Book for later", "start": "2027-01-09T16:00", "end": "2027-01-0
 
 
 def newest_notice(person):
-    return person.get("/api/notifications").json()["notifications"][0]["text"]
+    return person.get("/api/notifications").json()["lines"][0]["text"]
 
 
 def test_the_loser_reads_the_next_free_time_and_not_who_won(people):

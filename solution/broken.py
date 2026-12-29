@@ -38,6 +38,10 @@ class LateCommit(Database):
 
     @contextmanager
     def writing(self):
+        if not hasattr(self, "shared"):         # the file is still being made
+            with super().writing() as db:
+                yield db
+            return
         with self.turn:
             if not self.shared.in_transaction:
                 self.shared.execute("BEGIN IMMEDIATE")

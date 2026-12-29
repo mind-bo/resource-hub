@@ -5,8 +5,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA = Path(__file__).parent / "schema.sql"
-SCHEMA_VERSION = 1
+HERE = Path(__file__).parent
+STEPS = [HERE / "schema.sql", HERE / "schema_2.sql"]        # step n makes version n out of version n - 1
 
 
 class Database:
@@ -17,11 +17,13 @@ class Database:
         self.turn = threading.Lock()                # one thread writes, the others wait in line
         db = self.connection
         db.execute("PRAGMA journal_mode = WAL")     # readers and the writer do not wait for each other
-        match db.execute("PRAGMA user_version").fetchone()[0]:
-            case 0:
-                db.executescript(f"BEGIN IMMEDIATE; {SCHEMA.read_text()} COMMIT;")
-            case version if version != SCHEMA_VERSION:
-                raise SystemExit(f"{path} has schema {version}, and this program needs {SCHEMA_VERSION}.")
+        db.create_function("casefold", 1, str.casefold, deterministic=True)
+        with self.writing():                        # all missing steps, or none
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > len(STEPS):
+                raise SystemExit(f"{path} has schema {version}, and this program knows {len(STEPS)}.")
+            for step in STEPS[version:]:            # a new file has version 0, so it takes every step
+                db.executescript(step.read_text())
 
     @property
     def connection(self) -> sqlite3.Connection:

@@ -1,4 +1,4 @@
-"""How fast is browsing? Fills a file, starts main.py on it, and lets people click around in it."""
+"""How fast is browsing? Starts main.py on a file, new or filled by fill.py, and lets people click around in it."""
 import argparse
 import http.client
 import json
@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from statistics import quantiles
 from zoneinfo import ZoneInfo
@@ -26,7 +26,7 @@ PORT = 8001
 THINGS = ["Tent", "Drill", "Camera", "Ladder", "Oscilloscope", "Kayak", "Sewing machine", "Lawn mower"]
 
 
-def fill(file: Path, people: int, items: int, loans: int) -> list[str]:
+def fill(file: Path, people: int, items: int, loans: int) -> None:
     """Members, items and past loans, all made by the desk itself. The first two members own everything."""
     database, now, areas = Database(file), SystemClock().now(), ["Ann Arbor, MI", "Ypsilanti, MI"]
     with database.writing() as db:
@@ -51,7 +51,11 @@ def fill(file: Path, people: int, items: int, loans: int) -> list[str]:
                 clock.advance(timedelta(hours=22))
             desk.told = len(desk.activity)              # nobody needs a notice about these
             storage.save(db, 1001 + n, {}, storage.rows_of(desk))
-    return [Sessions(database, SystemClock()).start(f"M-{101 + n}") for n in range(people)]
+
+
+def sign_in(file: Path, people: int) -> list[str]:
+    sessions = Sessions(Database(file), SystemClock())
+    return [sessions.start(f"M-{101 + n}") for n in range(people)]
 
 
 class Browser:
@@ -64,20 +68,31 @@ class Browser:
     def ask(self, method: str, path: str, body: dict | None = None) -> float:
         """Send one request, read the whole answer, and return the milliseconds it took."""
         start = time.perf_counter()
+        status, _ = self.send(method, path, body)
+        if status != 200:
+            raise RuntimeError(f"{path}: {status}")
+        return (time.perf_counter() - start) * 1000
+
+    def send(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
         self.web.request(method, path, body and json.dumps(body), {
             "Cookie": self.cookie, "Content-Type": "application/json", "Idempotency-Key": str(uuid.uuid4())})
         answer = self.web.getresponse()
-        answer.read()
-        if answer.status != 200:
-            raise RuntimeError(f"{path}: {answer.status}")
-        return (time.perf_counter() - start) * 1000
+        return answer.status, json.loads(answer.read())
 
 
 def click(items: int) -> tuple[str, str]:
     """What people open: often the same few pages, now and then something nobody else asks for."""
-    match random.choices(["all items", "a popular search", "a rare search", "an item page"], [25, 20, 5, 50]):
+    match random.choices(["all items", "a later page", "a popular search", "a search by time", "a rare search",
+                          "an item page", "my activity"], [20, 10, 15, 10, 5, 35, 5]):
         case ["all items" as what]:
             return what, "/api/items"
+        case ["a later page" as what]:                  # Challenge 6 does not know after, and sends all items
+            return what, f"/api/items?after=far,{1000 + random.randrange(items)}"
+        case ["a search by time" as what]:
+            day = date.today() + timedelta(days=random.randint(2, 40))
+            return what, f"/api/items?start={day}T{random.randint(8, 12):02}:00&end={day}T{random.randint(13, 20)}:00"
+        case ["my activity" as what]:
+            return what, "/api/activity"
         case ["a popular search" as what]:
             return what, f"/api/items?name={random.choice(['tent', 'drill', 'camera'])}"
         case ["a rare search" as what]:
@@ -115,6 +130,7 @@ def browse(sessions: list[str], items: int, seconds: float, pause: float, change
 
 def main() -> None:
     options = argparse.ArgumentParser()
+    options.add_argument("--file", type=Path, help="made by fill.py. Without it, a new small file")
     options.add_argument("--people", type=int, default=20)
     options.add_argument("--items", type=int, default=1000)
     options.add_argument("--loans", type=int, default=10, help="past loans of each item")
@@ -124,21 +140,24 @@ def main() -> None:
     given = options.parse_args()
     random.seed(6)
     with tempfile.TemporaryDirectory() as folder:
-        file = Path(folder) / "browse.db"
-        sessions = fill(file, given.people + 2, given.items, given.loans)
+        file = given.file or Path(folder) / "browse.db"
+        if not given.file:
+            fill(file, given.people + 2, given.items, given.loans)
+        items = Database(file).connection.execute("SELECT count(*) FROM items").fetchone()[0]
+        sessions = sign_in(file, given.people + 2)
         program = subprocess.Popen([sys.executable, "main.py", "--file", file, "--port", str(PORT)],
                                    stdout=subprocess.PIPE, text=True)
         try:
             while "is open" not in program.stdout.readline():
                 pass
             time.sleep(1.5)                             # uvicorn starts, and the first sweep ends
-            took, waiting = browse(sessions, given.items, given.seconds, given.pause, given.change_every)
+            took, waiting = browse(sessions, items, given.seconds, given.pause, given.change_every)
         finally:
             threading.excepthook = lambda problem: None         # who is still waiting now gets no answer
             program.kill()
             program.wait()
     answers = sum(len(times) for what, times in took.items() if what != "(a change)")
-    print(f"{given.people} people, {given.items} items with {given.loans} past loans, a change every"
+    print(f"{given.people} people, {items:,} items, a change every"
           f" {given.change_every:g} s. {answers} answers in {given.seconds:g} s")
     print(f"Still waiting when we stopped: {waiting}")
     print(f"{'milliseconds':<18}{'count':>7}{'median':>9}{'95%':>9}")

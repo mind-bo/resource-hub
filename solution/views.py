@@ -1,10 +1,12 @@
 """What one person may see of an item, as plain values that can be sent as JSON."""
+import json
 from datetime import datetime, timedelta
+from sqlite3 import Row
 from zoneinfo import ZoneInfo
 
 from desk import LendingDesk
 from members import Members
-from models import (OPERATOR, ActivityEntry, Issue, Loan, Member, Notification, PeriodKind,
+from models import (OPERATOR, Issue, Loan, Member, Notification, PeriodKind,
                     Reservation, ReservationState)
 
 HOUR = timedelta(hours=1)
@@ -30,6 +32,32 @@ def public(member: Member) -> dict:
 def notice(n: Notification) -> dict:
     return {"id": n.id, "type": n.type, "item": n.item, "record": n.record, "text": n.text,
             "sent_at": n.sent_at.isoformat(timespec="seconds"), "read": n.read}
+
+
+# One line of a long list. The row comes from lists.py, which found only what this person may see.
+
+def found(row: Row) -> dict:
+    """An item in a search result: the same line as Views.item, without "mine"."""
+    line = {name: row[name] for name in ("name", "category", "description", "condition_notes", "general_area", "time_zone")}
+    yes_or_no = {name: bool(row[name]) for name in ("ready", "on_loan", "paused", "borrow_now", "open_to_requests")}
+    return line | yes_or_no | {"code": row["display_code"], "accessories": json.loads(row["accessories"]),
+                               "state": row["state_now"]}
+
+
+def entry(row: Row) -> dict:
+    return {"at": local(row, "at"), "who": row["name"], "what": row["what"], "item": row["display_code"],
+            "record": row["record"]}
+
+
+def past(row: Row) -> dict:
+    """A closed loan, or a reservation that ended without one."""
+    return {"id": row["id"], "state": row["state"], "reason": row["end_reason"], "item": row["display_code"],
+            "item_name": row["item_name"], "borrower": row["borrower"], "mine": bool(row["mine"]),
+            "start": local(row, "start"), "end": local(row, "end"), "closed_at": local(row, "closed_at")}
+
+
+def local(row: Row, name: str) -> str | None:
+    return row[name] and in_zone(datetime.fromisoformat(row[name]), ZoneInfo(row["time_zone"]))
 
 
 class Views:
@@ -106,21 +134,8 @@ class Views:
         owner = self.members.name(desk.item.owner_id)
         return records | {"owner": owner} if records["loan"] else None
 
-    def past(self, desk: LendingDesk, who: str) -> list[dict]:
-        """Closed loans and reservations that ended without one."""
-        return ([self.loan(desk, x, who) for x in desk.loans if not x.is_open() and desk.sees(who, x.id)]
-                + [self.reservation(desk, r, who) for r in desk.reservations
-                   if r.end_reason and desk.sees(who, r.id)])
-
-    def activity(self, desk: LendingDesk, who: str) -> list[dict]:
-        return [self._entry(desk, e) for e in desk.activity if desk.sees(who, e.record)]
-
     def period(self, period: tuple[datetime, datetime] | None, zone: ZoneInfo) -> dict | None:
         return period and {"start": in_zone(period[0], zone), "end": in_zone(period[1], zone)}
-
-    def _entry(self, desk: LendingDesk, e: ActivityEntry) -> dict:
-        return {"at": in_zone(e.at, desk.item.time_zone), "who": self.members.name(e.who), "what": e.what,
-                "item": desk.item.display_code, "record": e.record}
 
     def _issue(self, issue: Issue) -> dict:
         return {"id": issue.id, "type": issue.type, "owner_account": issue.owner_account,

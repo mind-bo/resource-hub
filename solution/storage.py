@@ -57,7 +57,9 @@ def from_row(kind: type, row: Row) -> Any:
 
 def rows_of(desk: LendingDesk) -> Rows:
     """Every row this desk should have."""
-    rows = {("items",): to_row(desk.item) | {name: getattr(desk, name) for name in COUNTS}}
+    rows = {("items",): to_row(desk.item) | {name: getattr(desk, name) for name in COUNTS} | {
+        "name_folded": desk.item.name.casefold(), "area_folded": desk.item.general_area.casefold(),
+        "wake_at": to_column(desk.wake_at)}}
     for table in RECORDS:
         for number, record in enumerate(getattr(desk, table), start=1):
             row = to_row(record)
@@ -78,6 +80,7 @@ def load(db: Connection, code: str, clock: Clock, new_code: Callable[[], str], r
     desk = LendingDesk(from_row(Item, item), clock, new_code, rules)
     for name in COUNTS:
         setattr(desk, name, item[name])
+    desk.wake_at = item["wake_at"] and datetime.fromisoformat(item["wake_at"])
     for table, kind in RECORDS.items():
         found = db.execute(f"SELECT * FROM {table} WHERE item_id = ? ORDER BY length(id), id", (item["id"],))
         setattr(desk, table, [from_row(kind, row) for row in found])        # R-2 comes before R-10

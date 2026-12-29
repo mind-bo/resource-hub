@@ -41,6 +41,7 @@ class LendingDesk:
         self.blocks_added = 0
         self.told = 0                               # how many activity entries people were told about
         self.reminded: set[tuple[str, str]] = set() # which reminders were sent, about which record
+        self.wake_at: datetime | None = None        # when to open this desk again, see next_moment
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
@@ -477,6 +478,19 @@ class LendingDesk:
         if loan and loan.state is LoanState.RETURN_CLAIMED:
             answer_by = loan.return_claimed_at + self.rules.return_answer
             yield answer_by, lambda at: self._dispute(loan, at, PRODUCT)
+
+    def next_moment(self, after: datetime) -> datetime | None:
+        """The next moment at which a deadline passes or a reminder may be due. Until then, time changes nothing."""
+        moments = [at for at, _ in self._deadlines()]
+        for r in self.reservations:
+            if r.state is ReservationState.CONFIRMED:
+                moments += [r.start - self.rules.reminder, r.start]     # at its start, an item not ready is a risk
+        loan = self.open_loan
+        if loan and loan.state is LoanState.ACTIVE:
+            moments += [loan.due_at - self.rules.reminder, loan.due_at]
+        elif loan and loan.state is LoanState.RETURN_CLAIMED:
+            moments.append(loan.return_claimed_at + self.rules.return_reminder)
+        return min((m for m in moments if m > after), default=None)
 
     def _approval_timed_out(self, reservation: Reservation, at: datetime) -> None:
         reservation.expire(EndReason.APPROVAL_TIMED_OUT)

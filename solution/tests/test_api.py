@@ -67,7 +67,7 @@ def test_everything_but_signing_in_needs_a_session(address, record_property):
     finally:
         record_property("routes", tried)
         record_property("answered 401", refused)
-    assert tried == 26
+    assert tried == 27
 
 
 # --- who sees what ----------------------------------------------------------------------------
@@ -75,7 +75,7 @@ def test_everything_but_signing_in_needs_a_session(address, record_property):
 def everything(person):
     return " ".join(person.get(path).text for path in (
         "/api/items", "/api/items/EQ-1001", "/api/items/EQ-1001/activity", "/api/borrowing", "/api/requests",
-        "/api/activity", "/api/notifications"))
+        "/api/activity", "/api/past", "/api/notifications"))
 
 
 def test_only_the_borrower_sees_the_code_and_only_while_confirmed(people, record_property):
@@ -140,12 +140,13 @@ def test_past_lending_and_borrowing(people):                                    
     lend(ana, ben)
     ana.post("/api/items/EQ-1001/steps/acknowledge")
     for person, mine in ((ana, False), (ben, True)):
-        seen = person.get("/api/activity").json()
-        assert [(x["id"], x["state"], x["mine"]) for x in seen["past"]] == [("L-1", "Returned", mine)]
-        assert "acknowledged the return" in [e["what"] for e in seen["entries"]]
-        times = [e["at"] for e in seen["entries"]]
+        past, seen = person.get("/api/past").json(), person.get("/api/activity").json()
+        assert [(x["id"], x["state"], x["mine"]) for x in past["lines"]] == [("L-1", "Returned", mine)]
+        assert "acknowledged the return" in [e["what"] for e in seen["lines"]]
+        times = [e["at"] for e in seen["lines"]]
         assert times == sorted(times, reverse=True)
-    assert cal.get("/api/activity").json() == {"past": [], "entries": []}
+    for path in ("/api/activity", "/api/past", "/api/items/EQ-1001/activity"):
+        assert cal.get(path).json() == {"lines": [], "next": None}
     assert "listed" in ana.get("/api/items/EQ-1001/activity").text
     assert "listed" not in ben.get("/api/items/EQ-1001/activity").text
 
@@ -172,7 +173,7 @@ def test_times_are_read_and_written_in_the_items_zone(people):                  
 def test_search(people):                                                                 # FR-09
     ana, ben, cal = people
     ladder = cal.post("/api/items", LADDER).json()["code"]
-    find = lambda **query: [item["code"] for item in ben.get("/api/items", **query).json()]
+    find = lambda **query: [item["code"] for item in ben.get("/api/items", **query).json()["lines"]]
     assert find() == ["EQ-1001", "EQ-1002", ladder]
     assert find(name="DRILL") == ["EQ-1001"] and find(area="chicago") == [ladder]
     assert find(category="Camping and outdoor gear") == ["EQ-1002"]
@@ -189,12 +190,12 @@ def test_nearby_items_come_first(people):
     ana, ben, cal = people
     ladder = cal.post("/api/items", LADDER).json()["code"]
     cal.send("PATCH", "/api/me", {"name": "Cal", "general_area": "chicago, il"})
-    assert cal.get("/api/items").json()[0]["code"] == ladder
+    assert cal.get("/api/items").json()["lines"][0]["code"] == ladder
 
 
 def test_available_now_means_available_and_ready(people):
     ana, ben, cal = people
-    now = lambda **more: [i["code"] for i in cal.get("/api/items", available_now=True, **more).json()]
+    now = lambda **more: [i["code"] for i in cal.get("/api/items", available_now=True, **more).json()["lines"]]
     assert now() == []                                          # Friday: no window
     book(ana, ben)
     ana.wait(23 * 60 + 30)                                      # Saturday 9:30 AM
@@ -207,7 +208,7 @@ def test_available_now_means_available_and_ready(people):
 def test_a_search_result_never_decides(people, record_property):                         # BR-14
     ana, ben, cal = people
     free = dict(start="2027-01-09T14:00", end="2027-01-09T17:00")
-    assert len(cal.get("/api/items", **free).json()) == 1       # Cal still has this on the screen ...
+    assert len(cal.get("/api/items", **free).json()["lines"]) == 1       # Cal still has this on the screen ...
     book(ana, ben)
     answer = cal.post(RESERVE, SLOT)
     record_property("the answer", answer.json().get("refused", answer.text))
@@ -247,7 +248,7 @@ def test_damage_found_after_the_return_can_be_answered_by_the_last_borrower_only
     assert ana.post("/api/items/EQ-1001/reports/damage", {"account": "The chuck is bent"}).status_code == 200
     [issue] = ben.item()["issues"]
     assert (issue["type"], issue["owner_account"]) == ("damage", "The chuck is bent")
-    [told] = [n for n in ben.get("/api/notifications").json()["notifications"] if n["type"] == "Issue reported"]
+    [told] = [n for n in ben.get("/api/notifications").json()["lines"] if n["type"] == "Issue reported"]
     assert "damage" in told["text"]
     answer = lambda person, text: person.post("/api/items/EQ-1001/issues/I-1/account", {"account": text}).status_code
     answers = {"Cal": answer(cal, "I never had it"), "Ben": answer(ben, "It was bent before"), "Ben, once more": answer(ben, "And rusty")}

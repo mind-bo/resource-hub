@@ -178,6 +178,40 @@ const nowAt = item => demo ? Date.parse(item.now ?? demo.now)
 // A moment as the clock beside the item shows it: 2027-01-08T10:00
 const clock = (moment, item) => new Date(moment).toLocaleString("sv-SE", { timeZone: item.time_zone }).replace(" ", "T").slice(0, 16);
 
+// A long list: one page of lines, and a button for the next one. More lines go below, and none moves.
+// first is the answer with the first page. nothing is what stands there if that one is empty.
+async function pages(path, values, line, nothing, box = el("ul", { class: "list" })) {
+  const more = el("button", { type: "button", class: "btn sec", onclick: next }, "Show more");
+  const wrong = el("div", { class: "stack", role: "alert" });          // beside the button, because the top of the page is far away
+  let after = null;
+  async function load() {
+    const answer = await get(`${path}?` + new URLSearchParams({ ...values, ...(after && { after }) }));
+    const rows = answer.lines.map(line);
+    box.append(...rows);
+    after = answer.next;                        // only now: after a failure the next press asks for the same page
+    more.hidden = !after;
+    return { ...answer, rows };
+  }
+  async function next() {
+    more.disabled = true;                       // two quick presses have the same place, so they would bring the same lines twice
+    let goOn = more;
+    try {
+      goOn = (await load()).rows[0] ?? box.lastElementChild;                   // the reader goes on at the first new line
+      wrong.replaceChildren();                  // not before: without the message the page is shorter, and it would jump
+    } catch (problem) {
+      wrong.replaceChildren(msg("bad", "More lines could not be loaded.",
+        problem instanceof Refusal ? problem.message : 'Press "Show more" to try again.'));
+    }
+    more.disabled = false;
+    if (![more, document.body].includes(document.activeElement)) return;         // the reader is somewhere else by now
+    if (goOn !== more) goOn.tabIndex = -1;                      // a line can take the focus from the program, but not from the Tab key
+    goOn.focus({ preventScroll: true });
+    if (wrong.firstChild) more.scrollIntoView({ block: "nearest" });             // the message has pushed the button down
+  }
+  const first = await load();
+  return { first, list: el("div", { class: "stack" }, first.lines.length ? box : nothing, wrong, more) };
+}
+
 // --- the ten screens -------------------------------------------------------------------------
 
 const CATEGORIES = ["Power tools", "Camping and outdoor gear", "Photography", "Electronic test instruments",
@@ -205,16 +239,18 @@ async function explore() {
     : start && `free ${span(start, end)}`;
 
   async function find(values) {
-    const items = await get("/api/items?" + new URLSearchParams(Object.entries(values).filter(([, v]) => v)));
-    const { name, category, area } = asked = values, times = time(asked);
-    results.replaceChildren(
-      head("Explore", times ? `Items that are ${times}. Times are on the clock of each item.` : "The items near you come first.",
-        ...(values.available_now ? [again("Show all items", "sec", "available_now", "end")] : [])),
-      items.length ? list(items.map(item => itemRow(item, values.available_now))) : empty("Nothing fits", ["No item", name && `named "${name}"`, category && `in ${category}`,
+    const { name, category, area } = values, times = time(values);
+    const { list } = await pages("/api/items", Object.fromEntries(Object.entries(values).filter(([, v]) => v)),
+      item => itemRow(item, values.available_now),
+      empty("Nothing fits", ["No item", name && `named "${name}"`, category && `in ${category}`,
         area && `in ${area}`, times ? `is ${times}.` : "is listed."].filter(Boolean).join(" "),
         el("div", { class: "actions" }, area && again("Search all areas", "", "area"),
           times && again("Search at any time", area ? "sec" : "", "available_now", "start", "end"),
           !area && !times && again("Show all items", "", "name", "category"))));
+    asked = values;
+    results.replaceChildren(
+      head("Explore", times ? `Items that are ${times}. Times are on the clock of each item.` : "The items near you come first.",
+        ...(values.available_now ? [again("Show all items", "sec", "available_now", "end")] : [])), list);
     words.replaceChildren(el("b", {}, times ? times[0].toUpperCase() + times.slice(1) : "Any time"),
       el("span", { class: "small" }, [name, category, area].filter(Boolean).join(", ") || "All items"));
   }
@@ -523,10 +559,11 @@ function equipmentRow(item) {
 }
 
 async function equipment() {
-  const items = await get("/api/equipment");
-  return [head("My equipment", items.length > 0 && "The bars show seven days, from today.", items.length > 0 && link("new", "List an item", "btn")),
-    ...(items.length ? [legend(), list(items.map(equipmentRow))]
-      : [empty("No items listed", "List one physical unit at a time. Three drills are three items.", link("new", "List an item", "btn"))])];
+  const { first, list } = await pages("/api/equipment", {}, equipmentRow,
+    empty("No items listed", "List one physical unit at a time. Three drills are three items.", link("new", "List an item", "btn")));
+  const some = first.lines.length > 0;
+  if (some) list.prepend(legend());
+  return [head("My equipment", some && "The bars show seven days, from today.", some && link("new", "List an item", "btn")), list];
 }
 
 const notMine = item => [head(item.name), msg("info", "Only the owner can manage this item."), link(`item/${item.code}`, "Look at the item", "btn sec")];
@@ -643,12 +680,20 @@ async function listing(code) {
 const ending = ({ state, reason }) => !reason ? state
   : reason.startsWith(state.toLowerCase()) ? reason[0].toUpperCase() + reason.slice(1) : `${state}: ${reason}`;
 
+// A line of the past list is a closed loan, or a reservation that ended without one.
+const wasLoan = x => x.id.startsWith("L-");
+
 // What ended last on this item for this person, as the past list has it. The history of the item knows the order.
-// The past list opens every item, so it is only asked for if there is something to find.
+// Only the newest page of both is read. If the past list does not have it there, nothing is shown, and never an older one.
 async function lastEnded(code) {
-  const log = await get(`/api/items/${code}/activity`);
+  const { lines: log } = await get(`/api/items/${code}/activity`);
   const last = log.find(e => /^[RL]-/.test(e.record) && e.what !== "freed the rest of its slot");      // said after its loan has ended
-  return last && (await get("/api/activity")).past.find(x => x.item === code && x.id === last.record);
+  const line = last && (await get("/api/past")).lines.find(x => x.item === code && x.id === last.record);
+  // The past list has no times of its own for these. A loan is due when its reservation ends, and the history knows the others:
+  // when the loan started, and for a pickup that did not happen the deadline itself.
+  return line && { ...line, ...(wasLoan(line)
+    ? { due_at: line.end, picked_up_at: log.find(e => e.record === line.id && e.what === "started")?.at }
+    : ["pickup missed", "item not ready"].includes(line.reason) && { pickup_deadline: last.at }) };
 }
 
 // What is looked at when the item changes hands. A cleared box is sent as missing.
@@ -714,9 +759,9 @@ function accounts(item) {
 
 // The records beside the main box.
 const bookingFacts = (r, item) => facts([r.mine ? ["Owner", item.owner.name] : ["Borrower", r.borrower], ["Pickup", show(r.start)],
-  ["Collect by", clockOf(r.pickup_deadline)], ["Return", show(r.end)], ["Address", r.pickup_address]]);
+  ["Collect by", r.pickup_deadline && clockOf(r.pickup_deadline)], ["Return", show(r.end)], ["Address", r.pickup_address]]);
 const loanFacts = (loan, item) => facts([loan.mine ? ["Owner", item.owner.name] : ["Borrower", loan.borrower],
-  ["Picked up", show(loan.picked_up_at)], ["Due back", show(loan.due_at)], ["Closed", loan.closed_at && show(loan.closed_at)],
+  ["Picked up", loan.picked_up_at && show(loan.picked_up_at)], ["Due back", show(loan.due_at)], ["Closed", loan.closed_at && show(loan.closed_at)],
   ["Address", loan.pickup_address]]);
 const recorded = (check, item) => box(`Recorded ${check.moment}`, facts([["Condition", check.notes],
   ["Accessories", check.accessories.join(", ") || "None"],
@@ -868,7 +913,9 @@ const noticeRow = n => el("li", { "data-unread": !n.read }, el("div", { class: "
   p(n.text), el("p", { class: "small muted" }, show(n.sent_at)));
 
 async function notifications() {
-  const { unread: count, notifications: lines } = await get("/api/notifications"), more = el("div", { role: "status" });
+  const { first: { unread: count, lines }, list } = await pages("/api/notifications", {}, noticeRow,
+    empty("No notifications yet", "Requests, reminders and changes to your loans appear here.", link("explore", "Explore equipment", "btn sec")));
+  const more = el("div", { role: "status" });
   unread = count;                               // the menu shows it as soon as this screen is drawn
   // The list never changes by itself under the reader. In a list over several items a number alone is not enough.
   const known = new Set(lines.map(n => `${n.item} ${n.id}`));
@@ -880,15 +927,13 @@ async function notifications() {
       await call("POST", "/api/notifications/read", { up_to: lines[0].id });
       await draw();
       say("All marked as read.");
-    }) }, "Mark all as read")), more,
-    lines.length ? list(lines.map(noticeRow)) : empty("No notifications yet", "Requests, reminders and changes to your loans appear here.",
-      link("explore", "Explore equipment", "btn sec"))];
+    }) }, "Mark all as read")), more, list];
 }
 
 // One closed loan, or one reservation that ended without a loan.
 const pastRow = x => el("li", {}, el("div", { class: "row" }, el("div", { class: "title" }, h(3, link(`item/${x.item}`, x.item_name)), chip(x.state),
     el("span", { class: "code" }, `${x.item} · ${x.id}`)), x.closed_at && el("p", { class: "small muted" }, `Closed ${show(x.closed_at)}`)),
-  p(x.due_at ? (x.mine ? "You borrowed it" : `You lent it to ${x.borrower}`)
+  p(wasLoan(x) ? (x.mine ? "You borrowed it" : `You lent it to ${x.borrower}`)
     : `${x.mine ? "You asked for it" : `${x.borrower} asked for it`}, ${span(x.start, x.end)}. ${ending(x)}`, "."));
 
 // Whoever acted. Deadlines pass by themselves, and the operator has no name here.
@@ -898,18 +943,18 @@ const logRow = e => el("li", {}, el("time", {}, show(e.at)), el("p", {}, `${doer
   el("span", { class: "code" }, e.record === e.item ? e.item : `${e.item} · ${e.record}`)));
 
 async function activity(code) {
-  const log = entries => el("ul", { class: "list log" }, entries.map(logRow));
+  const log = () => el("ul", { class: "list log" });
   if (code) {
-    const [item, entries] = await Promise.all([get(`/api/items/${code}`), get(`/api/items/${code}/activity`)]);
+    const [item, { first, list }] = await Promise.all([get(`/api/items/${code}`), pages(`/api/items/${code}/activity`, {}, logRow, null, log())]);
     return [head(`History: ${item.name}`, `${code}. ${item.mine ? "Who did what, and when." : "Only the entries that you are part of."}`,
         item.mine ? link(`manage/${code}`, "Manage", "btn sec") : link(`item/${code}`, "Item details", "btn sec")),
-      entries.length ? log(entries) : empty(item.mine ? "Nothing has happened yet" : "You have no part in the history of this item.")];
+      first.lines.length ? list : empty(item.mine ? "Nothing has happened yet" : "You have no part in the history of this item.")];
   }
-  const { past, entries } = await get("/api/activity");
-  if (!entries.length) return [head("Activity"), empty("Nothing has happened yet", "Your lending and borrowing appears here.")];
+  const [past, all] = await Promise.all([pages("/api/past", {}, pastRow), pages("/api/activity", {}, logRow, null, log())]);
+  if (!all.first.lines.length) return [head("Activity"), empty("Nothing has happened yet", "Your lending and borrowing appears here.")];
   return [head("Activity", `Entries are never edited or removed. ${CLOCKS}`),
-    past.length > 0 && el("section", {}, h(2, "Past lending and borrowing"), list(past.map(pastRow))),
-    el("section", {}, h(2, "Log"), log(entries))];
+    past.first.lines.length > 0 && el("section", {}, h(2, "Past lending and borrowing"), past.list),
+    el("section", {}, h(2, "Log"), all.list)];
 }
 
 async function profile() {
@@ -983,6 +1028,10 @@ const failed = (problem, again) => problem instanceof Refusal
   ? [head("This page did not load."), msg("bad", "", p(problem.message)), link("explore", "Explore", "btn")]
   : [head("This page did not load."), msg("warn", "", p("No answer. Try again.")), el("button", { class: "btn", onclick: again }, "Try again")];
 
+// The last list of Explore, for the way back from an item: its elements, how far it was scrolled, and what had the focus.
+// The browser keeps a note with each step of its history. mark is the note of the step that this list belongs to.
+let kept = null;
+
 // moved: this is another screen, and not a step on the same one. asked: the clock of the demo was read a moment ago.
 async function draw(moved = false, asked = false) {
   const [name, ...parts] = location.hash.slice(2).split("/"), turn = ++drawing;
@@ -990,6 +1039,11 @@ async function draw(moved = false, asked = false) {
   if (moved) openMenu(false);
   let screen;
   news = null;
+  if (!me) kept = null;                         // so that nobody reads the list of the person before
+  if (moved && kept?.screen[0].isConnected) Object.assign(kept, { y: scrollY, at: document.activeElement });
+  // A press on a link makes a new step without a note, so it gets a new list. An old list decides nothing (BR-14).
+  const back = moved && here === "explore" && kept?.mark === history.state && kept;
+  if (here === "explore" && !back) kept = null;
   // Two grey lines, but only if it takes a while: a fast page would only flicker. After a step the old screen stays.
   const late = (moved || !main.hasChildNodes()) && setTimeout(() => {
     if (turn !== drawing) return;
@@ -997,13 +1051,15 @@ async function draw(moved = false, asked = false) {
     main.replaceChildren(head("Loading"), el("div", { class: "stack" }, el("div", { class: "skel" }), el("div", { class: "skel" })));
   }, 300);
   try {
-    if (demo && !asked) demo = await get("/api/demo");          // first, because "in 11 hours" needs the time that is valid now
-    screen = me ? await SCREENS[here](...parts) : signIn();
+    if (demo && !asked && !back) demo = await get("/api/demo");          // first, because "in 11 hours" needs the time that is valid now
+    screen = back ? back.screen : me ? await SCREENS[here](...parts) : signIn();
+    if (here === "explore" && me && !back && turn === drawing) kept = { screen, mark: crypto.randomUUID() };
   } catch (problem) { screen = failed(problem, () => draw(true)); }
   clearTimeout(late);
   if (turn !== drawing) return;                 // a newer screen was asked for in the meantime
   main.removeAttribute("aria-busy");
   main.replaceChildren(...screen.filter(Boolean));
+  if (kept?.screen === screen) history.replaceState(kept.mark, "");
   const nav = document.getElementById("nav");
   nav.hidden = document.getElementById("menu").hidden = !me;
   // The links are made once and stay: somebody may have opened the menu while this screen was on its way.
@@ -1015,8 +1071,9 @@ async function draw(moved = false, asked = false) {
   ring();
   showDemo();
   if (moved) {
-    scrollTo(0, 0);
-    if (document.getElementById("menu").getAttribute("aria-expanded") !== "true") document.querySelector("h1")?.focus({ preventScroll: true });
+    scrollTo(0, back ? back.y : 0);
+    if (document.getElementById("menu").getAttribute("aria-expanded") !== "true")
+      (back && main.contains(back.at) ? back.at : document.querySelector("h1"))?.focus({ preventScroll: true });
   }
 }
 
@@ -1041,7 +1098,7 @@ async function bell() {                         // reads this member's own list 
   if (!answer || !me) return;                   // the next one will come
   unread = answer.unread;
   ring();
-  news?.(answer.notifications);
+  news?.(answer.lines);
 }
 
 let bellSoon;
@@ -1075,7 +1132,13 @@ document.getElementById("menu").addEventListener("click", event =>
   openMenu(event.currentTarget.getAttribute("aria-expanded") === "false"));
 // A press anywhere else folds it again, also one on the screen that is on already. Else it would cover the answer to that press.
 document.addEventListener("click", event => event.target.closest("#menu") || openMenu(false));
+document.getElementById("nav").addEventListener("click", event => {
+  if (location.hash !== "#/explore" || !event.target.closest("#to-explore")) return;
+  kept = null;                                  // the address stays the same, so the browser would do nothing
+  draw(true);
+});
 document.getElementById("skip").addEventListener("click", () => document.querySelector("h1")?.focus());
+history.scrollRestoration = "manual";           // draw does it. The browser would scroll before the other screen is there
 window.addEventListener("hashchange", arrive);
 setInterval(bell, 10_000);
 start();

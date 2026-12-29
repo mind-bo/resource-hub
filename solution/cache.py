@@ -19,19 +19,19 @@ class Entry:
 class Cache:
     """A dictionary of answers that forgets: what has changed, what is old, and what is too much."""
 
-    def __init__(self, clock: Clock, limit: int):
+    def __init__(self, clock: Clock, limit: int, turns: int = 1):
         self.clock = clock
         self.limit = limit
         self.entries: dict[Hashable, Entry] = {}        # oldest first
         self.changes = 0                    # how often something was forgotten because it had changed
         self.lock = threading.Lock()        # for the three above, held for a moment
-        self.turn = threading.Lock()        # one thread makes an answer, the others wait for it
+        self.turns = [threading.Lock() for _ in range(turns)]       # who makes an answer? The others wait for it
 
     def get(self, key: Hashable, make: Callable[[], Any]) -> Any:
         """The answer kept under this key. If there is none, make it and keep it."""
         if found := self._find(key):
             return found.answer
-        with self.turn:
+        with self.turns[hash(key) % len(self.turns)]:       # the same key always means the same turn
             if found := self._find(key):            # someone else made it while we waited
                 return found.answer
             changes, made_at = self.changes, self.clock.now()
@@ -69,8 +69,8 @@ class Recent:
     """What anyone may see: item pages by item code, search results by filters. Nothing about one person."""
 
     def __init__(self, clock: Clock):
-        self.pages = Cache(clock, limit=1000)
-        self.searches = Cache(clock, limit=50)
+        self.pages = Cache(clock, limit=1000)               # one at a time: a desk is many small reads
+        self.searches = Cache(clock, limit=1000, turns=4)   # one long read each: four can go on at once
 
     def item_changed(self, code: str) -> None:
         """An item can enter or leave any search result, so all of them go."""

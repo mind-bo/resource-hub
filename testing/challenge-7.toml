@@ -1,32 +1,147 @@
-title = "Challenge 6, caching"
+title = "Challenge 7, pagination"
 
 [groups.browser]
 files = ["test_browser.py"]
 needs = ["chrome"]
 
-[groups.races]
-files = ["test_races.py", "test_crash.py"]
+[groups.lists]
+files = ["test_lists.py", "test_upgrade.py", "test_fill.py"]
 
-[groups.api]
-files = ["test_api.py", "test_same_request.py"]
+[groups.races]
+files = ["test_races.py", "test_crash.py", "test_api.py", "test_same_request.py"]
 
 [[checks]]
-name = "Faster"
-test = "test_cache.py::test_a_second_search_opens_no_item"
-done = "One person searched for a drill, then four more people asked for the same, some in capitals. The test counted how often an item was opened."
-expected = "Only the first search opens items."
+name = "A walk to the end, by a person"
+test = "test_browser.py::test_a_person_walks_to_the_end_while_items_change"
+done = "In Chrome, Cal pressed Show more until the button was gone. The list had 60 items. Before each of the first two presses Ana listed one item, retired one that Cal had seen and one that he had not, and moved one to another area."
+expected = "Every item that nobody touched is on the screen exactly once. Of the changed ones, only the item that was moved after it was shown may be there twice."
+
+[[checks]]
+name = "Two quick presses"
+test = "test_browser.py::test_two_quick_presses_bring_one_page"
+done = "47 items. The button Show more was pressed twice in the same moment."
+expected = "40 lines, and all of them different."
+
+[[checks]]
+name = "A page that does not come"
+test = "test_browser.py::test_a_page_that_does_not_come_is_said_beside_the_button"
+done = "On a phone, the connection was cut before the second page. Then the button was pressed again, with the connection back."
+expected = "The message is in the visible part of the page, and the 20 lines stay. The next press brings the page, and no line moves."
+pictures = ["show-more-phone", "lines-not-loaded-phone"]
+
+[[checks]]
+name = "Another way on after a reload without an answer"
+test = "test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out"
+done = "Ben loaded the page anew, and the question who he is got no answer. Then he pressed \"ResourceHub\" at the top, and not \"Try again\"."
+expected = "The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in."
+
+[[checks]]
+name = "Back from an item"
+test = "test_browser.py::test_back_leads_to_the_same_place"
+done = "Cal searched, pressed Show more, opened an item far down in the list, and pressed Back in the browser."
+expected = "The same 40 lines at the same place, without a request."
+
+[[checks]]
+name = "What ended last"
+test = "test_browser.py::test_what_ended_last_is_found_or_left_out"
+done = "Ben opened Pickup and return after a missed pickup, and again when 21 other things of his in the past list began later. Cal opened it after a loan that was inspected."
+expected = "The missed pickup is found. Behind 21 later ones the page shows nothing about the past, and no older ending. Cal reads that his return was acknowledged."
+
+[[checks]]
+name = "144 walks while the list changes"
+test = "test_lists.py::test_a_walk_while_the_list_changes"
+done = "12 walks for each of 12 starts, with random filters and pages of 3 lines. Between the pages items were listed, changed, retired and moved. Counted are the items that stayed in the list and in their place."
+expected = "Each of these is shown once. None is repeated, and none is missing."
+
+[[checks]]
+name = "The one way to see an item twice"
+test = "test_lists.py::test_the_one_way_to_see_an_item_twice"
+done = "Pages of one line. Ana moved EQ-1001 to another area after the reader had passed it."
+expected = "EQ-1001 is seen twice, as the page says. This is the one exception."
+
+[[checks]]
+name = "By number instead"
+test = "test_lists.py::test_page_numbers_repeat_and_skip"
+done = "The same list, asked for with OFFSET and with a place. A new item came near the reader, and later two near the reader were retired."
+expected = "By number EQ-1002 comes again, and then EQ-1003 is never shown. By place nothing is repeated or missing."
+
+[[checks]]
+name = "Page 1,000 as fast as page 1"
+test = "test_fill.py::test_the_last_page_is_as_much_work_as_the_first"
+done = "Every page of three searches in a file with 4,000 items. Counted were the steps that SQLite needs, which are the same on every machine."
+expected = "No page needs four times the steps of the usual one."
+
+[[checks]]
+name = "An index for each question"
+test = "test_fill.py::test_an_index_answers_every_question"
+done = "SQLite was asked how it would search for each question of the lists."
+expected = "No table is read whole."
+
+[[checks]]
+name = "The same answers as the desks"
+test = "test_lists.py::test_every_list_says_what_the_desks_say_at_any_moment"
+done = "8 runs of 200 random steps, often to the very moment of a deadline, and nobody sweeps. After each step the lists were compared with what the desks of all items say."
+expected = "No difference."
+
+[[checks]]
+name = "The same with one rule taken out"
+test = "test_lists.py::test_that_test_notices_a_missing_rule"
+done = "One rule was taken out of the question to the database, and the comparison was run again."
+expected = "It finds a wrong line. This shows that the test above can fail."
+
+[[checks]]
+name = "New lines on top"
+test = "test_lists.py::test_new_lines_on_top_do_not_disturb_a_walk"
+done = "New lines arrived during a walk through each of the five lists that begin with the newest."
+expected = "The walk gives exactly the lines that were there when it began."
+
+[[checks]]
+name = "Texts that are no place"
+test = "test_lists.py::test_a_place_that_is_none_is_refused"
+done = "11 texts that are no place were sent as after."
+expected = "Each is refused with a sentence."
+
+[[checks]]
+name = "The place of somebody else"
+test = "test_lists.py::test_a_place_opens_nothing_to_anybody"
+done = "Ben sent the places of five lists of Ana."
+expected = "He sees no line of hers."
+
+[[checks]]
+name = "Items that are not due"
+test = "test_lists.py::test_an_item_that_is_not_due_has_nothing_to_save"
+done = "6 runs of 300 random steps. After each step every item that is not due was opened as a test."
+expected = "Nothing would have been saved."
+
+[[checks]]
+name = "An old file"
+test = "test_upgrade.py::test_an_old_file_keeps_every_row"
+done = "A file that Challenge 5 made was opened with this program."
+expected = "Every row is still there, and the file has version 2."
+
+[[checks]]
+name = "An upgrade that fails"
+test = "test_upgrade.py::test_an_upgrade_that_fails_changes_nothing"
+done = "The last step of the upgrade failed. Then the program was started again."
+expected = "The file is still version 1 with every row, and the next start makes it version 2."
+
+[[checks]]
+name = "The clock of the item"
+test = "test_notifications.py::test_times_are_on_the_clock_of_the_item"
+done = "Ben asked for a drill in Detroit and a saw in Chicago at the same moment. Ana read both notifications on the first page, and again when newer ones had pushed them onto the second."
+expected = "10:00 in Detroit and 9:00 in Chicago, on both pages."
+
+[[checks]]
+name = "A second search"
+test = "test_cache.py::test_a_second_search_asks_nothing"
+done = "One person searched for a drill, then four more people asked for the same, some in capitals and one of them from another area."
+expected = "The database is asked once for each area, and no item is opened."
 
 [[checks]]
 name = "Bookings from a list that never changes"
 test = "test_cache.py::test_20_people_book_50_items_from_results_that_never_change"
 done = "20 people booked 50 items at once, over HTTP. The cache was one that never hears of a change, so their results always said that everything is free."
 expected = "50 are confirmed and 950 refused, each with the next free time. No item has more than one reservation."
-
-[[checks]]
-name = "Random bookings from old results"
-test = "test_cache.py::test_random_bookings_from_out_of_date_results_never_overlap"
-done = "Six threads booked random times from results that were made before the first booking."
-expected = "No two confirmed reservations of an item overlap."
 
 [[checks]]
 name = "A slot that has just gone"
@@ -53,18 +168,6 @@ done = "The same steps, with a program that keeps the owner's page for everybody
 expected = "Private words are found. This shows that the test above can fail."
 
 [[checks]]
-name = "The slow reader"
-test = "test_cache.py::test_a_slow_reader_cannot_put_an_old_answer_back"
-done = "A reader stopped between reading and keeping, and a change came in that moment. Then somebody else asked. The same was done with a cache that does not look at the count of changes."
-expected = "The next reader gets the new state. Without the count he gets the old one."
-
-[[checks]]
-name = "Whoever waits for the slow reader"
-test = "test_cache.py::test_whoever_asks_after_a_commit_does_not_get_what_was_read_before_it"
-done = "The next reader came after the change, while the slow one was still reading, and waited for his turn."
-expected = "He gets the new state."
-
-[[checks]]
 name = "300 changes, 4 readers"
 test = "test_cache.py::test_no_reader_gets_an_answer_from_before_a_finished_change"
 done = "The owner saved 300 numbered changes while four people read the item and a search, over HTTP."
@@ -75,18 +178,6 @@ name = "The same with old answers put back"
 test = "test_cache.py::test_that_test_notices_an_old_answer_put_back"
 done = "The same, with a cache that does not look at the count of changes."
 expected = "More than 0 old answers. This shows that the test above can fail."
-
-[[checks]]
-name = "40 people miss at once"
-test = "test_cache.py::test_40_people_who_miss_at_once_make_one_answer"
-done = "40 threads asked for the same at the same moment, and nothing was kept yet."
-expected = "All 40 get the answer, and it is made once."
-
-[[checks]]
-name = "A deadline that nobody saved"
-test = "test_cache.py::test_a_deadline_that_passes_is_seen_after_5_seconds_and_at_once_by_those_it_concerns"
-done = "Ben's pickup deadline passed, and nothing was saved. Cal's page had been made one second before. Both opened the page at the deadline, and Cal again 4 seconds later."
-expected = "Ben sees at once that the time is free. Cal sees it when his page is 5 seconds old."
 
 [[checks]]
 name = "Changes show at once"
@@ -129,7 +220,7 @@ pictures = [
   "sign-in-phone", "sign-in-desktop", "explore-phone", "explore-desktop", "item-phone", "item-desktop", "reserve-phone", "reserve-desktop",
   "borrowing-phone", "borrowing-desktop", "equipment-phone", "equipment-desktop", "manage-phone", "manage-desktop", "new-phone", "new-desktop",
   "edit-phone", "edit-desktop", "requests-phone", "requests-desktop", "pickup-phone", "pickup-desktop", "notifications-phone",
-  "notifications-desktop", "activity-phone", "activity-desktop", "profile-phone", "profile-desktop", "dialog-retire-phone", "menu-open-phone"]
+  "notifications-desktop", "activity-phone", "activity-desktop", "profile-phone", "profile-desktop"]
 
 [[checks]]
 name = "A time that is taken"
@@ -137,12 +228,6 @@ test = "test_browser.py::test_the_loser_can_take_the_next_free_time_with_one_pre
 done = "Cal asked for a time inside Ben's reservation, and then took the next free time that the page offered."
 expected = "The reservation begins at 5:30 PM."
 pictures = ["time-not-free-phone"]
-
-[[checks]]
-name = "Another way on after a reload without an answer"
-test = "test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out"
-done = "Ben loaded the page anew, and the question who he is got no answer. Then he pressed \"ResourceHub\" at the top, and not \"Try again\"."
-expected = "The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in."
 
 [[checks]]
 name = "Both sides of a disputed return"
