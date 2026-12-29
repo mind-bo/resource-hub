@@ -17,6 +17,7 @@ from main import CACHE_URL, check_kind, clock_of, make_catalog, open_shards, ran
 from members import Members
 from shared import Shared
 from text import show_time
+from workflow import Workflow
 
 IDLE = 1                    # second to wait when nothing is due
 PATIENCE = 5                # seconds for each answer of the mail server. A letter needs seven or eight, so it ends before the lease
@@ -31,6 +32,7 @@ LETTER = """SELECT n.member_id, n.type, n.item, n.text, n.sent_at, i.time_zone
 class Worker:
     def __init__(self, catalog: Catalog, members: Members, mail: str, log: Log | None = None, lease: float = jobs.LEASE):
         self.catalog, self.members, self.log, self.lease = catalog, members, log, lease
+        self.workflow = Workflow(catalog)
         host, _, port = mail.rpartition(":")
         self.mail = host, int(port)
         self.breaker = Breaker("mail", REST)
@@ -41,7 +43,7 @@ class Worker:
                 stopped.wait(IDLE)
 
     def work(self) -> bool:
-        """At most one job from each shard. Was there any? While the mail server rests, letters stay where they are, and keep their tries."""
+        """At most one job from each shard, and one place to ask for. Was there any? While the mail server rests, letters stay where they are, and keep their tries."""
         found = False
         for shard in self.catalog.shards.shards:
             try:
@@ -52,7 +54,19 @@ class Worker:
             if job:
                 found = True
                 self.do(job)
-        return found
+        return self.ask_for_a_place() or found
+
+    def ask_for_a_place(self) -> bool:
+        """One that was claimed half a minute ago and nobody spoke of since, or one that was not asked for in an hour."""
+        with suppress(Unreachable):
+            if claim := self.catalog.places.take_due():
+                with tracing(self.log):
+                    try:
+                        self.workflow.settle(claim)
+                    except Exception as error:      # it is due again in half a minute
+                        note_failure(error)
+                return True
+        return False
 
     def do(self, job: dict) -> None:
         """Whatever goes wrong with one job, the next one gets its turn."""
@@ -69,8 +83,7 @@ class Worker:
                     jobs.put_off(self.catalog.shards, job, error)
 
     def look(self, job: dict) -> None:
-        with self.catalog.desk(f"EQ-{job['item_id']}"):
-            pass                                    # opening the desk does everything that is due, and sets the time of the next look
+        self.workflow.advance(job["item_id"])       # opening the desk does everything that is due, and sets the time of the next look
 
     def email(self, job: dict) -> None:
         with self.catalog.shards.reading(job["item_id"]) as db:

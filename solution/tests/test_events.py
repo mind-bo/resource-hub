@@ -39,6 +39,7 @@ from test_lists import something_happens
 from test_shards import check_places, everything
 from topic import Topic
 from web import SLOT, WINDOW, Person, cache_of, demo_app, running
+from workflow import Workflow
 
 HERE = Path(__file__).parent
 NUMBERS = count(1)
@@ -85,8 +86,7 @@ def announce(catalog, there) -> None:
 
 
 def reader(catalog, there, role, group=None) -> Reader:
-    take = {"builder": builder_of, "notifier": notifier_of}[role](catalog)
-    take = take.take if role == "builder" else take.tell
+    take = {"builder": lambda: builder_of(catalog).take, "notifier": lambda: notifier_of(catalog).tell, "workflow": lambda: Workflow(catalog).take}[role]()
     return Reader(there, group or f"{there.name}-{role}", take)
 
 
@@ -132,7 +132,9 @@ def effects(catalog) -> dict:
                 ("items", ""), ("free", ", during"), ("borrowings", ", record"))],
             "told": sorted((r["id"], r["told"]) for r in in_shards(catalog, "SELECT id, told FROM items")),
             "notices": sorted(tuple(r.values()) for r in in_shards(catalog, "SELECT * FROM notifications")),
-            "jobs": [(j["item_id"], j["kind"], j["number"], j["due"]) for j in in_queue(catalog)]}
+            "jobs": [(j["item_id"], j["kind"], j["number"], j["due"]) for j in in_queue(catalog)],
+            "processes": sorted(tuple(r.values()) for r in in_shards(catalog, "SELECT item_id, id, step FROM processes")),
+            "places": catalog.shards.people.ask("SELECT item_id, name, member_id FROM places ORDER BY item_id, name")}
 
 
 def same_as_original(catalog, there) -> None:
@@ -233,7 +235,8 @@ def test_killed_at_every_point(new_url, new_topic, role, record_property):
     right = program(catalog, there, role)
     assert right.returncode == 0, right.stderr
     points, (expected, _) = right.stdout.strip().split(","), finish(catalog, there)
-    assert expected["history" if role != "notifier" else "notices"] and (role == "notifier" or expected["views"][0])
+    made = {"announcer": ("history", "notices", "processes"), "builder": ("history", "views"), "notifier": ("notices",), "workflow": ("processes", "places")}
+    assert all(expected[one] for one in made[role])
     twice, differed = Counter(), []
 
     def kill(point):
@@ -398,7 +401,7 @@ def test_an_event_that_nobody_can_read_does_not_block_the_others(catalog, there,
         if role == "builder":
             record_property("the log says", next(line.partition("nobody")[1] + line.partition("nobody")[2] for line in said.splitlines() if "nobody can read" in line))
         assert "partition" in said
-        assert (role == "notifier") or sum(line["event"] == "skipped" for line in lines) == 1
+        assert (role != "builder") or sum(line["event"] == "skipped" for line in lines) == 1
     assert len(effects(catalog)["notices"]) == 2
     record_property("lines behind it", len([line for line in effects(catalog)["history"] if line["number"] != 77]))
     assert len(effects(catalog)["history"]) == 10 + 1                   # a new kind is a line like any other
@@ -677,8 +680,8 @@ announcer.main() if sys.argv[0] == 'announcer' else reader.main()"""
     threads = [threading.Thread(target=live, args=[n]) for n in range(3)] + [threading.Thread(target=move)]
     [t.start() for t in threads]
     try:
-        while kills < 24:
-            role = roles[kills % 3]
+        while kills < 8 * len(roles):
+            role = roles[kills % len(roles)]
             programs[role].stdout.readline()                                # it is at work
             time.sleep(dice.random())
             catalog.clock.advance(timedelta(minutes=20))

@@ -65,6 +65,7 @@ CREATE TABLE reservations (
     state              TEXT NOT NULL CHECK (state IN
         ('Pending', 'Confirmed', 'Fulfilled', 'Declined', 'Cancelled', 'Expired')),
     end_reason         TEXT,
+    place              TEXT,                    -- which of the borrower's three places it has, see places in people.sql
     PRIMARY KEY (item_id, id),
     CHECK ("start" < "end"),
     CHECK ((state IN ('Declined', 'Cancelled', 'Expired')) = (end_reason IS NOT NULL)),
@@ -174,6 +175,13 @@ CREATE TABLE jobs (                             -- work that may happen a little
 );
 CREATE INDEX jobs_by_time ON jobs (kind, due);
 
+CREATE TABLE processes (                        -- the story of each reservation, from the request to the place given back. See workflow.py
+    item_id  INTEGER NOT NULL REFERENCES items,
+    id       TEXT NOT NULL,                     -- R-1, whose story it is
+    step     TEXT NOT NULL,                     -- what it waits for now. When to look again is in jobs
+    PRIMARY KEY (item_id, id)
+);
+
 -- Rows that come from another shard wait here, where no question looks, until their bucket is ours. See move_items.py.
 CREATE SCHEMA arriving;
 CREATE TABLE arriving.items (LIKE items);
@@ -187,3 +195,4 @@ CREATE TABLE arriving.first_results (LIKE first_results);
 CREATE TABLE arriving.reminders_sent (LIKE reminders_sent);
 CREATE TABLE arriving.notifications (LIKE notifications);
 CREATE TABLE arriving.jobs (LIKE jobs);
+CREATE TABLE arriving.processes (LIKE processes);

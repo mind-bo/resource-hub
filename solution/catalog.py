@@ -1,5 +1,5 @@
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 
 from psycopg import Connection
@@ -9,10 +9,12 @@ import events
 import jobs
 import storage
 from clock import Clock
+from database import Unreachable
 from desk import LendingDesk, TimeRules
 from log import mark, note, note_failure
-from models import Item, NotFound, Notification, NotUnderstood, Refused
+from models import Item, NotFound, Notification, NotUnderstood, Refused, ReservationState
 from notifier import give
+from places import Places
 from shards import ALONE, Shards
 from storage import item_number
 
@@ -27,6 +29,7 @@ class Catalog:
                  remind: Callable[[LendingDesk], list[Notification]] = lambda desk: [],
                  changed: Callable[[str], None] = lambda code: None):
         self.shards = shards
+        self.places = Places(shards.people)
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
@@ -88,6 +91,21 @@ class Catalog:
             if not db.execute("SELECT id FROM items WHERE display_code = %s", (display_code,)).fetchone():
                 raise NotFound("There is no item {}.", typed=display_code)
 
+    def waiting(self, display_code: str, reservation_id: str, owner: str) -> str | None:
+        """Who waits for this owner to approve? None if nobody does, or if the item is somebody else's."""
+        with self.shards.reading(item_number(display_code)) as db:
+            row = db.execute("SELECT borrower_id FROM reservations r JOIN items ON items.id = r.item_id"
+                             " WHERE display_code = %s AND r.id = %s AND r.state = %s AND owner_id = %s",
+                             (display_code, reservation_id, ReservationState.PENDING, owner)).fetchone()
+        return row and row["borrower_id"]
+
+    def give_back(self, item_id: int, places: Collection[str]) -> None:
+        """After the commit that made them free. If people does not answer, or we die before it, the workflow does it later."""
+        try:
+            self.places.give_back(item_id, places)
+        except Unreachable:
+            note("not-given-back")
+
     @contextmanager
     def desk(self, display_code: str, who: str | None = None) -> Iterator[LendingDesk]:
         """The desk of one item, to change it. One transaction in one shard, and one at a time per item, whichever copy it is in.
@@ -96,7 +114,7 @@ class Catalog:
             with self.shards.writing(item_number(display_code)) as db:
                 desk, item_id = storage.load(db, display_code, self.clock, self.new_code, self.rules, to_change=True)
                 note("loaded", item=display_code, locked=True)
-                before, wake_at, known = storage.rows_of(desk), desk.wake_at, len(desk.activity)
+                before, wake_at, known, in_use = storage.rows_of(desk), desk.wake_at, len(desk.activity), desk.places
                 opened = desk.apply_deadlines()
                 yield desk
                 reminders = self.remind(desk)
@@ -109,6 +127,8 @@ class Catalog:
             raise Refused("The slot is taken for part of that time.") from None
         if after != before:                 # the commit is done, and nobody has been answered yet
             self.changed(display_code)
+        if ended := in_use - desk.places:
+            self.give_back(item_id, ended)
 
     def _save(self, db: Connection, item_id: int, before: storage.Rows, desk: LendingDesk, known: int, who: str | None) -> storage.Rows:
         """The change and its events, in one commit. An event waits in the row of its activity entry until the announcer has sent it."""

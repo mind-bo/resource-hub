@@ -1,4 +1,4 @@
-"""python stopping_reader.py POINT ROLE KAFKA TOPIC: the announcer, or the reader builder or notifier. It does all there is to do, and kills itself at
+"""python stopping_reader.py POINT ROLE KAFKA TOPIC: the announcer, or the reader builder, notifier or workflow. It does all there is to do, and kills itself at
 this point. Points are before every statement, around every commit, and before and after each word with Kafka. Without a kill, it prints its points."""
 import os
 import signal
@@ -11,10 +11,12 @@ import database
 import topic
 from announcer import Announcer
 from builder import open_builder
-from main import clock_of, open_shards
+from main import clock_of, make_catalog, open_shards
 from members import Members
 from notifier import Notifier
 from reader import Reader
+from shared import Shared
+from workflow import Workflow
 
 last, passed = int(sys.argv[1]), []
 role, url, name = sys.argv[2:]
@@ -67,7 +69,8 @@ if role == "announcer":
     while one.work(stopped):
         pass
 else:
-    take = open_builder(shards).take if role == "builder" else Notifier(Members(shards.people, clock), shards, clock).tell
+    take = {"builder": lambda: open_builder(shards).take, "notifier": lambda: Notifier(Members(shards.people, clock), shards, clock).tell,
+            "workflow": lambda: Workflow(make_catalog(shards, clock, str, Shared(os.environ["CACHE_URL"]))[0]).take}[role]()
     one, consumer = Reader(where, f"{name}-{role}", take), where.reader(f"{name}-{role}")
     database.Counting.execute, database.note = statement, commit
     while any(done < there for done, there in where.places(f"{name}-{role}")):

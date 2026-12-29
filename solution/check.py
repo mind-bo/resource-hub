@@ -22,7 +22,7 @@ from sessions import SESSION_LENGTH, hash_token
 SEARCHES = {"all items": 20, "a later page": 15, "a popular word": 20, "available now": 10, "a time": 20,
             "a rare word": 10, "a time when nothing is free": 5}
 CONFIRMATIONS = ["borrow now", "approve"]
-AROUND = ["the count", "is it free?", "incoming requests"]     # only with --screens
+AROUND = ["the count", "places", "is it free?", "incoming requests"]     # only with --screens
 
 
 class Browser:
@@ -76,16 +76,26 @@ def use(address: str, people: int, seconds: float, pause: float, owners: dict[st
             if screens:
                 ask(browser, what, "GET", path)
 
-        def book(what: str, start: str, body: dict) -> dict:
+        def book(what: str, start: str, body: dict) -> tuple[Browser, dict]:
             who = Browser(address, f"M-{random.randint(2000, 9999)}") if screens else me
             look(who, "item page", f"/api/items/{code}")
+            look(who, "places", "/api/places")                  # Reserve says how many are free
             look(who, "is it free?", f"/api/items/{code}/free?start={start}&end={body['end']}")
             booked = ask(who, what, "POST", at, body)
             if booked:
                 look(who, "My borrowing", "/api/borrowing")
-            return booked
+                look(who, "places", "/api/places")
+            return who, booked
+
+        def room() -> None:
+            """A member can have only three. So somebody who has them gives the first one back before the next."""
+            if len(mine) >= 3:
+                at, id = mine.pop(0)
+                ask(me, "(cancel)", "POST", f"{at}/{id}/cancel")
 
         me, count_at = Browser(address, member), time.monotonic() + random.random() * 10
+        mine = [(f"/api/items/{item['code']}/reservations", r["id"]) for item in me.send("GET", "/api/borrowing")[1]
+                for r in item["reservations"] if r["state"] == "Confirmed"]
         time.sleep(random.random() * pause)
         while time.monotonic() < over:
             if time.monotonic() > count_at:
@@ -103,15 +113,20 @@ def use(address: str, people: int, seconds: float, pause: float, owners: dict[st
                     ask(me, "My borrowing", "GET", "/api/borrowing")
                 case "borrow now":
                     now, minute = datetime.now(), "%Y-%m-%dT%H:%M"
-                    book("borrow now", f"{now + timedelta(minutes=1):{minute}}", {"kind": "Borrow now", "end": f"{now + timedelta(hours=3):{minute}}"})
+                    room()
+                    who, got = book("borrow now", f"{now + timedelta(minutes=1):{minute}}", {"kind": "Borrow now", "end": f"{now + timedelta(hours=3):{minute}}"})
+                    if got and who is me:
+                        mine.append((at, got["id"]))
                 case "approve":
                     day, hour = date.today() + timedelta(days=random.randint(2, 28)), random.randint(8, 18)
                     start, end = f"{day}T{hour:02}:00", f"{day}T{hour + 1:02}:00"
-                    asked = book("(request for later)", start, {"kind": "Book for later", "start": start, "end": end})
+                    who, asked = book("(request for later)", start, {"kind": "Book for later", "start": start, "end": end})
+                    room()
                     if asked:
                         owner = Browser(address, owners[code])               # the owner sits at another machine
                         look(owner, "incoming requests", "/api/requests")
-                        ask(owner, "approve", "POST", f"{at}/{asked['id']}/approve")
+                        if ask(owner, "approve", "POST", f"{at}/{asked['id']}/approve").get("state") == "Confirmed" and who is me:
+                            mine.append((at, asked["id"]))
             time.sleep(random.uniform(0.5, 1.5) * pause)
 
     threads = [threading.Thread(target=person, args=[f"M-{1000 + n}"]) for n in range(people)]
@@ -187,13 +202,14 @@ def main() -> None:
     print(f"{'milliseconds':<30}{'count':>7}{'average':>9}{'median':>8}{'95%':>8}{'worst':>8}")
 
     def show(what: str, times: list[float]) -> None:
+        times = times or [0]                # nobody had to
         print(f"{what:<30}{len(times):>7,}{sum(times) / len(times):>9.1f}{faster_than(times, 0.5):>8.1f}"
               f"{faster_than(times, 0.95):>8.1f}{max(times):>8.1f}")
     if given.popular:
         for what in took:
             show(f"  {what}", took[what])
         return
-    for what in [*SEARCHES, "item page", "My borrowing", "(request for later)", *CONFIRMATIONS, *AROUND[:len(AROUND) * given.screens]]:
+    for what in [*SEARCHES, "item page", "My borrowing", "(request for later)", "(cancel)", *CONFIRMATIONS, *AROUND[:len(AROUND) * given.screens]]:
         show(f"  {what}", took[what])
     for name, kinds, target in [("QR-03, every search", SEARCHES, 300), ("QR-04, every confirmation", CONFIRMATIONS, 500)]:
         times = [ms for what in kinds for ms in took[what]]

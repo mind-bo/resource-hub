@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from clock import Clock, to_utc
-from models import (MOST_WRONG_CODES, OPERATOR, PRODUCT, ActivityEntry, AvailabilityPeriod, CheckMoment,
+from models import (MOST_BORROWINGS, MOST_WRONG_CODES, OPERATOR, PRODUCT, ActivityEntry, AvailabilityPeriod, CheckMoment,
                     ConditionCheck, EndReason, FirstResult, Issue, IssueType, Item, ItemState, Loan,
                     LoanState, NotAllowed, NotFound, NotFree, NotUnderstood, PeriodKind, Refused,
                     Reservation, ReservationKind, ReservationState, WrongCode, overlaps)
@@ -42,6 +42,7 @@ class LendingDesk:
         self.told = 0                               # how many activity entries people were told about
         self.reminded: set[tuple[str, str]] = set() # which reminders were sent, about which record
         self.wake_at: datetime | None = None        # when to open this desk again, see next_moment
+        self.steps: dict[str, str] = {}             # how far the process of each reservation is, see workflow.py
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
@@ -63,6 +64,15 @@ class LendingDesk:
     @property
     def open_loan(self) -> Loan | None:
         return next((loan for loan in self.loans if loan.is_open()), None)
+
+    def is_open(self, r: Reservation) -> bool:
+        """An open borrowing: Confirmed, or collected and its loan not closed. Both together count as one."""
+        return r.state is ReservationState.CONFIRMED or bool(self.open_loan and self.open_loan.reservation_id == r.id)
+
+    @property
+    def places(self) -> set[str]:
+        """The places that the open borrowings of this item have."""
+        return {r.place for r in self.reservations if r.place and self.is_open(r)}
 
     @property
     def is_ready(self) -> bool:
@@ -240,7 +250,8 @@ class LendingDesk:
         self._note(now, actor, "requested", reservation.id)
         return reservation
 
-    def borrow_now(self, actor: str, end: datetime) -> Reservation:
+    def borrow_now(self, actor: str, end: datetime, place: str | None = "") -> Reservation:
+        """place: the one that was claimed for the borrower, or None if all three are in use. A desk cannot count over items."""
         now = self.apply_deadlines()
         self._check_can_borrow(actor)
         check_length(now, end)              # before a next free time of that length is offered
@@ -249,6 +260,7 @@ class LendingDesk:
         if not self.item.borrow_now:
             raise Refused(f"Borrow now is off for {self.item.display_code}. Use request.")
         self._check_available(now, end)
+        self._check_place(place, "You already have")
         reservation = Reservation(
             id=f"R-{len(self.reservations) + 1}",
             borrower_id=actor,
@@ -259,13 +271,14 @@ class LendingDesk:
             pickup_deadline=now + self.rules.pickup_window,
             pickup_code=self.new_code(),
             state=ReservationState.CONFIRMED,
+            place=place or None,
         )
         self.reservations.append(reservation)
         self._note(now, actor, "borrowed now", reservation.id)
         self._decline_overlapping(reservation, now)
         return reservation
 
-    def approve(self, actor: str, reservation_id: str) -> Reservation:
+    def approve(self, actor: str, reservation_id: str, place: str | None = "") -> Reservation:
         now = self.apply_deadlines()
         self._check_owner(actor, "approve a request")
         reservation = self.find_reservation(reservation_id)
@@ -275,8 +288,9 @@ class LendingDesk:
                 self._note(now, actor, "tried to approve, declined: slot taken", reservation.id)
                 return reservation
             self._check(self._why_damaged())
+            self._check_place(place, "The request stays Pending. The borrower already has")
         reservation.confirm(now)            # the last step that can refuse
-        reservation.pickup_code = self.new_code()
+        reservation.pickup_code, reservation.place = self.new_code(), place or None
         self._note(now, actor, "approved", reservation.id)
         self._decline_overlapping(reservation, now)
         return reservation
@@ -652,6 +666,10 @@ class LendingDesk:
     def _check(self, why_not: str | None) -> None:
         if why_not:
             raise Refused(why_not)
+
+    def _check_place(self, place: str | None, who_has: str) -> None:
+        if place is None:
+            raise Refused(f"{who_has} {MOST_BORROWINGS} open borrowings, the most at one time.")
 
     def _accessories_present(self, without: Sequence[str]) -> list[str]:
         for name in without:

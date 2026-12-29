@@ -540,6 +540,9 @@ def test_20_people_book_50_items_from_results_that_never_change(programs, record
         def shop(person):
             answers = []
             for n in range(50):
+                gate.wait(timeout=60)                       # all have asked. Whoever got it gives it back, for a member can have only three
+                if answers and answers[-1].status_code == 200:
+                    person.post(f"/api/items/{results[n - 1]['code']}/reservations/R-1/cancel")
                 if gate.wait(timeout=60) == 0:              # one of them, for all: whose own change is on its way gets no old answer
                     pass_on(catalog)
                 gate.wait(timeout=60)

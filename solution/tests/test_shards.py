@@ -49,6 +49,7 @@ def everything(shards) -> dict[str, list[str]]:
 # --- the "done when", first half: each booking uses one part only -------------------------------------------------
 
 def test_every_change_of_a_whole_loan_opens_one_transaction_in_one_shard(app, people, record_property):
+    """And since Challenge 18 one in people before it, to claim a place, or after it, to give the place back. Never both at once."""
     ana, ben, cal = people
     lend(ana, ben)
     ben.post("/api/items/EQ-1001/steps/claim")
@@ -59,14 +60,15 @@ def test_every_change_of_a_whole_loan_opens_one_transaction_in_one_shard(app, pe
     for line in map(json.loads, app.log.path.read_text().splitlines()):
         if line["event"] == "arrived" and line["method"] != "GET" and "/items/" in line["path"]:
             asked[line["id"]] = line["path"]
-        if line["event"] == "began" and line["id"] in asked:
-            began.setdefault(line["id"], []).append(line["database"])
+        if line["event"] in ("began", "saved") and line["id"] in asked:
+            began.setdefault(line["id"], []).append(line.get("database", "saved"))
     record_property("steps", len(asked))
-    record_property("transactions", sum(map(len, began.values())))
-    record_property("in the shard of the item", sum(where == ["shard 2" if "EQ-1001" in asked[id] else "shard 1"] for id, where in began.items()))
+    record_property("transactions", sum(where.count("saved") for where in began.values()))
+    record_property("in the shard of the item", sum(("shard 2" if "EQ-1001" in asked[id] else "shard 1") in where for id, where in began.items()))
     assert len(began) >= 8
     for id, path in asked.items():
-        assert began[id] == ["shard 2" if "EQ-1001" in path else "shard 1"], path
+        in_shard, in_people = ["shard 2" if "EQ-1001" in path else "shard 1", "saved"], ["people", "saved"]
+        assert began[id] == (in_people + in_shard if path.endswith("/approve") else in_shard + in_people if path.endswith("/acknowledge") else in_shard), path
 
 
 def test_a_booking_does_not_even_open_a_connection_to_the_other_shard(app, people, monkeypatch):

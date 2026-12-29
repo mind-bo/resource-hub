@@ -1,8 +1,10 @@
-"""Reads the topic and does one thing with each event. Two readers do two things, each at its own pace.
+"""Reads the topic and does one thing with each event. Three readers do three things, each at its own pace.
 
 python reader.py builder [--demo]         writes the views: ready lines for the lists, and the activity history
-python reader.py notifier [--demo]        tells people"""
+python reader.py notifier [--demo]        tells people
+python reader.py workflow [--demo]        moves the process of a reservation on"""
 import argparse
+import os
 import signal
 import threading
 from collections.abc import Callable
@@ -15,10 +17,12 @@ from builder import Builder, open_builder
 from database import Unreachable
 from events import Event
 from log import Log, note, note_failure, tracing
-from main import check_kind, clock_of, open_shards
+from main import CACHE_URL, check_kind, clock_of, make_catalog, open_shards, random_code
 from members import Members
 from notifier import Notifier
+from shared import Shared
 from topic import READERS, Topic, open_topic, understood
+from workflow import Workflow
 
 AT_ONCE = 500               # events
 
@@ -86,7 +90,7 @@ def main() -> None:
     except Unreachable as error:
         raise SystemExit(f"The database {error} does not answer.") from None
     with closing(shards):
-        check_kind(shards.people, given.demo)       # with the wrong clock, notices would have the wrong time
+        check_kind(shards.people, given.demo)       # with the wrong clock, notices would have the wrong time, and the workflow would end what is not due
         clock, topic, log = clock_of(shards.people, given.demo), open_topic(), Log(f"{given.reader}.log")
         print(f"ResourceHub, the reader {given.reader}, is at work.", flush=True)
         with suppress(KeyboardInterrupt):
@@ -96,6 +100,8 @@ def main() -> None:
                 with tracing(log):
                     fill(builder, topic, stopped)
                 take = builder.take
+            elif given.reader == "workflow":
+                take = Workflow(make_catalog(shards, clock, random_code, Shared(os.environ.get("CACHE_URL", CACHE_URL)))[0]).take
             else:
                 take = Notifier(Members(shards.people, clock), shards, clock).tell
             Reader(topic, given.reader, take, log).run(stopped)

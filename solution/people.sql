@@ -35,6 +35,17 @@ CREATE TABLE listing_keys (                     -- which number belongs to this 
     PRIMARY KEY (actor, key)
 );
 
+CREATE TABLE places (                           -- the open borrowings of each member, in all shards. Three at most, see places.py
+    item_id    INTEGER NOT NULL,
+    name       TEXT NOT NULL,                   -- who asked and the request key, so the same request has the same place
+    member_id  TEXT NOT NULL REFERENCES members,        -- the borrower
+    asked      TEXT NOT NULL,                   -- the request, word for word
+    ask_at     TIMESTAMPTZ NOT NULL,            -- when a worker asks the shard what became of it, by the clock of this database
+    PRIMARY KEY (item_id, name)
+);
+CREATE INDEX places_by_member ON places (member_id);
+CREATE INDEX places_by_time   ON places (ask_at);
+
 -- Only with --demo.
 CREATE TABLE demo_clock (id INTEGER PRIMARY KEY CHECK (id = 1), now TIMESTAMPTZ NOT NULL);      -- one row at most
 CREATE SEQUENCE demo_codes START 4821;          -- pickup codes must differ, and nobody goes by their order

@@ -63,6 +63,7 @@ def look(address: str, drills: list[str]) -> dict[str, list[float]]:
                seen=lambda: not ask(cal, f"/api/items/{drill}/free?start={EVENING['start']}&end={EVENING['end']}")["free"])
         change("search", ana, "PATCH", f"/api/items/{drill}", {"name": f"Drill {word}"},
                seen=lambda: [line["code"] for line in ask(cal, f"/api/items?name={word}")["lines"]] == [drill])
+        ben.ask("POST", f"{at}/{asked['id']}/cancel")            # he can have only three
         if ana.hasty + ben.hasty + cal.hasty:       # then we measured our own waiting
             raise SystemExit("We were refused as too fast. Start the copies with REQUEST_LIMIT=1000000 to measure.")
     return took

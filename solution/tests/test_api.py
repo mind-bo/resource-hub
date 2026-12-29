@@ -68,7 +68,7 @@ def test_everything_but_signing_in_needs_a_session(address, record_property):
     finally:
         record_property("routes", tried)
         record_property("answered 401", refused)
-    assert tried == 27
+    assert tried == 29
 
 
 # --- who sees what ----------------------------------------------------------------------------

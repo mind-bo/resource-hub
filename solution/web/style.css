@@ -93,6 +93,7 @@ summary{padding:10px 0;cursor:pointer}
 /* The number of a request: quiet, on a line of its own, and one press selects the whole of it. */
 .request{display:block;font-size:14px;font-weight:400}
 .request code{font:inherit;user-select:all}
+main>p+.empty{margin-top:28px}
 .empty{border:2px dashed var(--line);border-radius:var(--radius);padding:40px 24px;text-align:center}
 .empty p{margin:6px auto 18px}
 

@@ -66,6 +66,8 @@ def rows_of(desk: LendingDesk) -> Rows:
         rows["first_results", actor, key] = {"actor": actor, "key": key, "asked": first.asked} | to_row(first.answer)
     for type_, record in desk.reminded:
         rows["reminders_sent", type_, record] = {"type": type_, "record": record}
+    for reservation, step in desk.steps.items():
+        rows["processes", reservation] = {"id": reservation, "step": step}
     return rows
 
 
@@ -92,7 +94,7 @@ def load(db: Connection, code: str, clock: Clock, new_code: Callable[[], str], r
         setattr(desk, name, item[name])
     with db.pipeline():                     # send every question at once, and then read the answers
         found = {table: db.execute(f"SELECT * FROM {table} WHERE item_id = %s", (item["id"],))
-                 for table in (*RECORDS, "first_results", "reminders_sent")}
+                 for table in (*RECORDS, "first_results", "reminders_sent", "processes")}
         look = db.execute("SELECT due FROM jobs WHERE item_id = %s AND kind = 'look'", (item["id"],))
         found = {table: answer.fetchall() for table, answer in found.items()}
     desk.wake_at = next((job["due"] for job in look), None)
@@ -103,6 +105,7 @@ def load(db: Connection, code: str, clock: Clock, new_code: Callable[[], str], r
         desk.first_results[row["actor"], row["key"]] = FirstResult(row["asked"], Answer(row["status"], row["body"]))
     for row in found["reminders_sent"]:
         desk.reminded.add((row["type"], row["record"]))
+    desk.steps = {row["id"]: row["step"] for row in found["processes"]}
     return desk, item["id"]
 
 

@@ -28,11 +28,12 @@ from gather import AllLists, Found, Gathered
 from lists import Filters, Page
 from log import Log, mark, note, note_failure
 from members import Members
-from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
+from models import (MOST_BORROWINGS, OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
                     Reservation, ReservationKind, ReservationState, TooBusy, TooManyTries, TooOften)
 from notifications import Notifications
 from read_views import first_fit, free_periods
 from sessions import SESSION_LENGTH, Sessions
+from storage import item_number
 from text import show_next
 from tracing import Tracing
 from views import STRANGER, Views
@@ -169,8 +170,7 @@ ITEM_STEPS: dict[str, Callable[[LendingDesk, str], None]] = {
     "claim": LendingDesk.claim_return,
     "acknowledge": LendingDesk.acknowledge_return,
 }
-RESERVATION_STEPS = {"approve": LendingDesk.approve, "decline": LendingDesk.decline,
-                     "withdraw": LendingDesk.withdraw, "cancel": LendingDesk.cancel}
+RESERVATION_STEPS = {"decline": LendingDesk.decline, "withdraw": LendingDesk.withdraw, "cancel": LendingDesk.cancel}
 REPORTS = {"dispute": LendingDesk.dispute_return, "damage": LendingDesk.report_damage,
            "missing": LendingDesk.report_missing}
 
@@ -233,6 +233,10 @@ def mind_the_gap(response: Response, found: Gathered | Found) -> None:
         response.headers[PARTIAL] = "yes"
 
 
+def asked(change: Change, body: Body | None) -> str:
+    return f"{change.what} {body.model_dump_json() if body else ''}"
+
+
 def shown(page: Page, line: Callable[[Any], dict]) -> dict:
     return {"lines": [line(row) for row in page.lines], "next": page.next}
 
@@ -286,10 +290,8 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     MemberChange = Annotated[Change, Depends(change)]
     OperatorChange = Annotated[Change, Depends(operator_change)]
 
-    def decide(change: Change, code: str, body: Body | None, act: Callable[[LendingDesk], Any]) -> Response:
+    def decide(change: Change, code: str, body: Body | None, act: Callable[[LendingDesk], Any], place: str | None = None) -> Response:
         """One change to one item. The key, the decision and its answer share one transaction."""
-        asked = f"{change.what} {body.model_dump_json() if body else ''}"
-
         def answer() -> Answer:
             try:
                 result = act(desk)
@@ -303,8 +305,15 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
         with catalog.desk(code, change.who) as desk:
             note("key", mark=mark(change.who, change.key), repeated=(change.who, change.key) in desk.first_results)
-            first = desk.once(change.who, change.key, asked, answer)
+            first = desk.once(change.who, change.key, asked(change, body), answer)
+        if place and place not in desk.places:      # it was not needed after all
+            catalog.give_back(item_number(code), [place])
         return send(first)                  # the with block has ended, so everything is saved
+
+    def confirm(change: Change, code: str, body: Body | None, borrower: str | None, act: Callable[[LendingDesk, str | None], Any]) -> Response:
+        """A change that may confirm a reservation. First a place for the borrower, in people. Then the decision, in the shard."""
+        place = borrower and catalog.places.claim(borrower, item_number(code), f"{change.who} {change.key}", asked(change, body))
+        return decide(change, code, body, lambda desk: act(desk, place), place)
 
     def each_desk(codes: list[str], look: Callable[[LendingDesk], Any]) -> list:
         """Look at these items in turn, and keep what look finds."""
@@ -428,6 +437,10 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
         mind_the_gap(response, found)
         return found.lines
 
+    @app.get("/api/places")
+    def used_places(who: Who) -> dict:
+        return {"used": catalog.places.used(who), "most": MOST_BORROWINGS}
+
     @app.get("/api/equipment")
     def equipment(who: Who, response: Response, after: After = None) -> dict:
         found = lists.equipment(who, after, lambda codes: each_desk(codes, lambda desk: show.equipment(desk, who)))
@@ -494,12 +507,15 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
     @app.post("/api/items/{code}/reservations")
     def reserve(change: MemberChange, code: str, body: NewReservation) -> Response:
-        def act(desk: LendingDesk) -> Reservation:
-            start, end = read_period(desk, body.start, body.end)
-            if body.kind is ReservationKind.BORROW_NOW:
-                return desk.borrow_now(change.who, end)
-            return desk.request_later(change.who, start, end)
-        return decide(change, code, body, act)
+        if body.kind is ReservationKind.BOOK_FOR_LATER:             # holds nothing, so it needs no place
+            return decide(change, code, body, lambda desk: desk.request_later(change.who, *read_period(desk, body.start, body.end)))
+        catalog.must_exist(code)
+        return confirm(change, code, body, change.who, lambda desk, place: desk.borrow_now(change.who, read_period(desk, None, body.end)[1], place))
+
+    @app.post("/api/items/{code}/reservations/{reservation_id}/approve")
+    def approve(change: MemberChange, code: str, reservation_id: str) -> Response:
+        borrower = catalog.waiting(code, reservation_id, owner=change.who)
+        return confirm(change, code, None, borrower, lambda desk, place: desk.approve(change.who, reservation_id, place))
 
     @app.post("/api/items/{code}/reservations/{reservation_id}/handover")
     def hand_over(change: MemberChange, code: str, reservation_id: str, body: Handover) -> Response:

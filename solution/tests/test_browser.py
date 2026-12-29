@@ -15,6 +15,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 import explain
+from database import Unreachable
 from events import Event
 from helpers import in_shards, notifier_of, open_database, pass_on, urls_of, work_off, worker_of
 from main import DEMO_PASSWORD
@@ -263,6 +264,8 @@ def test_every_screen_is_usable(open_browser, people, size, record_property):   
     for screen in [*SCREENS, "reserve/EQ-1002/now"]:            # Ana cannot reserve her own drill, so also Ben's tent
         show(page, screen)
         assert "No answer" not in page.locator("main").inner_text()
+        if screen in ("borrowing", "reserve/EQ-1002/now"):
+            expect(page.get_by_text(re.compile("1 of 3 places used|2 of 3 places free"))).to_be_visible()
         measure(screen)
         if screen != "reserve/EQ-1001":                         # the picture of Reserve is the one that can be used
             shot(page, f"{screen.split('/')[0]}-{name}")
@@ -1202,7 +1205,7 @@ def test_how_often_each_screen_asks(open_browser, app, people, record_property):
     page.locator("main:not([aria-busy]) h1").wait_for()
     now("opening the page", "GET me", "GET items")
     show(page, "borrowing")
-    now("My borrowing", "GET borrowing")
+    now("My borrowing", "GET borrowing", "GET places")
     show(page, "explore")
     now("Explore", "GET items")
     fill(page, "Search", name="tent")
@@ -1231,7 +1234,7 @@ def test_how_often_each_screen_asks(open_browser, app, people, record_property):
             ("pickup/EQ-1001", "Pickup and return, something open", "GET items/EQ-1001"),
             ("pickup/EQ-1002", "Pickup and return, nothing ever", "GET items/EQ-1002", "GET items/EQ-1002/activity"),
             (f"pickup/{given_up}", "Pickup and return, something ended", f"GET items/{given_up}", f"GET items/{given_up}/activity", "GET past"),
-            ("reserve/EQ-1001", "Reserve", "GET items/EQ-1001")]:
+            ("reserve/EQ-1001", "Reserve", "GET items/EQ-1001", "GET places")]:
         show(page, screen)
         now(name, *expected)
 
@@ -1242,9 +1245,16 @@ def test_how_often_each_screen_asks(open_browser, app, people, record_property):
     now("Reserve, three quick changes", "GET items/EQ-1001/free")
     page.get_by_role("button", name="Send request").evaluate("button => { button.click(); button.click(); }")
     says(page, "Request sent.")
-    now("Send request, pressed twice", "POST items/EQ-1001/reservations", "GET borrowing")
+    now("Send request, pressed twice", "POST items/EQ-1001/reservations", "GET borrowing", "GET places")
     press(page, "+10 minutes")
-    now("the demo bar", "GET borrowing")
+    now("the demo bar", "GET borrowing", "GET places")
+    tent = open_now(ana)
+    now_form(page, tent, "17:00")
+    asked.clear()
+    page.route("**/reservations", lambda route: route.fulfill(status=409, json={"refused": "No."}))
+    press(page, "Borrow now")
+    says(page, "Not borrowed. No.")
+    now("Borrow now, refused", f"POST items/{tent}/reservations", "GET places")
     for r in ("R-1", "R-2"):
         assert ana.post(f"/api/items/EQ-1001/reservations/{r}/decline").status_code == 200
     pass_on(app.state.catalog)
@@ -1272,6 +1282,237 @@ def test_how_often_each_screen_asks(open_browser, app, people, record_property):
     seen.append(f"the count, in 30 seconds of a hidden tab: {len(counted) - 3}")
     assert len(counted) == 3 and asked == []
     record_property("requests", "; ".join(seen))
+    assert page.problems == []
+
+
+# --- the three places --------------------------------------------------------------------------
+
+FULL = "You already have 3 open borrowings, the most at one time."
+USES_ONE = "Until this is settled, it uses one of your three places."
+STOPPED = "ResourceHub stopped in the middle of this, and nothing was booked. Try again."
+
+
+def open_now(ana) -> str:
+    """A new item of Ana's that can be borrowed at once, until Saturday evening. Returns its code."""
+    [code] = list_items(ana, 1)
+    ana.post(f"/api/items/{code}/windows", {"start": "2027-01-08T08:00", "end": "2027-01-09T20:00"})
+    assert ana.post(f"/api/items/{code}/steps/borrow-now-on").status_code == 200
+    return code
+
+
+def borrow_all(ana, ben) -> list[str]:
+    """Ben uses his three places. Returns the codes."""
+    codes = [open_now(ana) for _ in range(3)]
+    for code in codes:
+        assert ben.post(f"/api/items/{code}/reservations", {"kind": "Borrow now", "end": "2027-01-08T18:00"}).status_code == 200
+    return codes
+
+
+def test_the_fourth_borrowing_on_the_page(open_browser, people, record_property):
+    """Both buttons are always on. A request needs no place, and only the server knows if one is free."""
+    ana, ben, cal = people
+    borrow_all(ana, ben)
+    code, page = open_now(ana), open_browser("ben", viewport=PHONE)
+    show(page, "borrowing")
+    line = page.get_by_text(re.compile("places used"))
+    expect(line).to_have_text("3 of 3 places used. A confirmed reservation or an open loan uses one. A request uses none.")
+    record_property("My borrowing", line.inner_text())
+
+    now_form(page, code, "12:00")
+    later, now = (page.locator("form").filter(has=page.get_by_role("button", name=name)) for name in ("Send request", "Borrow now"))
+    expect(now.locator(".msg.info")).to_have_text("All your places are in use. Return an item or cancel a reservation first. My borrowing")
+    expect(later.locator(".msg.info")).to_have_text("You have 3 open borrowings. The owner can approve this only after one of them is closed.")
+    expect(page.get_by_text("You have 0 of 3 places free. A request uses none until the owner approves it.")).to_be_visible()
+    for form in (later, now):
+        expect(form.get_by_role("button").first).to_be_enabled()
+    press(page, "Borrow now")
+    says(page, f"^Not borrowed. {FULL} Go to My borrowing Request [0-9a-f]{{16}}$")
+    record_property("Borrow now", words(page))
+    assert [now.locator(f"[name={name}]").input_value() for name in ("day", "end")] == ["2027-01-09", "12:00"]
+    assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
+    shot(page, "limit-borrow-now-phone")
+    page.locator("#message").get_by_role("link", name="Go to My borrowing").click()
+    expect(page.get_by_role("heading", name="My borrowing")).to_be_visible()
+
+    show(page, f"reserve/{code}")
+    choose(page, "Saturday, January 9", "14:00", "17:00")
+    expect(later.get_by_text("Free for this whole time.")).to_be_visible()
+    shot(page, "limit-request-phone")
+    press(page, "Send request")
+    says(page, "Request sent. R-1 is Pending")
+    record_property("the request", words(page))
+    expect(line).to_contain_text("3 of 3 places used.")         # and it uses none
+    page.get_by_role("button", name="Cancel reservation").first.click()
+    agree(page, "Cancel reservation")
+    says(page, "is Cancelled")
+    expect(line).to_contain_text("2 of 3 places used.")
+    record_property("after one is given back", line.inner_text().split(". ")[0])
+
+    now_form(page, code, "12:00")
+    expect(page.get_by_text("You have 1 of 3 places free.")).to_be_visible()
+    expect(now.locator(".msg.info")).to_have_count(0)
+    page.route("**/reservations", lambda route: route.fulfill(status=409, json={"refused": STOPPED}))
+    press(page, "Borrow now")
+    says(page, f"^Not borrowed. {STOPPED}$|^Not borrowed. {STOPPED} Request")
+    expect(page.locator("#message a")).to_have_count(0)         # it had nothing to do with the places
+    page.unroute("**/reservations")
+    press(page, "Borrow now")
+    says(page, "R-2 is Confirmed")
+    expect(line).to_contain_text("3 of 3 places used.")
+    assert page.problems == []
+
+
+def test_a_place_goes_and_comes_while_reserve_is_open(open_browser, people):
+    """What the page said when it was opened may be over. After a refusal it says what is true now."""
+    ana, ben, cal = people
+    first, *_ = borrow_all(ana, ben)
+    ben.post(f"/api/items/{first}/reservations/R-1/cancel")
+    code, page = open_now(ana), open_browser("ben", viewport=PHONE)
+    now_form(page, code, "12:00")
+    expect(page.get_by_text("You have 1 of 3 places free.")).to_be_visible()
+    other = open_now(ana)
+    ben.post(f"/api/items/{other}/reservations", {"kind": "Borrow now", "end": "2027-01-08T18:00"})      # at another device
+    press(page, "Borrow now")
+    says(page, f"Not borrowed. {FULL} Go to My borrowing")
+    expect(page.get_by_text("You have 0 of 3 places free.")).to_be_visible()
+    expect(page.locator("form .msg.info")).to_have_count(2)
+    ben.post(f"/api/items/{other}/reservations/R-1/cancel")
+    press(page, "Borrow now")                                   # the page says that all are in use, and does not stand in the way
+    says(page, "R-1 is Confirmed")
+    assert page.problems == []
+
+
+def test_an_approval_at_the_limit_leaves_the_request(open_browser, people, record_property):
+    """The number is Ben's own matter, so Ana hears of it only when she approves."""
+    ana, ben, cal = people
+    first, *_ = borrow_all(ana, ben)
+    r = ben.post(f"/api/items/{open_now(ana)}/reservations", SLOT).json()
+    page = open_browser("ana", viewport=PHONE)
+    visit(page, "Incoming requests")
+    row = page.locator(ROWS)
+    expect(row).to_have_count(1)
+    before = row.inner_text()
+    assert not re.search("place|borrowing", page.locator("main").inner_text(), re.I)
+    press(page, "Approve")
+    says(page, "^Not approved. The request stays Pending. The borrower already has 3 open borrowings, the most at one time. Request [0-9a-f]{16}$")
+    record_property("Ana reads", words(page))
+    expect(page.locator("#message .msg")).to_have_class("msg bad")
+    assert row.inner_text() == before and "Pending" in before and "Answer by" in before
+    for name in ("Approve", "Decline"):
+        expect(row.get_by_role("button", name=name, exact=True)).to_be_enabled()
+    assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
+    shot(page, "limit-approve-phone")
+    ben.post(f"/api/items/{first}/reservations/R-1/cancel")
+    press(page, "Approve")
+    says(page, f"Approved. {r['id']} is Confirmed.")
+    record_property("after one is given back", words(page))
+    expect(page.get_by_role("heading", name="Nobody is waiting for an answer")).to_be_visible()
+    assert page.problems == []
+
+
+def test_places_free_before_and_after_a_loan(open_browser, people, record_property):
+    """One loan goes to the operator, another one is lost. Only the borrower reads about places."""
+    ana, ben, cal = people
+    pages = page, owner = open_browser("ben", viewport=PHONE), open_browser("ana", viewport=PHONE)
+
+    def reads(state, code, *sentences) -> None:
+        for one in pages:
+            show(one, "explore")
+            show(one, f"pickup/{code}")
+        said = page.locator("main .box.strong").first.inner_text()
+        for sentence in sentences:
+            assert sentence in said, state
+        about = [sentence for sentence in (USES_ONE, "Your place is free.") if sentence in page.locator("main").inner_text()]
+        assert len(about) == len(sentences), state
+        record_property(state, " ".join(about) or "nothing about places")
+        assert not re.search(r"\bplaces?\b", owner.locator("main").inner_text(), re.I), state
+
+    def used(number) -> None:
+        show(page, "explore")
+        show(page, "borrowing")
+        expect(page.get_by_text(f"{number} of 3 places used.")).to_be_visible()
+    used(0)
+    expect(page.get_by_role("heading", name="Nothing is open")).to_be_visible()
+    line, box = page.locator("main > p").bounding_box(), page.locator("main > .empty").bounding_box()
+    assert box["y"] - line["y"] - line["height"] >= 16, "The sentence about the places touches the box below it"
+    ben.post("/api/items/EQ-1001/reservations", SLOT)
+    used(0)
+    ana.post("/api/items/EQ-1001/reservations/R-1/approve")
+    reads("Confirmed", "EQ-1001"), used(1)
+    ana.wait(28 * 60)
+    ana.post("/api/items/EQ-1001/reservations/R-1/handover", {"code": "4821", "condition": "Good"})
+    reads("Active", "EQ-1001"), used(1)
+    ben.post("/api/items/EQ-1001/steps/claim")
+    reads("Return claimed", "EQ-1001"), used(1)
+    ana.post("/api/items/EQ-1001/reports/dispute", {"account": "It is not here"})
+    reads("Disputed", "EQ-1001", USES_ONE), used(1)
+    operator = Person(ana.web.base_url)
+    operator.web.headers["authorization"] = "Bearer op"
+    assert operator.post("/api/items/EQ-1001/settlement", {"came_back": True}).status_code == 200
+    reads("Returned", "EQ-1001", "The loan is closed. Your place is free."), used(0)
+
+    code = open_now(ana)
+    r = ben.post(f"/api/items/{code}/reservations", {"kind": "Borrow now", "end": "2027-01-09T18:00"}).json()
+    ana.post(f"/api/items/{code}/reservations/{r['id']}/handover", {"code": r["pickup_code"], "condition": "Good"})
+    ben.post(f"/api/items/{code}/reports/missing", {"account": "I lost it"})
+    reads("Missing", code, USES_ONE), used(1)
+    ana.post(f"/api/items/{code}/steps/confirm-loss")
+    reads("Lost", code, "The loan is closed. Your place is free."), used(0)
+    assert page.problems == owner.problems == []
+
+
+@pytest.mark.parametrize("fault", ["refused", "no answer"])
+def test_the_page_works_without_the_number_of_places(open_browser, app, people, monkeypatch, fault, record_property):
+    """The number is an extra. Without it no line and no message stands there, and everything works."""
+    ana, ben, cal = people
+    first, *_ = borrow_all(ana, ben)
+    code, page = open_now(ana), open_browser("ben", viewport=PHONE)
+    if fault == "refused":
+        def away(*_):
+            raise Unreachable("people")
+        monkeypatch.setattr(app.state.catalog.places, "used", away)
+        assert ben.get("/api/places").status_code == 503
+    else:
+        page.route("**/api/places", lambda route: route.abort())
+
+    def without() -> None:
+        expect(page.locator("main .msg.info, main .msg.warn, main .msg.bad, #message .msg.warn")).to_have_count(0)
+        assert not re.search(r"\bplaces?\b", page.locator("main").inner_text())
+    show(page, "borrowing")
+    expect(page.locator(ROWS)).to_have_count(3)
+    without()
+    show(page, f"reserve/{code}")
+    without()
+    choose(page, "Saturday, January 9", "14:00", "17:00")
+    press(page, "Send request")
+    says(page, "Request sent. R-1 is Pending")
+    without()
+    now_form(page, code, "12:00")
+    without()
+    press(page, "Borrow now")
+    says(page, f"^Not borrowed. {FULL} Request [0-9a-f]{{16}}$")          # nobody can say if it is because of the places, so there is no link
+    record_property("Borrow now", words(page))
+    ben.post(f"/api/items/{first}/reservations/R-1/cancel")
+    press(page, "Borrow now")
+    says(page, "R-2 is Confirmed")
+    without()
+    assert page.problems == []
+
+
+def test_more_than_three_from_before(open_browser, app, people):
+    """Ben had four before there was a limit. Two have to be closed until one more can be confirmed."""
+    ana, ben, cal = people
+    borrow_all(ana, ben)
+    with app.state.catalog.desk(open_now(ana)) as desk:
+        desk.borrow_now("M-102", desk.clock.now() + timedelta(hours=8))
+    work_off(worker_of(app.state.catalog))
+    pass_on(app.state.catalog)
+    page = open_browser("ben", viewport=PHONE)
+    show(page, "borrowing")
+    expect(page.get_by_text("4 of 3 places used.")).to_be_visible()
+    show(page, f"reserve/{open_now(ana)}")
+    expect(page.get_by_text("You have 0 of 3 places free.")).to_be_visible()
+    expect(page.get_by_text("You have 4 open borrowings. The owner can approve this only after 2 of them are closed.")).to_be_visible()
     assert page.problems == []
 
 
@@ -1742,8 +1983,6 @@ def test_only_a_list_that_lacks_something_says_so(open_browser, app, people, rec
             assert not NOTHING.search(said) and "did not load" not in said, screen
             if screen in lists:
                 expect(page.locator("main")).to_contain_text(lists[screen] or "Nothing to show right now")
-            if screen == "explore":
-                shot(page, "list-lacks-items-phone")
             if screen == "borrowing":
                 record_property("Ben reads on My borrowing", page.locator("main .empty").inner_text().replace("\n", " "))
         record_property("is the note there?", "; ".join(f"{screen}: {yes_or_no}" for screen, yes_or_no in seen.items()))
@@ -1808,7 +2047,6 @@ def test_a_reservation_without_its_code_says_so(open_browser, app, people, recor
         expect(page.locator("#partial")).to_have_text(LACKS)
         assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
         record_property("the row", drill.locator(".msg").inner_text().replace("\n", " "))
-        shot(page, "code-not-reached-phone")
     drill.get_by_role("button", name="Try again").click()
     expect(drill.locator(".bigcode")).to_have_text("4822")
     expect(drill).to_contain_text("12 Example Street, Ann Arbor")
@@ -1879,8 +2117,6 @@ def test_explore_shows_seven_days(open_browser, app, people, size, record_proper
     record_property("questions for the list without a strip", paths.count("items"))
     assert paths.count("items") == 1 and not [path for path in paths if path.startswith("items/")]
     fits()
-    if size == PHONE:
-        shot(page, "explore-without-strip-phone")
     assert page.problems == []
 
 
@@ -2531,6 +2767,22 @@ def list_in_state(ana, ben, state):
     return code
 
 
+def finish(ana, ben, code) -> None:
+    """Ends what Ben has open there. A member can have only three, and some tests need more."""
+    at = f"/api/items/{code}"
+    for r in ben.item(code)["reservations"]:
+        if r["state"] == "Confirmed":
+            assert ben.post(f"{at}/reservations/{r['id']}/cancel").status_code == 200
+    if loan := ben.item(code)["loan"]:
+        if loan["state"] == "Disputed":
+            operator = Person(ana.web.base_url)
+            operator.web.headers["authorization"] = "Bearer op"
+            answer = operator.post(f"{at}/settlement", {"came_back": True})
+        else:
+            answer = ana.post(f"{at}/steps/{'found' if ana.item(code)['state'] == 'Missing' else 'acknowledge'}")
+        assert answer.status_code == 200
+
+
 OFFERED = {"In service": ["Send to maintenance", "Retire item"], "Paused": ["Send to maintenance", "Retire item"],
            "Maintenance": ["Mark as repaired", "Beyond repair: retire"], "On loan": [], "Return claimed": [],
            "Awaiting inspection": [], "Missing": [], "Missing on loan": [], "Retired": []}
@@ -2605,6 +2857,7 @@ def test_pickup_and_return_offers_what_is_possible(open_browser, people, state):
             if (question := page.get_by_role("alertdialog")).count():
                 question.get_by_role("button").last.click()
             expect(page.locator("#message .msg.ok")).to_be_visible()
+            finish(ana, ben, code)
         assert page.problems == []
 
 

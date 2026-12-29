@@ -6,7 +6,7 @@ import re
 import pytest
 
 from clock import TestClock
-from helpers import ALL_COMMANDS, BORROWER, FRIDAY_10AM, OTHER, OWNER, at, bare_desk, in_shards, new_desk, work_off, worker_of
+from helpers import ALL_COMMANDS, BORROWER, FRIDAY_10AM, OTHER, OWNER, at, bare_desk, in_shards, new_desk, pass_on, work_off, worker_of
 from members import Members
 from models import Refused
 from events import KINDS, Event, Kind, kind_of, since
@@ -203,6 +203,7 @@ def test_reminders_come_without_a_visitor(app, people, record_property):
     """The gap of Challenge 4: time passes, nobody opens the item, and Ben is reminded all the same."""
     ana, ben, cal = people
     book(ana, ben)
+    pass_on(app.state.catalog)                                  # the workflow looks at the item once now, and has no reason to do it later
     app.state.catalog.clock.advance(at(9, 13) - at(8, 10))
     assert reminders(ben) == []
     work_off(worker_of(app.state.catalog))

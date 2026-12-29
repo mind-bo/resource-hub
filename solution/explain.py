@@ -83,6 +83,16 @@ def step(line: dict) -> str:
             return "the mail server has the letter"
         case {"event": "views", "ready": ready}:
             return "the views had it ready" if ready else "the views are away, or miss something that this member did or that time changed, so ask the shards"
+        case {"event": "place", "claimed": claimed, "others": others}:
+            return f"the borrower has {others} other places in use, " + ("so claimed one" if claimed else "so there is none left")
+        case {"event": "given-back", "places": count}:
+            return f"gave {count} place{'s' * (count != 1)} back" if count else "the place was given back before"
+        case {"event": "not-given-back"}:
+            return "could not give the place back, so the workflow does it later"
+        case {"event": "advanced", "item": item, "steps": steps}:
+            return f"the processes of {item}: " + ", ".join(step + (f" ({count})" if count > 1 else "") for step, count in steps.items())
+        case {"event": "settled", "item": item, "in_use": in_use}:
+            return f"asked {item} about a place: " + ("an open borrowing has it" if in_use else "nobody has it, and nobody can take it any more")
         case {"event": "announced", "database": database, "events": count}:
             return f"sent {count} event{'s' * (count != 1)} of {database} to Kafka, and noted that they are out"
         case {"event": "built", "items": count, "new": new}:
@@ -107,11 +117,13 @@ def in_short(lines: list[dict], log: list[dict]) -> list[str]:
     by = {line["event"]: line for line in lines}
     if [line["event"] for line in lines].count("arrived") > 1:
         return ["Several requests came with this ID, so their lines are mixed. Our own pages never do that."]
+    if "settled" in by:
+        return ["That place is in order."]
     if "taken" in by:
         return [f"The job failed: {by['failed']['error']}. It is tried again later, see python jobs.py." if "failed" in by else
                 "The job is done." if "saved" in by else
                 "It has no end here. The worker stopped, is still busy, or found that another one has the job."]
-    if by.keys() & {"announced", "noted", "told", "not-understood", "skipped"}:
+    if by.keys() & {"announced", "noted", "told", "not-understood", "skipped", "advanced"}:
         return ["Some events were left out, see above." if by.keys() & {"not-understood", "skipped"} else
                 "It failed on the way and went on after a pause." if "failed" in by else "These events are done."]
     end, wrote = by.get("answered"), by.get("saved", {}).get("rows", 0)

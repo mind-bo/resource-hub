@@ -242,8 +242,11 @@ def test_confirming_stays_quick_while_many_search(slow, record_property):
     threads, seen = crowd(cal, 60, 6)
     time.sleep(0.5)
     longest = longest_confirmation(ana, ben)
-    began = time.monotonic()
-    answer = ben.web.get("/api/items?name=tent")
+    for _ in range(5):                                      # a place may just be free, and then he waits a second for nothing
+        began = time.monotonic()
+        answer = ben.web.get("/api/items?name=tent")
+        if "Many people" in answer.text:
+            break
     assert (answer.status_code, answer.json()["refused"]) == (503, "Many people are searching at this moment. Try again in a few seconds.")
     assert time.monotonic() - began < 0.5
     assert ben.get("/api/borrowing").status_code == 200     # what belongs to a loan is not in that share

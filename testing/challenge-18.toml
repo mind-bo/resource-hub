@@ -1,4 +1,4 @@
-title = "Challenge 17, ready-made views"
+title = "Challenge 18, one process for each reservation, and three places for each member"
 
 [groups.lists]
 files = ["test_lists.py"]
@@ -14,6 +14,14 @@ needs = ["docker"]
 
 [groups.views]
 files = ["test_views.py"]
+needs = ["docker"]
+
+[groups.places]
+files = ["test_places.py"]
+needs = ["docker"]
+
+[groups.workflow]
+files = ["test_workflow.py"]
 needs = ["docker"]
 
 [groups.browser]
@@ -32,6 +40,116 @@ needs = ["docker"]
 files = ["test_container.py"]
 needs = ["docker", "chrome"]
 alone = true
+
+[[checks]]
+name = "Stopped at every step"
+test = "test_workflow.py::test_stopped_once_at_every_point_of_the_story"
+done = "Five stories of a loan: in time, late, missed, lost, and taken back. In each run a program was stopped once, at the start or around the commit of a transaction that saves something, and another one went on. At the end everything was compared with a run without a stop."
+expected = "Records, history, reminders, processes and places are the same each time. Ends that differed are 0."
+
+[[checks]]
+name = "Random stops"
+test = "test_workflow.py::test_random_loans_and_programs_that_stop_again_and_again"
+done = "Ten times, two people borrowed six items for about a week, in every way there is. About every fiftieth step a program ended in the middle."
+expected = "Every process is finished, no place is left over, and no reminder came twice."
+
+[[checks]]
+name = "A booking that is killed or frozen"
+test = "test_places.py::test_a_copy_stops_at_every_point_of_a_booking"
+done = "Ben had two open borrowings. A copy was killed or frozen before each statement and around each commit of his third, of an approval, of a refusal, and of a cancellation. After half a minute he borrowed as much as he could, and the frozen copy woke up."
+expected = "He gets as far as three, and never has four. Every place belongs to an open borrowing."
+
+[[checks]]
+name = "Twenty phones"
+test = "test_places.py::test_twenty_devices_of_one_member_race_for_places"
+done = "Ben borrowed six drills with twenty phones at once, 1,000 times, while the buckets of the drills moved between the shards."
+expected = "Never more than three in a round."
+
+[[checks]]
+name = "A move that broke off"
+test = "test_places.py::test_a_move_that_broke_off_hides_a_borrowing_until_somebody_finishes_it"
+done = "A drill that Ben had borrowed moved to the other shard, and the move broke off between giving it away and taking it."
+expected = "Until the move is finished, one of the three is in no shard. It keeps its place, and a fourth is refused."
+
+[[checks]]
+name = "Everything is killed in containers"
+test = "test_container.py::test_nobody_gets_a_fourth_and_no_place_is_lost_whatever_is_killed"
+done = "Ten people grabbed five drills each at the same moment, eight times. They lent one to the end and gave the others back. Meanwhile each program and each database was killed at least once and started again."
+expected = "Nobody has more than three. At the end every process of theirs is finished, and no place is left over."
+
+[[checks]]
+name = "One loan on the clock"
+test = "test_workflow.py::test_one_loan_on_the_clock"
+done = "One loan from the request on Friday, 10 AM, to the return on Saturday. After each step the process was read. The times are day and hour."
+expected = "Five steps, each at its time, and three reminders: pickup is near for both, and return is due soon for the borrower."
+
+[[checks]]
+name = "A late return that nobody answers"
+test = "test_workflow.py::test_a_late_return_that_nobody_answers"
+done = "The drill was due on Saturday, 5 PM. The borrower said two hours later that it is back, and the owner never answered. An operator settled it on the fourth day."
+expected = "Both are told that it is overdue, and the owner is reminded after 24 hours. After 48 hours the product makes it Disputed."
+
+[[checks]]
+name = "The process without Kafka"
+test = "test_workflow.py::test_without_kafka_every_story_goes_on_in_time"
+done = "No event came through. One reservation was requested before that and approved after it. Another one was requested, approved, collected and not brought back. Only the workers were there."
+expected = "All seven reminders at their time, and both processes at the right step."
+
+[[checks]]
+name = "Woken for nothing"
+test = "test_workflow.py::test_events_twice_late_and_in_any_order_change_nothing"
+done = "A story was over. Then the process of each item was woken three more times."
+expected = "Nothing changes."
+
+[[checks]]
+name = "Deadlines without any program"
+test = "test_workflow.py::test_deadlines_need_no_process"
+done = "No reader and no worker ran. The time to collect the drill passed, and Ana tried to hand it over."
+expected = "She is refused, the reservation is Expired, and the borrower's place is free."
+
+[[checks]]
+name = "people is away when a place should go back"
+test = "test_workflow.py::test_people_is_away_when_a_place_should_go_back"
+done = "The pickup was missed while people took no change. A worker and the workflow came. Then people was back."
+expected = "The reservation is Expired at once. The process stays at its last step until the place is back."
+
+[[checks]]
+name = "The data of Challenge 17"
+test = "test_workflow.py::test_databases_of_challenge_17_get_places_and_processes"
+done = "Ben had four open borrowings from before the rule. The tool ran twice, and then he tried to borrow one more."
+expected = "He keeps the four. Before two are left he gets no new one."
+
+[[checks]]
+name = "The tool finds what is wrong"
+test = "test_places.py::test_the_tool_finds_what_is_wrong_and_mends_it"
+done = "One place was taken away by hand and one was added that nobody uses. The tool looked, mended, and looked again."
+expected = "It names both, and afterwards nothing."
+
+[[checks]]
+name = "What a person reads: the fourth borrowing"
+test = "test_browser.py::test_the_fourth_borrowing_on_the_page"
+done = "In Chrome at 390 px. Ben had three open borrowings. He pressed Borrow now, went to My borrowing, sent a request for later, and cancelled a reservation. Then he pressed Borrow now again."
+expected = "Both buttons are always on. Borrow now is refused with a link to My borrowing, and the times stay in the form. The request is Pending. After the cancellation 2 of 3 places are used, and Borrow now works."
+pictures = ["limit-borrow-now-phone", "limit-request-phone"]
+
+[[checks]]
+name = "What a person reads: an approval at the limit"
+test = "test_browser.py::test_an_approval_at_the_limit_leaves_the_request"
+done = "In Chrome at 390 px. Ben had three open borrowings and one request. Ana approved it. Then Ben cancelled one, and she pressed the same button again."
+expected = "Ana reads nothing about Ben's places before she presses. The request stays where it is, with Approve, Decline and its deadline. The second press confirms it."
+pictures = ["limit-approve-phone"]
+
+[[checks]]
+name = "What a person reads: places before and after a loan"
+test = "test_browser.py::test_places_free_before_and_after_a_loan"
+done = "In Chrome at 390 px. One loan was disputed and settled by the operator, and another one was reported missing and lost. Ben and Ana opened Pickup and return at each state."
+expected = "Ben reads that a place is in use until this is settled, and later that it is free. Ana reads nothing about places."
+
+[[checks]]
+name = "Without the number of places"
+test = "test_browser.py::test_the_page_works_without_the_number_of_places"
+done = "In Chrome at 390 px. The question for the places was refused with 503, or had no answer. Ben opened My borrowing and Reserve, sent a request, and pressed Borrow now with three open borrowings and with two."
+expected = "Both screens are there without the line, and no message speaks of a fault. The refusal has the server's sentence and no link."
 
 [[checks]]
 name = "Within 5 seconds"
@@ -98,7 +216,6 @@ name = "What a person reads: no code"
 test = "test_browser.py::test_a_reservation_without_its_code_says_so"
 done = "In Chrome at 390 px. Ben had a confirmed reservation of the drill and the loan of a tent, and the database with both was away. He opened My borrowing. Later it was back, and he pressed Try again."
 expected = "The reservation is there, with the sentence that its code and address cannot be reached. Then the code and the address are there."
-pictures = ["code-not-reached-phone"]
 
 [[checks]]
 name = "Seven days"
@@ -111,7 +228,6 @@ name = "What a person reads: seven days"
 test = "test_browser.py::test_explore_shows_seven_days"
 done = "In Chrome at 390 and 1280 px. Explore was opened with items that were free, taken, paused and in another time zone. Then the views were away."
 expected = "The strip and the sentence for a screen reader say the same, and nothing is wider than the screen. Without the views the rows stand without a strip, and a line says so."
-pictures = ["explore-without-strip-phone"]
 
 [[checks]]
 name = "No views, no strip"
@@ -122,7 +238,7 @@ expected = "The same lines, without the seven days. With the views they are back
 [[checks]]
 name = "Confirming, whatever hangs"
 test = "test_container.py::test_confirming_meets_qr_04_whatever_hangs"
-done = "In containers. Three people raced for 60 drills, while 60 others searched. The mail server, the cache, both replicas or the views were frozen, then all five. Then each search by words took 3 seconds for every item, and at last all of it together."
+done = "In containers. Three people raced for 60 drills, while 60 others searched. The mail server, the cache, both replicas or the views were frozen, then all five and the workflow. Then each search by words took 3 seconds for every item, and at last all of it together."
 expected = "95% of the answers to a booking in less than 500 ms each time (QR-04), and one winner in each round. Slow searches are refused."
 
 [[checks]]
@@ -266,19 +382,19 @@ expected = "It names both items, and people go on reading the originals."
 [[checks]]
 name = "Everything twice"
 test = "test_events.py::test_every_event_delivered_twice_changes_nothing"
-done = "After 300 random steps every event was sent once more, behind the others. Then both readers lost their place and began at the start, so each had every event four times."
+done = "After 300 random steps every event was sent once more, behind the others. Then all three readers lost their place and began at the start, so each had every event four times."
 expected = "No second line, notice or letter."
 
 [[checks]]
 name = "Programs killed at every point"
 test = "test_events.py::test_killed_at_every_point"
-done = "Two bookings. Each of the three programs was killed before every statement, around every commit, before and after sending, and around saving its place. After each kill it was started again."
+done = "Two bookings. Each of the four programs was killed before every statement, around every commit, before and after sending, and around saving its place. After each kill it was started again."
 expected = "The result is always the same as without a kill."
 
 [[checks]]
 name = "Programs and Kafka killed in containers"
 test = "test_container.py::test_the_announcer_its_readers_and_kafka_are_killed_again_and_again"
-done = "300 rounds with three people through the door, while buckets moved. Meanwhile the announcer, both readers and Kafka were killed in turn. At the end the lines of the history were compared with those in the shards."
+done = "300 rounds with three people through the door, while buckets moved. Meanwhile the announcer, its three readers and Kafka were killed in turn. At the end the lines of the history were compared with those in the shards."
 expected = "Different is 0, and nobody has a notice twice."
 
 [[checks]]
@@ -428,20 +544,20 @@ expected = "The note reaches the job in its new shard. No letter comes twice."
 [[checks]]
 name = "The wrong clock"
 test = "test_jobs.py::test_a_program_with_the_wrong_clock_does_not_start"
-done = "A worker, a copy and both readers were started without --demo at the databases of a demo, and with --demo at real data."
+done = "A worker, a copy and the three readers were started without --demo at the databases of a demo, and with --demo at real data."
 expected = "They do not start, and the real data stays real."
 
 [[checks]]
-name = "One part only"
-test = "test_container.py::test_a_booking_is_one_transaction_in_one_server"
-done = "Ben made 10 bookings through the door. Before and after each, all three Postgres servers were asked how many writing transactions they had begun."
-expected = "Each booking is one transaction in the server that has the item, and none in the other two."
+name = "Two parts only"
+test = "test_container.py::test_a_booking_is_one_transaction_in_people_and_one_in_one_shard"
+done = "Ben made 10 bookings through the door, and cancelled each. Before and after each step, all three Postgres servers were asked how many writing transactions they had begun."
+expected = "Each booking is one transaction in the server that has the item, and one in people, which claims the place. The other shard has none. To cancel takes one of each again."
 
 [[checks]]
 name = "A whole loan"
 test = "test_shards.py::test_every_change_of_a_whole_loan_opens_one_transaction_in_one_shard"
 done = "A drill was requested, approved, handed over, brought back and inspected, and a tent was requested. The log says which database began a transaction."
-expected = "One transaction for each step, in the shard of its item."
+expected = "One transaction for each step in the shard of its item. Before an approval there is one in people, to claim a place, and after the return there is one, to give it back."
 
 [[checks]]
 name = "Moving loses nothing"
@@ -496,7 +612,6 @@ name = "What a person reads"
 test = "test_browser.py::test_only_a_list_that_lacks_something_says_so"
 done = "In Chrome at 390 px. Ben had three requests and three unread notifications of the drill, and the tent is his. Then the database with the drill was away, and he opened every screen. Later it was back, and he pressed Try again."
 expected = "The note stands on the six lists and on no other screen. No screen says that he has nothing, and the count stays at 3. Try again shows all three requests, without the note."
-pictures = ["list-lacks-items-phone"]
 
 [[checks]]
 name = "A part goes and comes back"
@@ -531,7 +646,7 @@ expected = "All are answered. Whoever comes to the dead copy first waits 0.3 sec
 [[checks]]
 name = "5 seconds behind, and the new booking is there"
 test = "test_container.py::test_with_the_replica_5_seconds_behind_a_new_booking_shows_at_once"
-done = "Eighteen containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
+done = "Nineteen containers. Both replicas were set 5 seconds behind, and there was no limit on their age. Ben borrowed a drill and at once asked for his activity, six times through the door, so at all copies."
 expected = "All six answers have the booking. The replica gets it about 5 seconds later."
 
 [[checks]]

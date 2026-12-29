@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 OPERATOR = "operator"       # acts from outside the loan; not a member
 PRODUCT = "product"         # who acted when a deadline passed
 MOST_WRONG_CODES = 5
+MOST_BORROWINGS = 3         # open at once, for each member: Confirmed reservations and open loans
 A_RECORD = re.compile(r"[A-Z]{1,2}-\d{1,18}")      # the ID of a record, or the code of an item
 
 
@@ -264,6 +265,7 @@ class Reservation:
     wrong_code_tries: int = 0                   # for the current code
     state: ReservationState = ReservationState.PENDING
     end_reason: EndReason | None = None
+    place: str | None = None                    # which of the borrower's three places it has, see places.py
 
     @property
     def blocks_calendar(self) -> bool:

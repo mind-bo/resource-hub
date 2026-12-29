@@ -92,6 +92,7 @@ def prepare(addresses: list[str], drills: int) -> list[str]:
 
 def race(addresses: list[str], drills: list[str], took: list[float] | None = None) -> tuple[list[list[tuple[int, dict, str]]], int]:
     """One round for each drill: three people at different copies borrow it now, until 5 PM.
+    Whoever has it gives it back before the next round, for a member can have only three.
     Returns their answers, and how often somebody had to ask again. Adds to took how long each one waited, in milliseconds."""
     people = [Person(name, addresses[n % len(addresses):] + addresses[:n % len(addresses)]) for n, name in enumerate(NAMES)]
     start = Barrier(len(people))
@@ -104,8 +105,13 @@ def race(addresses: list[str], drills: list[str], took: list[float] | None = Non
             took.append((time.perf_counter() - began) * 1000)
         return answer
 
+    rounds = []
     with ThreadPoolExecutor(len(people)) as threads:
-        rounds = [list(threads.map(borrow, people, [drill] * len(people))) for drill in drills]
+        for drill in drills:
+            rounds.append(list(threads.map(borrow, people, [drill] * len(people))))
+            for person, (status, answer, _) in zip(people, rounds[-1]):
+                if status == 200:
+                    person.ask("POST", f"/api/items/{drill}/reservations/{answer['id']}/cancel")
     return rounds, sum(person.again for person in people)
 
 
@@ -152,11 +158,12 @@ def saved(urls: list[str], question: str) -> list[tuple]:
 
 
 def promises(urls: list[str]) -> dict[str, list[tuple]]:
-    """What the databases say, people first and then the shards. Item by item: from when, until when, and to whom."""
+    """What the databases say, people first and then the shards. Item by item: from when, until when, and to whom.
+    A reservation with a pickup code was confirmed once, also if it was cancelled since."""
     people, *shards = urls
     names, found = dict(saved([people], "SELECT id, name FROM members")), defaultdict(list)
     for item_id, start, until, borrower in saved(shards, """SELECT item_id, "start", blocked_until, borrower_id FROM reservations
-            WHERE state IN ('Confirmed', 'Fulfilled')"""):
+            WHERE pickup_code IS NOT NULL"""):
         found[f"EQ-{item_id}"].append((start, until, names[borrower]))
     return found
 

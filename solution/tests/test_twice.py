@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from twice import Person, not_saved, prepare, promised_twice, race, saved, winners
+from twice import BORROW_NOW, Person, not_saved, prepare, promised_twice, race, saved, winners
 from helpers import shard_url, urls_of
 from web import programs
 
@@ -62,8 +62,7 @@ def test_what_two_copies_got_wrong_is_right(copies, record_property):
     record_property("signed up at a and at b", " and ".join(id for id, in members))
     assert members == [("M-104",), ("M-105",)]
 
-    [answers], _ = race([a], [other])
-    [loan] = [answer for status, answer, _ in answers if status == 200]
+    loan = ben.ask("POST", f"/api/items/{other}/reservations", BORROW_NOW)[1]
     path, answers = f"/api/items/{other}/reservations/{loan['id']}/handover", []
     for ana.addresses in ([a], [b], [c]):
         answers.append(ana.ask("POST", path, {"code": loan["pickup_code"], "condition": "Good"})[0])

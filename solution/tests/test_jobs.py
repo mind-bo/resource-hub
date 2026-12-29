@@ -291,8 +291,8 @@ def test_a_worker_killed_at_every_point(new_url, record_property):
             in_hand = [job for job in in_queue(catalog) if job["tries"]]
             assert len(in_hand) <= 1
             other = worker_of(catalog, box.address)
-            work_off(other)                                 # nobody takes what is still leased, and everything else goes on
-            assert [job for job in in_queue(catalog) if job["tries"]] == in_hand
+            work_off(other)                                 # nobody takes what is still leased, and everything else goes on. But an event may do a look
+            assert [job for job in in_queue(catalog) if job["tries"]] == in_hand or in_hand[0]["kind"] == "look"
             leases_end(catalog)
             work_off(other)
             differed.extend([point] * (what_happened(catalog) != expected))
@@ -649,7 +649,7 @@ def test_again_leaves_alone_what_a_worker_has_in_hand(catalog, capsys):
     assert [job["tries"] for job in in_queue(catalog) if job["number"] == held["number"]] == [1]
 
 
-@pytest.mark.parametrize("program", ["worker.py", "main.py", "reader.py builder", "reader.py notifier"])
+@pytest.mark.parametrize("program", ["worker.py", "main.py", "reader.py builder", "reader.py notifier", "reader.py workflow"])
 def test_a_program_with_the_wrong_clock_does_not_start(new_url, tmp_path, program, record_property):
     """Without --demo it would take the time of the wall for the time of the demo. With it, it would turn real data into a demo."""
     def start(shards, *options):

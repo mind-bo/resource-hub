@@ -16,7 +16,7 @@ from log import note, note_failure
 NAME = "item-events"
 PARTITIONS = 4              # for good: with another number, an item's next events would go to another partition
 KAFKA_URL = "127.0.0.1:9092"
-READERS = "builder", "notifier"
+READERS = "builder", "notifier", "workflow"
 
 
 class Topic:

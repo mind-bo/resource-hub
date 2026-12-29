@@ -142,16 +142,17 @@ def notifier_of(catalog):
 
 
 def pass_on(catalog) -> int:
-    """What the announcer and both readers do a moment later, without Kafka between them. See test_events.py for the real ones."""
+    """What the announcer and all three readers do a moment later, without Kafka between them. See test_events.py for the real ones."""
     from announcer import SENT, WAITING
     from database import Unreachable
     from events import Event
+    from workflow import Workflow
     count = 0
     for shard in catalog.shards.shards:
         with suppress(Unreachable):
             while rows := shard.ask(WAITING, [500]):
                 events = [Event.from_json(row["event"]) for row in rows]
-                builder_of(catalog).take(events), notifier_of(catalog).tell(events)
+                builder_of(catalog).take(events), notifier_of(catalog).tell(events), Workflow(catalog).take(events)
                 with shard.writing() as db:
                     noted = db.execute(SENT, {"items": [row["item_id"] for row in rows], "numbers": [row["id"] for row in rows]}).rowcount
                 count += noted

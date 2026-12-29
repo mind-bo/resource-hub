@@ -1,510 +1,520 @@
-# Challenge 17 — CQRS
+# Challenge 18 — Workflow Orchestration
 
-**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,279 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
+**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 2,348 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md) · [settings](.env.example)
 
-**Other branches:** Before this: `challenge-16-timeouts-circuit-breakers`. Next: `challenge-18-workflow-orchestration`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
+**Other branches:** Before this: `challenge-17-cqrs`. Next: `challenge-19-leader-election`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
 
 Run every command on this page in the folder `solution`.
 
 ## Problem
 
-A member opens the list of items and asks: what is free on Saturday from 2 to 5 PM? No table in the shards has that answer. There are windows, blocks, reservations and loans. For each item, the database puts them together and works out whether the time is free. Then it does the same for the next item.
+Ben asks for the drill on Friday, and gives it back on Saturday evening. In between, a lot has to happen: Ana approves or does not, a code is used or runs out, two reminders go out, a loan is closed. Each of these steps works. But no part of the product knows how far *this* reservation has come. The answer is spread over a state here, a job there and a reminder somewhere else. That was enough as long as one shard could finish every step alone.
 
-If many items are free, it stops after 20. If none is, it has to look at all of them. Challenge 7 measured this and left it open. Now two shards share the work, and 200 people use a catalog of 100,000 items. We ran `check.py` against Challenge 16:
+Now comes a rule that no shard can finish alone. The PRD gives every member at most **three open borrowings** (FR-18). The drill lies in shard 2, a kayak in shard 1, and each desk knows only its own item. So Challenge 17 has no such rule, and Ben can borrow everything in the neighborhood.
 
-| Challenge 16, 100,000 items | 100 people | 200 people | 400 people |
-|---|---|---|---|
-| 95% of searches (target 300 ms) | 118 ms | **301 ms, missed** | **479 ms, missed** |
-| A time when nothing is free, 95% | 405 ms | 743 ms | 1,886 ms |
-| Searches that were told to try again | none | 1 in 125 | **every second one** |
-
-The machine, not the code, sets the exact point where it breaks. On another day, the same script at 200 people gave 741 ms, and one search in four was refused. The reason is always the same: **we work the answer out when somebody asks, again and again, although it changes only when somebody books.**
-
-More replicas would share this work, and not make it less. An index does not help either, because the answer is in no row. So we turn it round: work it out once, when something changes, and keep it ready.
+The rule looks easy: count, and then book. But the count is in one database and the booking in another, and they have no common commit. Whatever we do first, the program can die before the second. Then Ben either has a fourth borrowing, or he has lost one of his three places for good. **Something must remember what was begun, and finish it or undo it.** For a rule that takes milliseconds this is a new problem, and for a loan that takes days it is the same one.
 
 ## Product
 
-A member sees the same screens, the same lists in the same order, and the same messages. The lists come sooner. Whoever changed something sees it at once, and everybody else a moment later, as before.
+| You do | What happens |
+|---|---|
+| Borrow now, with two open borrowings | Confirmed. My borrowing says `3 of 3 places used.` |
+| Borrow now, with three | `You already have 3 open borrowings, the most at one time.` |
+| Ask for later, with three | Pending, as always. A request holds nothing, so it does not count |
+| Ana approves it while Ben has three | `The request stays Pending. The borrower already has 3 open borrowings, the most at one time.` |
+| Ben cancels one, or Ana acknowledges a return | his place is free at once, and she can approve |
 
-Two things are new on the screen:
+The page says it before it matters, and where it matters:
 
-- **Seven days for each result on Explore.** Seven small bars show when the item is free, taken, kept by the owner or not offered, and a sentence says it in words: "Friday, January 8: not offered. Next free day: Sat, Jan 9." The days begin with today, or with the pickup day of a search. Until now you had to open each item to see this.
-- **A sentence where something is missing.** My borrowing can now show a reservation while the database with its pickup code is away. Then the row says: "The pickup code and the address cannot be reached right now." with a button to try again.
+- **My borrowing** says how many places are used, and what counts: "A confirmed reservation or an open loan uses one. A request uses none."
+- **Reserve** says how many places are free. At three, a request can still be sent, and the page says that the owner has to wait. *Borrow now* can be pressed, too. The refusal has a link to My borrowing.
+- **Pickup and return** says to the borrower that a disputed or missing item still uses a place, and at the end that the place is free.
+- **Incoming requests** says nothing to Ana before she presses *Approve*. After a refusal the request stays there with both buttons and its deadline.
 
 For you, there are two tools:
 
 | Command | What it does |
 |---|---|
-| `python rebuild_views.py` | throws all views away, makes them again from the events in Kafka, and compares them with the shards. People go on meanwhile |
-| `python rebuild_views.py --compare` | only compares. If a line is wrong, it names the item, and nobody reads the views until they are made again |
-| `python fresh.py` | changes things as one person, and measures how long it takes until another one sees it |
-
-`rebuild_views.py` takes the place of `rebuild_history.py`. The reader `history` is now called `builder`.
+| `python workflow.py` | says how far all reservations are, and checks that every open borrowing has a place, and no place is held by anything else |
+| `python workflow.py --mend` | brings every process and every place up to date at once. People go on meanwhile |
+| `python add_workflow.py` | once, for the data of Challenge 17 |
 
 ### The strict rules
 
-1. **A view decides nothing.** A booking is checked at the desk in its shard, as always. A view may be a moment old, and then the desk refuses (BR-14).
-2. **A view can be thrown away** at any moment, all of it or a part, by the tool or by accident. People go on seeing right answers.
-3. **A view that is not complete is not read.** Not half of it either.
-4. **Your own change is in your next list.** Everybody else sees it within 5 seconds.
-5. **An older line never takes the place of a newer one,** however late it comes.
-6. **What time alone changes is right without an event** in the lists of those it concerns: a loan is overdue one second after it was due.
-7. **No view holds a pickup code, an address or a name.** Whoever reads the views learns what is lent, and not where to fetch it.
-8. **The seven days say when, and never who.** They hold no number of a reservation, not even for the owner.
+1. **At most three open borrowings.** Open means Confirmed, or collected with a loan that is not closed. A reservation and its loan count as one.
+2. **Whoever claims a place is the borrower,** also when the owner presses the button. Approving costs Ana nothing.
+3. **A request at the limit stays Pending.** The domain model allows approving only if the "member is under the limit", and gives no other ending for it. So Ana can approve it later, until its deadline.
+4. **A place is free when the borrowing ends:** cancelled, expired, return acknowledged or settled, or loss confirmed. The inspection does not matter. The drill may still be dirty, but Ben no longer has it.
+5. **The desk speaks first.** If the time is taken, you hear that, and not something about your places.
+6. **Who had more than three before this rule keeps them,** and gets no new one until two are left.
+7. **Every reservation finishes, or is cleanly undone,** whatever stops, and whenever.
+8. **A deadline counts from the moment it passes** (BR-08), as before, also if every program that follows reservations is stopped.
+
+In the refusal to Ana, the number is all that she learns, and she learns it only when she approves. Which items they are, and from whom, is Ben's business.
 
 ### What this delivers
 
-The rest of **QR-05**: a change shows in search in under 5 seconds. Challenge 11 had the cache's half. **QR-03**, 95% of searches under 300 ms, holds for more people than before. Search and item page (**FR-09**, **FR-10**), paging without repeats or gaps (**FR-11**) and the next free time after a refusal (**FR-16**) must work as before. So must **BR-14**, and with it the PRD's row "Search shows a slot that has just gone: refuses it at confirmation". It is one more step to milestone M5.
+**FR-18**, the last requirement of the PRD. FR-15 (requests and reservations end on their own), FR-25 and FR-26 (reminders) now hang on one process. BR-08, BR-11 and BR-14 must hold as before. The PRD's exception table has no row for this challenge. With it, milestone **M5, Resilient**, and Phase 4 are complete.
 
 ## Programming
 
-The thinking order stays the same: **run-time first** (data, process, infrastructure), then **compile-time** (models, libraries). Keep one question in mind: who may be a moment late here, and who may not?
+The thinking order stays the same: **run-time first** (data, process, infrastructure), then **compile-time** (models, libraries). Ask one question at every line: if we die right here, who goes on, and how do they know where?
 
 ### Run-time — What's Actually Happening
 
-![Ana approves R-1. Her request goes through the door to container a, where changing something means the desk of one item and one transaction in its shard. A green arrow leads to shard2, which now holds R-1 as Confirmed, and the event. She gets "200 Confirmed", and her commit knows nothing of the views. Steps 2 and 3: the announcer takes the event out of the shard to Kafka, and the builder reads "EQ-1001 has changed". Step 4: the builder asks shard2. Step 5: it writes ready lines into the new container views, a Postgres with the tables items, free and borrowings, and history, which was in people until now. Step 6: Cal searches for a time, and gets a list without the drill. Container a has a yellow box for reading a list: has this member done something that is not in the views yet? No: the ready line. Yes, or the views are away, or a deadline has passed since: ask the shards, as until now. Codes and addresses always come from the shard. People, both shards with their replicas, cache, mail, the workers and the notifier are carried over. At the bottom: the write side is shaped by the rules, the read side by the screen.](./diagram.png)
+![Ben borrows the drill EQ-1001 now. His request goes through the door to container a, which has a yellow box "To confirm a reservation". Step 2: claim a place for the borrower in the container people, and commit. There a table places says that Ben now has 3 of 3. Step 3, green: confirm at the desk of the item in shard2, and commit. If the shard refuses, the place is given back. Two commits, one after the other, and no transaction waits for both. Ben gets 200 Confirmed. Steps 4 to 6: the announcer takes the event to Kafka, and the new container workflow reads it and moves the process of R-1 one step on, in the new table processes of shard2, and looks after its place in people. The two workers do the same step when a time has come, and they ask what became of a place that was claimed. Step 7: Ana approves Ben's request for her ladder, which would be his fourth, and gets 409: the request stays Pending. The views, cache, mail, replicas, builder and notifier are carried over. At the bottom: two databases, two commits, and we can stop in between. So every step that was done can be finished or undone. Who may undo a claim? Only the shard knows whether the booking came, so it is asked first, under the lock of the item.](./diagram.png)
 
 Each container stands for a machine. Everything runs on your own computer, and separate machines were not tested. The inside of a copy is as shown in Challenge 8.
 
 #### Data
 
-Until now, one set of tables served two purposes. For **deciding**, each fact should be there once, with a lock around everything that belongs to one item. For **reading**, the answer should lie there as the screen wants it. No table is good at both. So we keep two, and this has a name: **CQRS**, Command Query Responsibility Segregation. A command changes something, a query asks for something, and each gets a data model of its own. That is all it means.
-
-People often think that CQRS needs a new way to save things: only events, and no tables with the current state. That is **event sourcing**, and it is another idea. Our shards keep their tables, and they remain the truth.
-
-A **view** is what the read side keeps: lines made from the truth, ready to be shown. We need five of them, and three tables hold them:
-
-| Table in `views` | One line is | Serves |
-|---|---|---|
-| `items` | an item, with all that a line of a list shows | search, My equipment |
-| `free` | a period in which an item is free | search by time, next free slot |
-| `borrowings` | an open request, reservation or loan | My borrowing, Incoming requests |
-
-A fourth table, `history`, is not new. It is the activity history of Challenge 15, which was made from events in the same way. It has moved from `people` to `views`.
-
-`free` is the one that removes the slow search. The drill is open on Saturday from 9 AM to 6 PM, and Ben has it from 2 to 5 PM:
+**The places** are a new table in `people`, because that is the one database that all items share. One row is one place:
 
 ```
-item_id | during
---------+----------------------------------
-   1001 | Sat  9:00 AM to  1:30 PM           (30 minutes before 2 PM, for the inspection)
-   1001 | Sat  5:30 PM to  6:00 PM           (30 minutes after 5 PM, for the same reason)
+ item_id |  name                 | member_id | ask_at
+---------+-----------------------+-----------+----------
+    1001 | M-102 6f1c... (a key) | M-102     | in an hour
+    1002 | M-102 b20a...         | M-102     | in an hour
 ```
 
-All rules about time are in these two lines already. A borrowing needs half an hour for the inspection before the next one begins, so the first period ends at 1:30. Now "is it free from 10 to 12?" is only: does one of these periods contain it? The database has an index for exactly this, and if no period fits, it knows after a look at the index and reads no item at all. (Saturday 5:30 to 6:00 is free, but no booking is that short. The program refuses less than an hour before it asks.)
+A number, `Ben: 2`, would be shorter. But a number cannot be repeated safely. If a claim comes twice, 2 becomes 4, and if a give-back comes twice, 2 becomes 0. A row has a name. Adding it twice leaves one, and deleting it twice leaves none. The **name** is who asked and the request key of Challenge 4, so the same press on the same button always means the same place. The reservation in the shard notes this name too, in a new column `place`. That is the thread between the two databases.
 
-One rule is easy to get wrong here. If one window ends at noon and the next one begins at noon, these are two lines and not one, because a borrowing must fit into *one* window (BR-06).
-
-**What do we pay for ready lines?** The same fact is now in several places, and the copies can be wrong. So each line carries a number that says how old it is, and a tool can throw everything away and make it again.
+**The processes** are a new table in the shards, one row per reservation: `R-1` and what it waits for. It lies beside its item and moves with it from shard to shard.
 
 #### Process
 
-One process is new, the **builder**. It takes the place of the reader `history`.
+![Above: one loan along the clock, as the steps of one process. Friday 10:00, Ben asks for 2 to 5 PM: waits for the approval. Friday 18:00, Ana approves: waits for the pickup. Saturday 14:10, handover with the code: waits for the return. Saturday 17:00, Ben says it is back: waits for the owner to confirm the return. Saturday 17:05, Ana confirms: gives the place back, and then finished. Below each step stands what a worker does if only time passes: Expired after 24 hours, a reminder at 13:00 and Expired at 14:30, a reminder at 16:00 and a late return from 17:00 with a warning to the next borrower, a reminder after 24 hours and an operator after 48. A red box: every program is killed on Saturday at 15:00. The row still says "waits for the return", so whoever starts next looks at the desk, sees what is true now, and goes on. Below: the place. 1, in people: claim a place, and commit. 2, in shard2: confirm R-1 with the name of its place, and commit. It stays in use until the borrowing ends. 3, in people: give it back, also after a refusal. If the copy is killed between 1 and 2, a worker asks the shard after 30 seconds whether this booking came. Yes: the place is in use and stays. No: the shard first writes "no" as the answer to this request, and only then the place goes back. If the copy was only frozen and wakes up, it finds the "no". So there is never a fourth.](./concept.png)
 
-![One change, and the two sides of the product. Left, the write side, shaped by the rules: Ana approves, and in one transaction shard2 turns R-1 from Pending to Confirmed and writes activity number 4 with its event. Each fact is there once, and one lock guards the item. Good for deciding, bad for "who is free on Saturday?", which is worked out item by item. Right, the read side, shaped by the screens: views holds an item with all that a line shows, free on Saturday from 9:00 to 13:30 and from 17:30 to 18:00, R-1 Confirmed for Ben, and the history. The same fact is there several times, each time as one screen wants it. Good for reading, bad for deciding, because it is a moment old. Cal asks who is free from 2 to 5 PM, and the drill is not in his list. Between the two sides, the builder reads the event. It asks the shard how EQ-1001 is now, writes the lines with the number 4, never an older number over a newer one, gives the searches in the cache a new version, and notes that the event has arrived. Below: Ana opens her lists before the builder is done. She has caused 12 events, and 11 have arrived. One is missing, so the shards answer her, slower and always right. A moment later it is 12 and 12, and the views answer her too. Cal has caused nothing, so he never waits.](./concept.png)
+**The short story: claim, confirm, give back.**
 
-1. Ana approves. One transaction in one shard, as always. Her commit knows nothing of views.
-2. The announcer takes the event to Kafka, and the builder reads it: *EQ-1001 has changed, and that was number 4*.
-3. The builder **asks the shard** how the drill is now. It does not try to work this out from the event.
-4. It writes all lines of this item in one transaction, with the number of the last activity entry. If the lines that are there have a higher number, it leaves them alone.
-5. It gives the searches in the cache a new version. Until Challenge 16 the copy did this right after its commit. Now that would be too early: somebody could search in between, find old lines, and keep them under the new version.
-6. Last, it adds the event to `history`. The history is also our list of what has arrived.
+1. Ben presses *Borrow now*. The copy opens a transaction in `people`, locks Ben's row, and counts his places. There are two, so it adds a third with the name of this request, and commits.
+2. It opens the desk of the drill, as always, and hands it the name of the place. The desk checks its own rules. All is well, so R-1 is Confirmed, with that name. Commit.
+3. If the desk says no, the copy goes back to `people` and deletes the place. Commit. Ben hears the reason.
 
-**Why ask, when the event has just told us something?** An event says who did what. It does not hold the calendar, and events from Challenge 15 will never hold more than they do. By asking, one short rule covers all 18 kinds of events. If an event comes twice, we ask twice and write the same. If ten events of one item come together, we ask once. If they come late, we write what is true now, which is better than what was true then.
+Many steps, each with a commit of its own, and for each step another one that takes it back: this is a **saga**. The step that takes back is called a **compensation**. It is not a rollback. For a moment everybody could see that Ben had three places in use, and that was true. It was just undone afterwards.
 
-The usual alternative is an event that carries the whole state of the item. The builder would never have to ask, so it could work while the shard is away, and the shard would have less to do. But every private field would go through Kafka and stay there for good. A choice made here: ask.
+*Why this order?* If we confirmed first and counted later, there could be a fourth borrowing, and we would have to take away what Ben was already promised (BR-12). If we claim first and then die, Ben has one place too few for half a minute. That one we can mend without breaking a promise.
 
-**Who may see an old line?** Everybody has seen lists that are a moment old since Challenge 11. Only your own change must be there. The question for this is the one of Challenge 15, now for every list: how many events has Ana caused in the shards, and how many of hers have arrived in the views? Equal, and the views may answer. If one is missing, the shards answer, in the way of Challenge 16, with replicas and all.
+*Why not one commit for both?* There is a way, **two-phase commit**: all databases say "I could", and then all are told "do it". If the program dies in between, both sit there with their locks and wait for it. We would couple the drill to `people`, and one frozen copy would block both. We do not even keep a transaction open in one database while we wait for the other.
 
-This has one odd effect. Right after your own change, the shards show you the news of others too. A moment later the views answer you again, and they may not have that news yet. So something can appear, go away, and come back, all within the 5 seconds. We measure until it is there to stay.
+**When something dies in between.** A new place is under suspicion for 30 seconds: `ask_at` is when a worker should ask what became of it. No request takes that long, because the browser gives up after 10. So after 30 seconds the copy is dead, or as good as dead.
 
-To let the shards answer is our **old way**, and it is also the way out of all other trouble:
+The simple idea is now: look whether R-1 exists, and if not, delete the place. We built that first, with a test that freezes a copy. This is what happened:
 
-| What happened | Who answers |
-|---|---|
-| Nothing | the views |
-| Your own change has not arrived yet | the shards, for you only |
-| `views` is away, or silent | the shards. After half a second, a breaker tells everybody at once |
-| The views are being made again | the shards |
-| A deadline has passed since a line was written | the shards, for this list |
-| A shard is away | the views, with the note that something may be missing: nobody can say what you did there |
+```
+   Ben's fourth request, in a frozen copy        everybody else
+   ──────────────────────────────────────        ──────────────────────────────────
+   claims the third place, and freezes
+                                                 30 s later: no reservation, so
+                                                 the place is given back
+                                                 Ben borrows another item: 3 open
+   wakes up, and confirms: 4 open
+```
 
-So we did not have to write a third way, and none of the old code went away. That is the price: two ways to answer the same question, and a test that they always say the same.
+The frozen copy is not wrong. It did claim a place, and nobody told it that the place was gone. We cannot reach it, but we know where it has to go next: to the desk of the drill. So the worker goes there first. Under the lock of the item, it writes "no" as the *first answer* to this request key. Only then does it delete the place. Since Challenge 5, the desk gives the first answer to every repeat of a key (BR-11). When the copy wakes up and wants to confirm, it finds that its question has been answered, and passes on the "no". It is the same trick as with locks: **the undoing must be decided in the same place as the doing.**
 
-**What about time?** Some things change without anybody doing anything. A loan becomes overdue. A request runs out after 24 hours. No event comes in that second. So every item in the views has a `good_until`: the next moment at which time alone changes something. If it has passed, My borrowing, My equipment, Incoming requests and the next free slot ask the desk. A search does not. It would have to check thousands of items for this, and there is no harm in waiting: a worker saves the deadline within a second or so, that is an event, and the builder corrects the line. What somebody books meanwhile is decided at the desk in any case.
+| Stopped after | What is there | Who finishes |
+|---|---|---|
+| the claim | a place, no reservation | a worker, after 30 seconds: "no", then the place goes back |
+| the confirmation, before the answer | both | nobody has to. Ben's phone asks again with the same key and gets the first answer |
+| a refusal, before the give-back | a place, and a "no" | the same worker |
+| the end of the borrowing, before the give-back | a place, and a reservation that has ended | `workflow` a moment later, through the event |
 
-**What is not in the views?** The pickup code and the address. My borrowing takes the ready lines, and then asks the shard for what is missing in a few of them: the code and the address of a Confirmed reservation, and the address of an open loan, because the borrower has to know where to bring the item back. The shard checks once more who is asking. Names are missing too, because a member can change a name without any event about an item. The views hold `M-102`, and the name is looked up when somebody reads.
+**The long story: one process per reservation.** A process that lasts for days cannot be a thread that sleeps. The next deployment would kill it. So it is a row, and it runs only for a few milliseconds at a time:
 
-**The share for searches stays, and so does its size of 5.** We tried other sizes with 400 people. With 5 places, 1.8% of all searches were told to try again. With 10, 2 in 10,000 were, and without a share, none. So the views alone do not need it. But if `views` is away, each search is as heavy as in Challenge 16, and then the share protects the bookings. One size for both cases is enough. At 200 people no search was refused.
+1. Something wakes it. Either somebody did something, then there is an **event**. Or a **time** has come, then there is the job `look` of Challenge 14.
+2. It opens the desk of the item. That applies every deadline that has passed, writes the reminders that are due, and sets the time of the next look. All of this is the old code.
+3. It looks at the records, and notes for each reservation what it waits for now. This is in the same commit.
+4. After the commit it looks after the places: what is open holds its place, and what has ended gives it back. Then it notes `finished`.
+
+It never asks "what was I going to do next?", only "what is true now, and what follows from it?" So a step can run twice, late, or in two programs at once. This is also why a kill does no harm. There is nothing in the memory of the program that would be lost.
+
+**It decides nothing.** The rules are in `desk.py`, and everybody who opens the desk applies the deadlines first. If the workflow and both workers were stopped for a day, an expired reservation would still not block the drill for a second. The reminders would be late, but no answer would be wrong.
+
+**And if Kafka is away?** We kept the alarm, `look`, where Challenge 14 put it: it is written in the commit of the change itself. So a reservation that is requested, approved and collected while Kafka is stopped gets its reminders and deadlines on time, because a worker looks at the time that the shard knows. Only its row in `processes` comes later: with the first look, or when Kafka is back. The event is the fast way to notice a change, and the clock is the one that never fails.
+
+*We could write that row in the booking's own commit, too.* Then no event would be needed to begin a process. The architecture starts it from the event log, and since nothing that people see waits for the row, we do it as drawn.
 
 #### Infrastructure
 
 ```
-   change                                                              read
-     │                                                                  │
-     ▼                                                                  ▼
-┌─────────┐   ┌─────────────────┐                               ┌───────────────┐
-│ a, b, c │──►│ shard1, shard2  │◄──── only if the views ───────│    a, b, c    │
-└─────────┘   │  the truth      │      may not answer           └───────┬───────┘
-              └──┬───────────▲──┘      (first their replicas)           │
-          events │           │ "how is it now?"                         │
-                 ▼           │                                          ▼
-           ┌───────────┐   ┌─┴───────┐   ready lines            ┌───────────────┐
-           │ announcer │   │ builder ├─────────────────────────►│     views     │
-           └─────┬─────┘   └─▲───────┘                          │ items    free │
-                 │  ┌───────┐│                                  │ borrowings    │
-                 └─►│ kafka ├┘                                  │ history       │
-                    └───────┘                                   └───────────────┘
+     Ben, Ana                                  a time has come
+        │                                             │
+        ▼                                             ▼
+  ┌───────────┐  event  ┌───────┐  ┌──────────┐  ┌─────────┐
+  │  a, b, c  ├────────►│ kafka ├─►│ workflow │  │ workers │
+  └──┬─────┬──┘         └───────┘  └──┬────┬──┘  └──┬───┬──┘
+     │     │                          │    │        │   │
+     │     └──── 2 confirm ───────┐   │    └────────┼─┐ │    both do the same step:
+     │                            ▼   ▼             ▼ │ │    look at the desk, note it,
+     │                   ┌──────────────────────────┐ │ │    then look after the places
+     │ 1 claim           │ shard1, shard2           │ │ │
+     │ 3 or give back    │ reservations, processes  │ │ │
+     │                   └──────────────────────────┘ │ │
+     ▼                                                ▼ ▼
+  ┌─────────────────────────────────────────────────────┐
+  │ people: members, places                             │
+  └─────────────────────────────────────────────────────┘
 ```
 
-**Infrastructure** grows by one container, from 17 to 18, and **data** by three tables. **Process** stays the same in number.
+**Data** grows by two tables and a column. **Process** grows by one, the reader `workflow`, and so **infrastructure** grows by one container, from 18 to 19. There is no new database and no new package.
 
-- **Why a Postgres of its own?** The tables could lie in `people`. But then a hundred searches would work on the processor that every sign-in and every request needs. And something that you want to throw away should not lie beside something that you must never lose.
-- **Why one builder,** and not one for the views and one for the history? We count arrived events in the history. With one program that writes the lines first and the history last, one number is enough for all lists. With two programs, one could be late while the other says "all here". The architecture draws them as two. One program is a choice made here.
-- **What do the replicas still do?** Past lending comes from them, and so does the whole old way. Their work fell from 88 seconds of processor time to 2 in our measurement below. In a new product you might not start them. Here they carry the searches while the views are away.
+- **`places`** is forced by FR-18: no shard can count over all items.
+- **`processes`** is forced by the "done when": to finish or undo something after a stop, it must be written down how far it was.
+- **`workflow`** makes the events move the processes. The workers alone would get there as well, but a place that a dead copy did not give back could stay in use until the next look. An event brings it back within a second. Nothing new can stop a booking, because `people` was needed before, for the session.
 
 ### Compile-Time — How to Implement It
 
-The run-time asks for: the tables, one function that turns a desk into lines, one that says when an item is free, a class that reads, and a rule for who may answer. `desk.py`, `models.py`, `catalog.py`, `shards.py`, `worker.py`, `announcer.py` and `notifier.py` stay as they are, line for line. So does `web/`, but for one sentence and a strip of seven days on Explore.
+The run-time asks for: a class that claims and gives back, a desk that knows the name of a place, and one function that moves an item on. `jobs.py`, `announcer.py`, `builder.py`, `notifier.py`, `gather.py` and `shards.py` stay as they are.
 
-#### `read_views.py`: when is it free?
+#### `places.py`: claim and give back
 
 ```python
-def free_periods(desk: LendingDesk, at: datetime) -> Iterator[tuple[datetime, datetime]]:
-    """What is left of each window without the owner's blocks and the promised times. A borrowing also needs its buffer before the next
-    promise, so each free period ends that much earlier. Then a time is free if one of these periods holds it, and that is all to ask."""
-    taken = sorted([(p.start, p.end) for p in desk.availability if p.kind is PeriodKind.OWNER_BLOCK]
-                   + [(r.start - desk.rules.inspection_buffer, r.blocked_until) for r in desk.reservations if r.blocks_calendar])
-    for window in desk.availability:
-        if window.kind is PeriodKind.WINDOW and window.end > at:
-            begin = window.start
-            for start, end in [*taken, (window.end, window.end)]:
-                if begin < (until := min(start, window.end)) and until > at:
-                    yield begin, until
-                begin = max(begin, end)
+CLAIMED = 30                # seconds. No request takes that long, so after that its copy may be dead, and a worker asks what became of it
+AGAIN = 3600                # seconds. A place that is in use is asked for again now and then, whatever we think we know
+WAIT = 1                    # second for another claim of the same member. It takes milliseconds, and the item's lock may take 3 more
+
+    def claim(self, member_id: str, item_id: int, name: str, asked: str) -> str | None:
+        """The name of the place, or None if all are in use. The same request has the same name, so it claims only once."""
+        with self.people.writing() as db:
+            db.execute(f"SET LOCAL lock_timeout = '{WAIT}s'")
+            db.execute("SELECT id FROM members WHERE id = %s FOR NO KEY UPDATE", [member_id])       # one claim at a time for each member
+            [others] = db.execute("SELECT count(*) FROM places WHERE member_id = %s AND (item_id, name) <> (%s, %s)",
+                                  (member_id, item_id, name)).fetchone().values()
+            if free := others < MOST_BORROWINGS:
+                db.execute("INSERT INTO places VALUES (%s, %s, %s, %s, now() + make_interval(secs => %s))"
+                           " ON CONFLICT (item_id, name) DO UPDATE SET ask_at = excluded.ask_at", (item_id, name, member_id, asked, CLAIMED))
+        note("place", claimed=free, others=others)
+        return name if free else None
 ```
 
 Things worth noticing:
 
-1. **This is a second way to say what `desk.py` says already.** Two versions of a rule drift apart, so a test must hold them together: 3,000 random calendars, with eight questions each, and the desk has to give the same answer every time. Take the buffer out, or join two windows that touch, and the test fails.
-2. **It never decides.** If it were wrong, a list would be wrong. No slot would be promised twice.
+1. **The lock is on the member, not on the places.** Twenty phones of Ben come one after the other, and the count that each one reads is true until its commit. Cal does not notice, because he has a row of his own. If Ben asks for five things in the same second, a claim that will be refused in the shard counts as well for a moment, so he can end up with two and has to press again. In our test with twenty phones, this happened in 80 of 1,000 rounds.
+2. **It counts the *others*.** If the same request comes again, its own place does not count against it. Without this, a repeat of the third booking would be refused.
+3. **`ask_at` is in the future from the first moment.** So there is no place that nobody will ever ask for. Writing this down *before* the risky step is what makes the rest possible.
+4. **The waits must fit.** The door gives up after 5 seconds (Challenge 16). One second here and three for the item's lock are four.
 
-#### `builder.py`: from a desk to lines
-
-```python
-class Builder:
-    def take(self, events: Sequence[Event]) -> None:
-        """First the lines, then the cache, and last the note that these events are here. So whoever finds the note finds the lines too."""
-        self.views.replace(self.rows({event.item_id for event in events}))      # ten events of one item cost one question
-        self.recent.searches_changed()
-        self.history.add(events)
-
-def lines_of(desk: LendingDesk) -> Rows:
-    """The desk as its last event left it. So the same events give the same lines, whether we look now or make the views again in a year."""
-    item, at = desk.item, desk.activity[-1].at
-    ...
-    return {
-        "items": [{"item_id": item_id, "version": len(desk.activity), "good_until": text(good_until(desk, at)),
-                   ...
-                   "listed": item.state is not ItemState.RETIRED, "ready": desk.is_ready, "open_to_requests": desk.is_open_to_requests,
-                   "line": IDS.item(desk, STRANGER), ...}],
-        "free": [... for start, end in free_periods(desk, at)],
-        "borrowings": [...]}
-```
-
-1. **The order in `take` is the whole protection.** Lines, cache, note. Turn it round, and Ana can read "12 of 12 have arrived" and get a list without her change. If the builder dies between two steps, Kafka gives it the same events again, and doing them twice does no harm.
-2. **`"line": IDS.item(desk, STRANGER)`** is the method of Challenge 4 that has always made a line of the list, asked on behalf of a stranger. We did not write it again. So the views show what the shards would show, and nothing that a stranger may not see. A reservation has one thing that only the owner may know: how often a wrong pickup code was typed. The borrower reads the same line, so `lines_of` leaves it out, and the owner reads it on the page of the item.
-3. **The lines do not depend on when we look.** `at` is the time of the last event, not the time now. Without this, a comparison would find a difference in every item that waits for a deadline.
-
-#### `read_views.py` and `views.sql`: a number against old lines
+#### `desk.py`: the desk cannot count, so it is told
 
 ```python
-            newer = [row["item_id"] for row in db.execute(
-                "INSERT INTO items SELECT * FROM jsonb_populate_recordset(NULL::items, %s) ORDER BY item_id ON CONFLICT (item_id) DO UPDATE SET "
-                + ", ".join(f"{name} = excluded.{name}" for name in columns) + " WHERE items.version <= excluded.version RETURNING item_id",
-                [json.dumps(rows["items"])])]
+    def _check_place(self, place: str | None, who_has: str) -> None:
+        if place is None:
+            raise Refused(f"{who_has} {MOST_BORROWINGS} open borrowings, the most at one time.")
+
+    def is_open(self, r: Reservation) -> bool:
+        """An open borrowing: Confirmed, or collected and its loan not closed. Both together count as one."""
+        return r.state is ReservationState.CONFIRMED or bool(self.open_loan and self.open_loan.reservation_id == r.id)
+
+    @property
+    def places(self) -> set[str]:
+        """The places that the open borrowings of this item have."""
+        return {r.place for r in self.reservations if r.place and self.is_open(r)}
 ```
 
-`free` and `borrowings` are then replaced for exactly the items in `newer`, in the same transaction. If a builder sleeps with its lines in hand and another one has done the work since, its old lines find a higher number and change nothing. This needs no lock across two databases.
+`borrow_now` and `approve` have one more parameter, `place`, and call `_check_place` last. `None` says that there was none left. The desk still knows nothing of other items or of databases, and still says yes or no. When a borrowing ends, it has always known.
 
-The search is short, because the work has been done. Put together, a search by time looks like this, with the index that it uses:
-
-```sql
-CREATE INDEX free_by_time ON free USING gist (during);
-
-SELECT item_id, owner_id, area_folded, line, calendar FROM items
-WHERE listed AND item_id > %(last)s AND area_folded = %(near)s
-  AND open_to_requests AND item_id IN (SELECT item_id FROM free WHERE time_zone = %(zone0)s AND during @> tstzrange(%(start0)s, %(end0)s) OR ...)
-ORDER BY item_id LIMIT 21
-```
-
-1. **`TSTZRANGE` is a period as one value,** and `@>` means "contains". A usual index sorts values in a line, which does not help with periods that overlap. **GiST** is an index of Postgres for things with an extent, and it comes with every Postgres.
-2. **The places for paging are those of the shards:** `near` or `far`, and the item's number. So a walk can take its first page from the views and its second from the shards, with no line twice and none missing (FR-11).
-3. **A trap.** After five uses, psycopg prepares a statement, and Postgres may then keep one plan for all values. For a time when nothing is free, that plan read the whole table: 40 ms where 4 are enough. A search differs from call to call, so this one question is sent with `prepare=False`. You see this only if you repeat your measurement more than five times.
-
-#### `read_views.py`: seven days, without the numbers
-
-`items` has the calendar of each item, for My equipment. A search now selects this column too, and cuts seven days out of it:
+#### `api.py` and `catalog.py`: the three commits
 
 ```python
-def week(row: dict, start: datetime | None, now: datetime) -> list[dict]:
-    """Seven days of the calendar, from the day that was asked for or from today. When, and never which reservation: anybody may read this."""
-    first = (start or now.astimezone(ZoneInfo(row["line"]["time_zone"]))).date()
-    begin, end = first.isoformat(), (first + timedelta(days=7)).isoformat()
-    return [{name: period[name] for name in ("what", "start", "end")} for period in row["calendar"]
-            if period["start"] < end and period["end"] > begin and datetime.fromisoformat(period["end"]) > now]
+    def confirm(change: Change, code: str, body: Body | None, borrower: str | None, act: Callable[[LendingDesk, str | None], Any]) -> Response:
+        """A change that may confirm a reservation. First a place for the borrower, in people. Then the decision, in the shard."""
+        place = borrower and catalog.places.claim(borrower, item_number(code), f"{change.who} {change.key}", asked(change, body))
+        return decide(change, code, body, lambda desk: act(desk, place), place)
 ```
 
-1. **The calendar is kept as the owner sees it.** A taken time has the number of its reservation there, such as `R-1`. A stranger must not get it. So `week` does not take numbers away. It names the three things that may go out, and whatever somebody adds to the calendar later stays inside.
-2. **Nobody gets more, not even the owner.** Then the answer is the same for everybody, and the cache may keep one for all.
-3. **No new question, table or index.** The day is that of the item: "today" can be another day in Chicago than in Detroit.
-
-A test takes 200 random steps, and compares the seven days of each item with the calendar on its own page.
-
-#### `gather.py`: who may answer?
+`decide` is the function that has made every change since Challenge 4. It has two new lines after its `with` block, so after the commit. The other half is in `Catalog.desk`, through which every change of an item goes. It compares the places before and after:
 
 ```python
-    def _ready_made[T](self, who: str, ask: Callable[[], T | None]) -> tuple[T | None, bool]:
-        """What the views say, or None if they may not answer for this member now. And is a shard away, so that we cannot know that?"""
-        answer = caused = None
-        try:
-            there = self.history.count(who)             # first what has arrived, then what happened: so equal means that nothing is missing
-            caused = self._caused_by(who)
-            if caused in (there, None):
-                answer = ask()
-        except Unreachable:                             # away, or just being made
-            pass
-        note("views", ready=answer is not None)
-        return answer, caused is None
+        if place and place not in desk.places:      # in decide: it was not needed after all
+            catalog.give_back(item_number(code), [place])
+        ...
+        if ended := in_use - desk.places:           # in Catalog.desk
+            self.give_back(item_id, ended)
 ```
 
-Search, free, equipment, borrowing, requests and activity all go through this method, and each has its old way below it. The cache keeps only what the views say, because that is the same for everybody. An answer of the old way is made for one member and is not kept.
+1. **There is no list of endings here.** Cancelled, expired, settled, lost: whatever ends a borrowing, the difference shows it. An ending that somebody invents next year will show, too.
+2. **The answer does not wait for a give-back that fails.** If `people` is away at that moment, `give_back` notes it in the log and Ben gets his answer. The workflow does the rest.
+3. **Before we claim, we ask the shard** whether the item exists, or, for an approval, who is waiting. So if a shard is away, the request fails before it takes a place.
 
-My equipment and My borrowing used to answer with everything that an item page shows. Now they answer with what their screens show.
+#### `workflow.py`: one step
 
-#### `app.js`: what is missing is said
+```python
+def step_of(desk: LendingDesk, r: Reservation) -> Step:
+    """The records say it, not our memory. So a step that runs twice, or late, or after others, finds the right one."""
+    if r.state is ReservationState.PENDING:
+        return Step.APPROVAL
+    if r.state is ReservationState.CONFIRMED:
+        return Step.PICKUP
+    if desk.is_open(r):
+        loan = desk.open_loan
+        return {LoanState.RETURN_CLAIMED: Step.ANSWER, LoanState.DISPUTED: Step.OPERATOR}.get(
+            loan.state, Step.LATE_RETURN if loan.is_overdue(desk.clock.now()) else Step.RETURN)
+    return Step.GIVE_BACK if r.place else Step.FINISHED         # one that was never confirmed had no place
 
-**A code that cannot be reached.** Take the shard with the drill away. In Challenge 16 the drill was then missing in My borrowing. Now the views still have the reservation, and only the code and the address are missing, because no view holds them. A row leaves out what is empty. So Ben would read "Confirmed", find no code, and not know why. The page now says it:
+    def advance(self, item_id: int) -> None:
+        """One step for every process of this item."""
+        with self.catalog.desk(f"EQ-{item_id}") as desk:            # applies deadlines, gives reminders and sets the next look, as always
+            for r in desk.reservations:
+                ...
+                if desk.steps.get(r.id) != Step.FINISHED:
+                    desk.steps[r.id] = step_of(desk, r)
+            in_use = {r.place: r.borrower_id for r in desk.reservations if desk.is_open(r)}
+            ending = {r.id: r.place for r in desk.reservations if desk.steps[r.id] == Step.GIVE_BACK}
+        ...
+        if in_use:
+            self.places.hold(item_id, in_use)
+        if ending:                                                  # the note says so already. If we stop here, whoever comes next goes on
+            self.places.give_back(item_id, ending.values())
+            with self.catalog.shards.writing(item_id) as db:
+                db.execute("UPDATE processes SET step = %s WHERE item_id = %s AND id = ANY(%s)", (Step.FINISHED, item_id, list(ending)))
+```
+
+1. **First note what you are going to do, then do it, then note that it is done.** `gives the place back` is saved before the place goes, and `finished` after it. Whoever finds the first note without the second does it again, and twice is harmless.
+2. **All reservations of an item move together.** They share one lock and one desk, so one by one would only cost more.
+3. **The reader and the workers call the same function.** `reader.py workflow` calls it for each item of its events, and `worker.py` for each `look`. Its body for this job is now one line.
+
+#### `workflow.py`: what became of a place?
+
+```python
+    def settle(self, claim: dict) -> None:
+        """What became of this place? Only the shard knows, and only under the lock of the item is its answer final."""
+        name, item_id = claim["name"], claim["item_id"]
+        who, key = name.split(" ", 1)
+        with self.catalog.desk(f"EQ-{item_id}") as desk:
+            in_use = name in desk.places
+            if not in_use and (who, key) not in desk.first_results:             # the booking never came. This answer is now its first one, so it cannot come any more
+                desk.first_results[who, key] = FirstResult(claim["asked"], TOO_LATE)
+        note("settled", item=f"EQ-{item_id}", in_use=in_use)
+        if in_use:
+            self.places.hold(item_id, {name: claim["member_id"]})
+        else:
+            self.places.give_back(item_id, [name])
+```
+
+`places` keeps the request word for word in `asked`, because the desk compares it when a key comes again. If Ben really gets this answer, it says: `ResourceHub stopped in the middle of this, and nothing was booked. Try again.`
+
+After each round of jobs, a worker takes one place whose `ask_at` has passed. `take_due` moves `ask_at` on by 30 seconds first, so a second worker does not take the same one, and if this one dies, the next one gets it. That is the lease of Challenge 14, without a new queue.
+
+#### `app.js`: say it, and leave the button on
+
+One new question, `GET /api/places`, answers `{"used": 2, "most": 3}`. Two screens ask it, together with their first question, so nobody waits longer:
 
 ```js
-// The code and the address are in no view. The database of the item gives them, and that one can be away while the rest of the row is here.
-const notReached = what => msg("warn", "", `${what} cannot be reached right now.`,
-  el("div", { class: "actions" }, el("button", { type: "button", class: "btn sec", onclick: () => draw(true) }, "Try again")));
+// How many of the three places this person uses, or null if nobody can say it now. It is an extra, so no screen fails without it.
+const askPlaces = () => get("/api/places").catch(() => null);
+const allUsed = places => places && places.used >= places.most;
 ```
 
-The row of a loan uses it too, for the address to bring the item to.
+It would be easy to switch *Borrow now* off at three. We do not, for the number on the screen is as old as the screen. Ben may have cancelled something on his phone a minute ago. Then a button that is off would be wrong, and he could do nothing about it. A button that is on can only lead to a refusal, and the refusal is true. So the page informs, and the server decides (BR-14). *Send request* has another reason to stay on: a request needs no place.
 
-**The seven days.** The bars are those of My equipment, drawn by `calendar.js`, which did not change. Below the name, the row says the first day in words, and the next one with free time. For a screen reader the strip is one sentence, and not seven times three small things. An item that takes no requests shows seven times "Not offered", whatever its calendar says, and the reason.
+A refusal can have many reasons: the time is taken, the item was paused, a program died in the middle. Only for one of them does it help to go to My borrowing. The page could look for words in the sentence, but then nobody could change the sentence any more. It asks for the number again:
 
-**When the shards answer, there is no strip.** A line has no `calendar` then, and the row stands without it. Above the list, the page says: "Free days are not shown at this moment. Each item has its calendar." Two other ways were possible, and we chose neither. The page could ask for each item: 20 more questions for one search, and the limit is 100 in 10 seconds. Or the shards could make the strip: they would open 20 desks for each search, and that is the work which this challenge takes away.
-
-The strip is as old as the list. It helps you to choose. The page of the item and the desk decide.
-
-#### `database.py`: thrown away while somebody reads
-
-`rebuild_views.py` drops all tables and creates them again, in one transaction. A search asks two or three questions. If the tables went away between them, it could find new, empty ones, and say "nothing is free" with great confidence. So whoever uses the views first takes part:
-
-```python
-TAKE_PART = "LOCK TABLE counters IN ACCESS SHARE MODE"      # of views: many at once, but nobody while it starts again
-
-    def start_again(self) -> None:
-        """New and empty tables, in one step. Whoever is in the middle of something finishes first, and whoever comes finds the new ones."""
-        with super().writing() as db:
-            db.execute("LOCK TABLE counters")
-            db.execute("DROP SCHEMA public CASCADE")
-            db.execute("CREATE SCHEMA public")
-            db.execute((HERE / self.schema).read_text())
+```js
+      if (kind === "Borrow now" && refusal.status === 409) {    // is it because of the places? The number knows, and nobody has to read the sentence
+        const places = await askPlaces();
+        tellPlaces(places);
+        if (allUsed(places)) refusal.way = link("borrowing", "Go to My borrowing");
+      }
 ```
 
-The new tables come with a row that says `views are not complete`. Only a comparison without any difference removes it. A new and empty container has that row too, so a volume that somebody deletes does no harm: the shards answer until the views are made. The builder makes them by itself when it starts and finds that row.
+`tellPlaces` also corrects what Reserve says, if a place went or came while the page was open. My borrowing and Reserve now ask two questions each, and a refused *Borrow now* one more. All other screens ask as much as before. A quick person makes about 80 requests in 10 seconds, and the limit is 100.
 
-`views` gets the short waits of a replica, half a second for a connection and two for an answer. Whoever has another way should not wait long for the first.
+"Your place is free" is said from the state of the loan. If `people` is away at that moment, the place itself comes back a few seconds later.
 
 ### Build order
 
-1. Copy `challenge-16-lending-desk` to `challenge-17-lending-desk`. Let `check.py` also open My borrowing, and measure before you change anything.
-2. Write `free_periods`, and compare it with the desk for thousands of random calendars. No database yet.
-3. Write `views.sql` and `lines_of`. Test that old lines never replace new ones, and that no code, address or name gets into any line.
-4. Write `ReadViews`: search, free, equipment, borrowing, requests. In a random test, let sometimes the views and sometimes the shards answer. Both must say what the desks say.
-5. Give the reader `history` its new name and its new work. Kill it at every step.
-6. Send every list through `_ready_made`. Stop the builder, and see that you still find your own change at once.
-7. Write `rebuild_views.py`. Kill it at every statement, break a line by hand, and rebuild while people book.
-8. Add the containers, measure again, and run `fresh.py`.
+1. Copy `challenge-17-lending-desk` to `challenge-18-lending-desk`. Write the test in which one member with twenty phones borrows from both shards. It fails: he gets everything.
+2. Add `places` and `claim`. Give the desk its parameter, and write `confirm`. The test passes, but every place that is given up is lost.
+3. Give places back, after a refusal and in `Catalog.desk`. Now cancelling helps.
+4. Kill a copy at every statement of a booking. Write the simple version of `settle`, which only looks and deletes. Then freeze a copy instead of killing it, and see the fourth borrowing. Write "no" into the shard first.
+5. Add `processes` and `step_of`, and follow one loan through all its steps with a clock that you move.
+6. Let `worker.py` call `advance`, and add the reader `workflow`. Stop them at every step.
+7. Show the number on My borrowing and Reserve, and give the refusals their link. Then take the number away, and see that both screens still work.
+8. Write `add_workflow.py`, run it on data from Challenge 17, and add the container. Kill everything at random while people borrow.
 
 ## Run It
 
-```
-$ REQUEST_LIMIT=1000000 docker compose up --build -d --wait --remove-orphans
-```
-
-`fresh.py` and `twice.py` ask faster than a person, so the limit for one person is high here. `--remove-orphans` takes the old container `history` away. If you have data from Challenge 16, the builder makes the views from Kafka before it does anything else. The table `history` in `people` is no longer used, and you may drop it.
-
-**See the lines.** In the browser, Ana opens EQ-1001 on Saturday from 9 AM to 6 PM, Ben asks for 2 to 5 PM, and Ana approves. Then look into the views:
+If you have data from Challenge 17, stop the product and give every open reservation its process and its place first:
 
 ```
-$ docker compose exec views psql -U resourcehub -c "SELECT item_id,
-      lower(during) AT TIME ZONE 'America/Detroit' AS start,
-      upper(during) AT TIME ZONE 'America/Detroit' AS until FROM free"
- item_id |        start        |        until
----------+---------------------+---------------------
-    1001 | 2027-01-09 09:00:00 | 2027-01-09 13:30:00
-    1001 | 2027-01-09 17:30:00 | 2027-01-09 18:00:00
+$ docker compose build
+$ docker compose up -d --wait people shard1 shard2 cache
+$ docker compose run --rm --no-deps --entrypoint python a /app/add_workflow.py
+5 processes, 4 places in use
 ```
 
-Nobody computes anything when Cal searches now. For 10 AM to noon he finds the drill, and for 2 to 5 PM he finds nothing. The log shows where his answer came from. (Take the ID of a search from your own log.)
+In this run all four places were Ben's, from the time before the rule. He keeps them, and My borrowing says `4 of 3 places used.` Then start everything. Without old data, this is all you need:
 
 ```
-$ docker compose exec a python /app/explain.py a.log b.log c.log 964f20f110b9bf36
-Request 964f20f110b9bf36 at b, Dec 25, 2026, 04:23:27
-      0.1 ms  GET /api/items, with category, end, start
-      5.8 ms  a thread took it: M-103 is signed in
-     15.7 ms  no kept answer, so ask the database
-     24.8 ms  the database found 0 lines
-     25.4 ms  the views had it ready
-     26.7 ms  answered 200
+$ docker compose up --build -d --wait
 ```
 
-**Break a line by hand.** We delete what the views know about the free times of the drill:
+**Three, and not four.** In the browser, Ana lists a ladder (EQ-1003), a kayak (EQ-1004) and a projector (EQ-1005), and opens them and the drill for borrow now. Ben borrows the kayak, the projector and the drill, and My borrowing says `3 of 3 places used.` He tries the ladder, too, and is refused, with a link to My borrowing. Then he asks for the ladder for Saturday, 2 to 5 PM. That is Pending. Ana wants to approve it, and reads that the borrower already has three. The request stays in her list. How far is everybody?
 
 ```
-$ docker compose exec views psql -U resourcehub -c "DELETE FROM free WHERE item_id = 1001"
-DELETE 2
+$ docker compose exec workflow python /app/workflow.py
+waits for the approval                          1
+waits for the pickup                            3
+places in use                                   3   by 1 member
+Every open borrowing has its place, and no place is left over
+$ docker compose exec shard2 psql -U resourcehub -c "SELECT item_id, id, step FROM processes"
+ item_id | id  |          step
+---------+-----+------------------------
+    1001 | R-1 | waits for the pickup
+    1003 | R-1 | waits for the approval
+    1005 | R-1 | waits for the pickup
 ```
 
-After four seconds the cache has forgotten too, and Cal no longer finds the drill for 10 AM to noon. **Nothing notices this by itself.** A wrong line stays wrong until the item changes again or somebody compares. No booking is in danger, but Ana loses a borrower. So compare:
+The kayak is not in this list, because EQ-1004 lives in shard 1. Now Ben cancels it, and Ana presses *Approve* again: Confirmed. The log shows a booking and its two commits. (Take an ID from your own log.)
 
 ```
-$ docker compose exec builder python /app/rebuild_views.py --compare
-WRONG for 1 items: EQ-1001. The shards answer now, until the views are made again
-$ docker compose exec builder python /app/rebuild_views.py
-Made from 5 events of 2 items in 1.1 s
-2 items and 5 lines of history compared with the shards: all the same. 0 events are not announced yet
+$ docker compose exec a python /app/explain.py a.log b.log c.log 9900b349253ed666
+Request 9900b349253ed666 at b, Dec 25, 2026, 06:55:07
+      ...
+      8.6 ms  got a connection to people and began a transaction
+     10.9 ms  asked the database to commit
+     11.6 ms  committed, 1 row
+     11.6 ms  the borrower has 2 other places in use, so claimed one
+     12.1 ms  got a connection to shard 2 and began a transaction
+      ...
+     18.0 ms  decided: R-1 is Confirmed
+     25.6 ms  asked the database to commit
+     26.3 ms  committed, 5 rows
+     30.4 ms  answered 200
 ```
 
-Cal finds the drill right after the first command, because the shards answer him. After the second, the views do.
-
-**Take the views away.** `docker compose stop views`, and search again. The first searches at each copy take half a second longer, and then a breaker opens. The answers are the same, and the log says why:
+**A copy that died at the worst moment.** You will not hit the moment between the two commits by hand. But you can write what such a copy leaves behind: a place for the kayak, and no booking. (Let Ben cancel the projector first, so that he has two.)
 
 ```
-      5.0 ms  the views are away, or miss something that this member did or that time changed, so ask the shards
-     12.7 ms  the database found 0 lines
-     13.2 ms  read from the replica of shard 1, which had everything
-     22.3 ms  the database found 0 lines
-     22.9 ms  read from the replica of shard 2, which had everything
-     24.6 ms  answered 200
+$ docker compose exec people psql -U resourcehub -c "INSERT INTO places
+      VALUES (1004, 'M-102 dead', 'M-102', 'POST ...', now() + interval '30 seconds')"
 ```
 
-**How late are the others?** Start `views` again. `fresh.py` makes one change, asks as another member through the door until six answers in a row have it, and does so 20 times for each list. Here 60 others search meanwhile:
+My borrowing says 3 of 3. Half a minute later it says 2 of 3. Look for `settled` in the logs of the workers, and let one tell you why:
 
 ```
-$ python fresh.py --searching 60
-milliseconds until others see it    median     95%  longest   of 20
-  My equipment                         282     330      331
-  My borrowing                         170     258      268
-  Incoming requests                    170     276      299
-  next free slot                       134     321      334
-  search                               151     335      343
-QR-05, 5 seconds: met
+$ docker compose exec a python /app/explain.py worker1.log worker2.log eddcc1faf91591e9
+Request eddcc1faf91591e9 at worker1, Dec 25, 2026, 06:55:56
+      0.4 ms  got a connection to shard 1 and began a transaction
+      ...
+      9.8 ms  committed, 1 row
+     12.6 ms  asked EQ-1004 about a place: nobody has it, and nobody can take it any more
+     15.1 ms  got a connection to people and began a transaction
+      ...
+     16.7 ms  committed, 1 row
+     16.8 ms  gave 1 place back
 ```
 
-Most of this is waiting. The announcer looks for new events every 0.2 seconds, and the builder needs about 10 ms once it has one. If you forget `REQUEST_LIMIT`, `fresh.py` stops and tells you so, because it would only measure its own waiting.
+First the shard, then `people`. The one row in the first commit is the "no".
 
-### What did it cost, and what did it buy?
+**Without Kafka.** `docker compose stop kafka workflow`. Cal asks for the projector for Saturday, 2 to 5 PM, and Ana approves. No event of this gets through, and no process knows of it. Now move the clock by one day and three hours, and look at Cal's notifications: `Reminder: pickup is near` is there, at 1 PM on Saturday. But `Reservation confirmed` is not, because that notice is made from an event. It comes when you start both containers again. `workflow.py` says at every moment that all places are right.
 
-We filled the shards with 100,000 items and a million past reservations, and ran `check.py` for a minute, on one computer with 4 cores. The same script ran against both challenges. Your numbers will differ.
+### What did it cost?
 
-| | 100 people: 16 | now | 200 people: 16 | now | 400 people: 16 | now |
-|---|---|---|---|---|---|---|
-| 95% of searches (target 300 ms) | 118 ms | 53 ms | 301 ms, missed | 51 ms | 479 ms, missed | 119 ms |
-| Searches told to try again | none | none | 0.8% | none | 49.7% | 1.8% |
-| A time when nothing is free, median | 311 ms | 13 ms | 449 ms | 12 ms | 359 ms | 22 ms |
-| A rare word, median | 44 ms | 53 ms | 67 ms | 52 ms | 166 ms | 81 ms |
-| My borrowing, 95% | 48 ms | 22 ms | 144 ms | 21 ms | 874 ms | 107 ms |
-| 95% of confirmations (target 500 ms) | 21 ms | 17 ms | 43 ms | 17 ms | 322 ms | 89 ms |
+A booking now waits for one more commit, and after a refusal its place has to go back, too. We ran `twice.py` with 300 rounds against both challenges, twice each, in turns: three people want the same drill, and each round has one winner. This is the time until they are told yes or no, on one computer with 4 cores. Your numbers will differ.
 
-**The search that finds nothing is quick on this data.** It was the slowest, and now it is as quick as any other. QR-03 is met at 100 people and at 200. At 400 it is met too, but one search in 55 is told to try again. The page of Challenge 16 names 741 ms for 200 people, measured on a slower day. Compare only numbers from the same day.
+| | 17: median | 95% | 18: median | 95% |
+|---|---|---|---|---|
+| Nobody else is there | 20 and 25 ms | 41 and 49 ms | 25 and 30 ms | 45 and 56 ms |
+| 60 others search | 30 and 30 ms | 74 and 70 ms | 36 and 39 ms | 77 and 86 ms |
+| 60 others search, and mail, cache, replicas and views are frozen (in 18 `workflow`, too) | 28 and 28 ms | 59 and 63 ms | 33 and 30 ms | 69 and 64 ms |
 
-**The rare word is not.** The database still reads 100,000 names for it. With few people it takes as long as before.
-
-**Where did the work go?** At 200 people, all containers together needed 178 seconds of processor time in Challenge 16, and now 89. The replicas went from 88 to 2, the shards from 16 to 10. The views took 20, and the builder 1. We added a database and a program, and the whole product works half as much, because most of the work was the same answer again and again.
-
-**What do the seven days cost?** On December 27, 2026 we measured the searches before and after the strip, twice in turn, for a minute each, with nothing else on the machine. These are not the data of the table above. In the new catalog every third item is offered each week for half a year, so an item has ten periods in its calendar, and the items lie in five time zones.
-
-| 95% of searches (target 300 ms) | without the strip | with it |
-|---|---|---|
-| 100 people, first and second time | 88 and 92 ms | 98 and 104 ms |
-| 200 people, first and second time | 205 and 212 ms | 289 and 166 ms |
-
-At 100 people the strip costs about 11 ms. At 200, two runs of the same program differ by more than that, so we cannot say. The target was met each time, once with little room. An answer with 20 lines grows from 7 to 10 KB. We keep the strip, because it saves opening the items one by one.
-
-**The same measurement shows a limit.** In this catalog, a time when nothing is free took about 400 ms (median), with and without the strip, and not 13. `EXPLAIN` says why: for two of the zones, Postgres expected 3,510 free periods at such a time, and there was none. So it chose a plan that reads all 980,000. It guesses from what it knows about the whole table, and with many periods and many zones it guesses badly.
-
-**Without `views`,** at 200 people and on the same data, 95% of searches took 572 ms, and 13.5% were told to try again. That is no better than Challenge 16, and QR-03 is missed. But bookings stay quick: 95% of confirmations took 122 ms. This is what the share of 5 is for.
-
-**A change** showed for others after 158 ms (median) on this large catalog with 200 people, and after 340 ms at most. **Making all lines again** took one builder 3 ms for each item, so about five minutes for 100,000 items.
+So the rule costs about 5 ms, and QR-04 with its 500 ms is far away. In none of these runs was a drill promised twice, or a confirmation lost.
 
 ## Done When
 
-What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The tables of times above are separate measurements, and they are not part of the saved run.
+The PRD's check is: **The process is stopped at every step, and each reservation still finishes or is cleanly undone.**
 
-The PRD's check is: **A view can be deleted and rebuilt correctly, and changes appear within 5 seconds.**
+What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md). The table of times above is a separate measurement, and it is not part of the saved run.
 
 | Area | Test |
 |---|---|
-| Changes appear in time | in containers, through all three copies, with the cache in between: search, next free slot, My borrowing, My equipment and Incoming requests, each alone and while people race and search. The longest in all our runs took 1.7 seconds, for My borrowing while people raced |
-| Deleted and made again | while people book, three times in a row. Afterwards each item and each line of the history is the same as in the shards |
-| People see right answers all the time | Ben books and withdraws while the views are made again and again, and after each step he finds exactly what he did |
-| Killed in the middle | the rebuild dies at each of its 149 statements. The views are whole or nobody reads them, and the next run finishes |
-| Broken by hand | one view emptied, one dropped, a wrong line, a line too many, one missing. The comparison names the item, the shards answer, a rebuild mends it |
-| `views` stopped, silent, or thrown away with its volume | all five lists are right at every moment, also while it comes back |
-| Free periods | the same as `is_available` and `next_free` for 3,000 random calendars |
-| Views and shards say the same | after each of thousands of random steps, for each member and list, and for a walk that changes between the two from page to page |
-| Old lines | a builder that slept, events that come twice, and a builder killed at every point |
-| Your own changes | in every list at once, while the builder stands still. A stranger still sees the old line |
-| Time | a loan is overdue one second after it was due, with no worker and no builder |
-| Nothing private | no code, address, name or email in any of the four tables, after each of 200 random steps |
-| Bookings | QR-04 with `views` silent, and with it all other helpers |
-| A code that cannot be reached | in Chrome, on a phone: the database with the drill is away. My borrowing shows the reservation and says what is missing. "Try again" shows the code and the address when it is back |
-| The seven days | after each of 200 random steps, in three time zones and while the clocks change, the strip is the calendar on the item's page, cut to seven days. It holds no number of a reservation, whoever asks |
-| The seven days on the screen | in Chrome, on a phone and on a desktop: free, taken, kept by the owner, paused, and an item in Chicago. The picture and the words say the same |
-| No strip without the views | the shards give the same lines without the seven days, and the page says so in one line |
+| Stopped at every step | five stories of a loan: in time, late and disputed, missed, lost, taken back. In each, a program is stopped once around every commit and at the start of every transaction that saves something, 1,196 stops in all. Each time, records, history, reminders and places end up exactly as without a stop |
+| Random stops | 10 random weeks of six items: missed pickups, late returns, disputes, losses, retirement. About every fiftieth step, a program ends in the middle. At the end every reservation is finished, no reminder came twice, and all places are back |
+| A booking, killed at every point | a real copy is killed before each statement and around each commit, at 195 points for borrow now, borrow a taken item, approve and cancel. Afterwards Ben can fill up to three again, and never to four |
+| The same, but frozen | the copy sleeps, its place is taken back, others use it, and then it wakes up. For borrow now and for approving. With the simple `settle` this test finds four open borrowings, with ours three |
+| Twenty phones of one member | 1,000 rounds for items in both shards, while their buckets move. Never more than three |
+| One loan on the clock | the steps and reminders of architecture diagram 11, at their times. (Here Ben is five minutes early.) |
+| Without Kafka | a reservation requested, approved and collected meanwhile gets its deadlines and reminders on time |
+| Events twice, late, in another order | nothing changes |
+| No program at all | an expired request cannot be approved, and the desk frees the place of a missed pickup (BR-08) |
+| More than three from Challenge 17 | they stay, and there is no new one before two are left |
+| `people` away while a borrowing ends | Ben gets his answer, and the place comes back later |
+| The tool | finds a missing place and one too many, and mends both |
+| In containers | ten people grab five drills each at the same moment, eight times, while each program and each database is killed at least once. Each time, each of them got three. In the end 240 processes were finished, and no place was left over |
+| Bookings | QR-04 with mail, cache, replicas and views frozen one by one, and all of them together with `workflow` |
+| What a person reads | in Chrome, on a phone. With three places used, *Send request* works and *Borrow now* is refused with a link to My borrowing. After one is cancelled it works. An approval that is refused leaves the request with its buttons. Without the number, both screens work and say nothing of it |
 
-**Every earlier test still passes.** Changed openly: a test in which a *stranger* sees a change at once now lets the builder work first, because this is where he sees it from. My equipment and My borrowing are compared with what their screens show. The lines of a search are compared without the seven days, which have a test of their own. And one test of Challenge 12 lost its reason: what a replica says is no longer kept in the cache, so an old answer cannot be kept either.
+**Every earlier test still passes.** Changed openly: tests in which one member borrows more than three things now cancel in between, or use more members. Approving opens a transaction in `people` too, and so does the end of a loan. And a reminder can now also come with an event, because the workflow opens the desk for it.
+
+**Two tests are patient on purpose.** Twenty phones race for places, and in containers everything is killed while people borrow. In both, a slow computer can lead to something that is not a fault. A cancellation can be told "try again" (503), and then the borrowing is still there in the next round: the first test counts this as late. A borrowing can be told "try again" too, and its place then stays claimed until a worker has asked. No worker runs in the first test, so it does that work itself, as a worker would half a minute later. And a move can break off halfway, with a drill in neither shard: the first test then runs it again before it counts, as `move_items.py` tells you to. Another test breaks a move off on purpose, and sees that the hidden borrowing keeps its place. A program that starts in the very second in which `people` is dead ends at once: the second test reads in its log that this was the reason, and starts it again. What they check about the places is as strict as before: never more than three, and none left over.
 
 ## What's Missing
 
-- **A time when nothing is free can still be slow.** It depends on the catalog, as measured above. In our mix one search in twenty asks for such a time, and QR-03 was met. If more did, the search could first ask `free` alone whether there is any period at all.
-- **Nothing follows a reservation from request to return.** A deadline is a job, a reminder is another one, and nobody holds the whole story. Challenge 18 adds a long process for each reservation, and the limit of three open borrowings. That limit must not be checked in a view: a view is a moment old, and three phones can be faster than that.
-- **One announcer, and nothing makes sure of it.** If it stops, all views stand still, and nobody notices but you. Challenge 19.
-- **One builder has an end.** It needed 3 ms for an item here, nearly all of it for loading the desk. The topic has four partitions, so four builders could share the work, each with its own items. We start one: at 3 ms for each, it gets through about 300 items in a second.
-- **A search for a rare word still looks at all names,** about 40 ms in the views with 100,000 items. Postgres can index parts of words (`pg_trgm`), which would be one more thing to keep up to date on every change. We met the target without it.
-- **A rebuild of a large product takes minutes,** and meanwhile the shards do all the work again. Large products make the new views beside the old ones and then switch. That is the same idea with twice the room.
+- **One announcer, and nothing makes sure of it.** If it stops, processes move on by the clock only, views and notices stand still, and nobody notices but you. If two run, events come twice. That does no harm here, because every reader expects it. Challenge 19 chooses one announcer, and replaces it when it stops.
+- **For half a minute, a place can be lost.** If a copy dies right after the claim, or a shard does not answer in time, Ben has one place too few until a worker has asked. If the shard is away, he waits until it is back, because nobody else can answer.
+- **Nobody is alarmed** when `workflow.py` finds something wrong, or when a process waits for an operator. You have to look. No challenge covers this.
 
 ## Notes
 
-- **Work out an answer when it changes, or when somebody asks?** Views pay on every change, and searches cost little. That is worth it here, because people look many times before they book once. In a product where everybody writes and nobody reads, it would be the wrong way round.
-- **A view can only be thrown away if something else is the truth.** Here, that is the shards. Ask of every table: could I lose it? If you can, say so in its first line, and test it.
-- **"Eventually" needs a number.** The usual word is *eventual consistency*: the copies agree at some point. A member cannot do anything with "at some point". We promise 5 seconds to others, and "at once" to yourself, and measure both.
-- **Keep the slow and right way.** It is the net below every fast one, and the reference for every test.
-- **An event should say what happened, not what to do about it.** The announcer did not change today, although a new reader came.
+- **A long process is a row, not a thread.** A thread remembers where it is, until it dies. A row remembers it as long as the database lives.
+- **Ask what is true, not what you were doing.** Every step of ours could be the first one of a program that has just started. That is why we did not have to write a word about restarting.
+- **Claim first, promise second.** When two commits cannot be one, put the one first that you can take back without hurting anybody.
+- **Events are quick, clocks are sure.** Each covers the weakness of the other: an event can be late, and a clock does not know that something has just happened.
 
 ### What we chose not to do
 
 | Idea | What it buys | Why not here |
 |---|---|---|
-| Event sourcing: save only events, and work out everything else | the full past, and views of any past day | the shards would need a new way to save everything. CQRS does not need it, and our history is already kept |
-| Events with the whole state of an item | the builder never asks the shard | private fields in Kafka for good, and old events would still not have them |
-| One table for each of the five views | each screen has exactly its own | the same facts five times. Two screens can share a table if they ask by different columns |
-| Views inside Postgres (`MATERIALIZED VIEW`) | no builder | it is made again as a whole each time, and cannot reach over two shards |
-| A search engine | typing errors, and words that mean the same | the PRD does not ask for it. It would be fed in the same way, as one more reader |
+| **Two-phase commit** | both databases change together | locks in two databases that wait for a program that may be dead |
+| **An engine for workflows,** such as Temporal | you write the process as one function with "wait 24 hours" in it, and the engine remembers the line. Retries, timers and a screen with all processes are ready | one more server with its own database, for one kind of process with eight steps. We have timers, retries and events already. With twenty kinds of processes, take the engine |
+| **Choreography:** each reader reacts to events, and nobody holds the story | no part in the middle | "how far is R-1?" has no answer, and what nobody reacts to is forgotten. With a process that has a name and a row, we can ask and we can mend. This is **orchestration** |
+| Counting in the view `borrowings` | the view is there already | it is a moment old, and three phones are faster than that (BR-14) |
 
 ### Toward the final architecture
 
 | Today | Becomes | In challenge |
 |---|---|---|
-| `views` with `items`, `free`, `borrowings` and `history` | Read views: "Search, next free slot, My borrowing, My equipment and Incoming requests, plus the activity history" | this is its final form |
-| `builder` and `notifier` | Event consumers | 18 adds `workflow` |
-| `AllLists`, which asks the views first | Read queries, with "Own recent changes, pickup code, address" from the item shards | this is its final form |
-| Replicas for past lending and the old way | Read replicas | this is their final form |
-| The job `look` | Reservation workflow | 18 |
+| `places` in `people` | Borrowing counts: "The limit of three open borrowings (FR-18) counts across items" | this is its final form |
+| `workflow`, `processes` and the job `look` | Reservation workflow: "one long process that survives a stop at any step" | this is its final form |
+| `builder`, `notifier` | Event consumers | this is their final form |
 | One announcer that you start by hand | Leader election for the event relay | 19 |
+
+### Phase 4 is complete
+
+It began with a product that ran in three copies on one database. Challenge 12 added replicas for reading, and 13 split the items over two shards, so that no database has to hold everything. In 14, work that can wait moved to workers, and in 15 every change became an event that others can react to. Then came the care for bad days: 16 lets a slow part fail without taking the others along. 17 made the lists ready before anybody asks. And 18 follows each reservation to its end. This is milestone **M5, Resilient**: "Slow or failed parts don't stop borrowing. Release 2 meets every requirement here."
+
+Does it? Here is every requirement of the PRD, and the challenge in which it first worked:
+
+| Requirement | Challenge |
+|---|---|
+| **FR-01, FR-02** account, sign-in, profile | 4 |
+| **FR-03** lend and borrow with one account | 2 |
+| **FR-04 to FR-06** listing, a code for each unit, windows and blocks | 1 |
+| **FR-07, FR-08** borrow now on or off; edit, pause, retire | 2 |
+| **FR-09, FR-10** search; item page with calendar and next free slot | 4, faster in 7 and 17 |
+| **FR-11** lists page by page | 7 |
+| **FR-12 to FR-15** borrow now, book for later, withdraw and cancel, expire | 2, by jobs since 14 |
+| **FR-16** the next free time after a refusal | 3 |
+| **FR-17** the same request twice | 4 |
+| **FR-18** three open borrowings | 18 |
+| **FR-19 to FR-23** pickup code, condition checks, who has it, return, inspection | 2 |
+| **FR-24** damage and loss, both accounts kept | 2 |
+| **FR-25** notifications and reminders in the app | 4, from events since 15 |
+| **FR-26** email | 14 |
+| **FR-27** past lending and borrowing, history of an item | 4 |
+| **QR-01** no double booking, in any test | 3, and again in 10 with three copies |
+| **QR-02** nothing confirmed is lost in a crash | 5 |
+| **QR-03** 95% of searches under 300 ms | 8 with 100 people, 17 with 200 |
+| **QR-04** 95% of confirmations under 500 ms | 8, and with a part that hangs 16 |
+| **QR-05** a change shows in search within 5 seconds | 11 and 17 |
+| **QR-06** borrowing works when another part is down | 11, 14, 16 |
+| **QR-07** phone and desktop | 4 |
+
+**What is not there.** Two things, plainly:
+
+- **The public demo.** The PRD wants a private sandbox for each visitor, reset on a schedule, with situations to trigger. We have one demo that everybody shares, with a clock you can move.
+- **Going online.** Release 1 and Release 2 "go live" in the PRD. Ours runs on your computer. It has no address, no HTTPS, no backups that are tested, and no mail service that delivers.
+
+Challenges 19 and 20 are optional. They look at how machines agree on something, and add no requirement. What members see is finished here.

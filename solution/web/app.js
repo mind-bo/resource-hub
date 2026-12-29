@@ -178,14 +178,14 @@ function say(title = "", kind = "ok", ...more) {
 }
 
 // Does one thing that can be refused, and says how it ended. no is the bold line of a refusal.
-// A problem with a no of its own comes after a first part that was done, such as a new account.
+// A problem with a no of its own comes after a first part that was done, such as a new account. One with a way has a link that helps.
 async function attempt(work, no = "Not done.") {
   say();
   let waiting;
   const slow = setTimeout(() => waiting = say("Still waiting for an answer.", "info"), 3000);
   try { await work(); }
   catch (problem) {
-    if (problem instanceof Refusal) say(problem.no ?? no, later(problem) ? "warn" : "bad", problem.message, withId(problem));
+    if (problem instanceof Refusal) say(problem.no ?? no, later(problem) ? "warn" : "bad", problem.message, problem.way && [" ", problem.way], withId(problem));
     else if (problem.no) say(problem.no, "warn", "No answer came. Sign in with your email and your password.", withId(problem));
     else say("No answer.", "warn", "Your request may have arrived. Press again: it will not be done twice.", withId(problem));
   } finally { clearTimeout(slow); }
@@ -403,6 +403,10 @@ async function explore() {
 
 // --- one item, and booking it ---
 
+// How many of the three places this person uses, or null if nobody can say it now. It is an extra, so no screen fails without it.
+const askPlaces = () => get("/api/places").catch(() => null);
+const allUsed = places => places && places.used >= places.most;
+
 const under = (item, ...first) => [...first, " · ", item.general_area, " · ", el("span", { class: "code" }, item.code)];
 
 const closed = item => item.paused ? "The owner paused this item. It takes no new requests."
@@ -467,7 +471,7 @@ function freeOrNot(code, period, use) {
 
 // which is "now" (Borrow now stands first), a day that was chosen on the item's page, or nothing.
 async function reserve(code, which = "") {
-  const item = await get(`/api/items/${code}`), today = wall(item.now).slice(0, 10);
+  const [item, places] = await Promise.all([get(`/api/items/${code}`), askPlaces()]), today = wall(item.now).slice(0, 10);
   const top = head(`Reserve: ${item.name}`, under(item, `Owner: ${item.owner.name}`), ...itemChips(item));
   if (item.mine || !item.open_to_requests) {
     const calendar = month(item, day => calendar.show(day));
@@ -503,6 +507,18 @@ async function reserve(code, which = "") {
     later.elements.start.focus();
   }
 
+  // What the places mean here. Both buttons stay on: a request needs no place yet, and one can come free while the page is open.
+  // Only the server knows. used can be over the most, for whoever had more before there was a limit.
+  const beforeLater = el("div", { class: "stack" }), beforeNow = el("div", { class: "stack" }), free = el("p", { class: "small" });
+  function tellPlaces(places) {
+    if (!places) return;
+    const { used, most } = places, close = used - most + 1, full = allUsed(places);
+    beforeLater.replaceChildren(...(full ? [msg("info", "", `You have ${used} open borrowings. The owner can approve this only after ${close > 1 ? `${close} of them are` : "one of them is"} closed.`)] : []));
+    beforeNow.replaceChildren(...(full ? [msg("info", "", "All your places are in use. Return an item or cancel a reservation first. ", link("borrowing", "My borrowing"))] : []));
+    free.textContent = `You have ${Math.max(0, most - used)} of ${most} places free. A request uses none until the owner approves it.`;
+  }
+  tellPlaces(places);
+
   const send = (kind, period, answer, sent) => async () => {
     const [start, end] = period();
     answer.clear();
@@ -511,6 +527,11 @@ async function reserve(code, which = "") {
       go("borrowing", ...sent(r));
     } catch (refusal) {
       if (refusal.nextFree) answer.tell(refusal.nextFree);
+      if (kind === "Borrow now" && refusal.status === 409) {    // is it because of the places? The number knows, and nobody has to read the sentence
+        const places = await askPlaces();
+        tellPlaces(places);
+        if (allUsed(places)) refusal.way = link("borrowing", "Go to My borrowing");
+      }
       throw refusal;
     }
   };
@@ -523,7 +544,7 @@ async function reserve(code, which = "") {
   const later = form([["Send request", "btn wide"]], send("Book for later", laterPeriod, laterFree, r => ["Request sent.", "ok",
       `${r.id} is ${r.state}. ${item.owner.name} has until ${show(r.approval_deadline)} to answer. The time is not held until then.`]),
     several, returnDay, el("div", { class: "fields pair", onchange: () => laterFree.soon() },
-      field("start", "Pickup time", time), field("end", "Return time", time)), laterFree.place);
+      field("start", "Pickup time", time), field("end", "Return time", time)), laterFree.place, beforeLater);
 
   const nowPeriod = () => {
     const { day, end } = now.elements;
@@ -533,12 +554,13 @@ async function reserve(code, which = "") {
   const now = form([["Borrow now", "btn wide"]], send("Borrow now", nowPeriod, nowFree, r => ["Confirmed. The item is held for you.", "ok",
       `${r.id} is ${r.state}. Collect it by ${show(r.pickup_deadline)}.`]),
     el("div", { class: "fields pair", onchange: () => nowFree.soon() },
-      field("day", "Return day", { type: "date", value: today, min: today }), field("end", "Return time", time)), nowFree.place);
+      field("day", "Return day", { type: "date", value: today, min: today }), field("end", "Return time", time)), nowFree.place, beforeNow);
 
   const nowFirst = which === "now" && item.borrow_now;
   const closedYet = neverOpen(item);
   const boxes = [(nowFirst ? box : strong)(null, title, closedYet && p(closedYet), later,
-    el("p", { class: "small" }, "The owner answers within 24 hours, and before the start. The time is not held until then."))];
+    el("p", { class: "small" }, "The owner answers within 24 hours, and before the start. The time is not held until then."),
+    places && free)];
   if (item.borrow_now) boxes[nowFirst ? "unshift" : "push"]((nowFirst ? strong : box)("Borrow now", ...(item.ready
     ? [facts([["Starts", "Now"], ["Collect it", "Within 30 minutes"]]), p("It is confirmed at once. The owner does not have to answer."), now]
     : [p(`It is not ready now: it is ${item.on_loan ? "on loan" : item.state}. You can still send a request for a later time.`)])));
@@ -604,11 +626,12 @@ function loanRow(loan, item) {
 }
 
 async function borrowing() {
-  const items = await get("/api/borrowing");
+  const [items, places] = await Promise.all([get("/api/borrowing"), askPlaces()]);
   const booked = state => items.flatMap(item => item.reservations.filter(r => r.state === state).map(r => [r, item]))
     .sort(([a], [b]) => Date.parse(a.start) - Date.parse(b.start)).map(([r, item]) => reservationRow(r, item));
   const next = [...items.filter(item => item.loan).map(item => loanRow(item.loan, item)), ...booked("Confirmed")], waiting = booked("Pending");
   return [marked(items, head("My borrowing", items.length > 0 && CLOCKS, link("explore", "Explore", "btn sec"))),
+    places && p(`${places.used} of ${places.most} places used. A confirmed reservation or an open loan uses one. A request uses none.`),
     !items.length && (lacking.has(items) ? gap() : empty("Nothing is open", "Find a drill, tent or camera that is free when you need it.", link("explore", "Explore equipment", "btn"))),
     next.length > 0 && el("section", {}, h(2, "Next up"), list(next)),
     waiting.length > 0 && el("section", {}, h(2, "Waiting for an answer"), list(waiting))];
@@ -883,6 +906,9 @@ const recorded = (check, item) => box(`Recorded ${check.moment}`, facts([["Condi
 const actions = (...buttons) => el("div", { class: "actions reports" }, ...buttons);
 const notInTime = r => ["Expired", "Cancelled"].includes(r?.state);
 
+// Only the borrower reads about places. They are the borrower's own matter.
+const USES_ONE = "Until this is settled, it uses one of your three places.";
+
 // The two functions below say what one side of a lending reads and can do now. Each returns
 // at: what steps() gets, or nothing. notes: the messages above. main: the box with the one next thing, and what follows it.
 // next is the first reservation if nothing is on loan. last is what ended last, if nothing is open at all.
@@ -897,7 +923,7 @@ function forBorrower(item, next, last, now) {
     main: [strong("Waiting for the owner", p(`${owner} confirms the return or disagrees.`),
       p("No answer by ", el("b", {}, show(loan.answer_by)), " sends it to an operator."))] };
   if (loan) return { at: [2, loan.overdue || lost], main: [lost
-    ? strong("Marked Missing", p("The loan stays open until it is back or the loss is confirmed."), claim("I found it: it is back"))
+    ? strong("Marked Missing", p("The loan stays open until it is back or the loss is confirmed."), p(USES_ONE), claim("I found it: it is back"))
     : strong(loan.overdue ? "Return it now" : `Due ${show(loan.due_at)}`, p(loan.overdue
       ? "It stays your responsibility until the owner confirms the return."
       : `Take it back to ${owner} in person, then press the button.`), claim("It is back"))] };
@@ -916,9 +942,9 @@ function forBorrower(item, next, last, now) {
   }
 
   if (last.state === "Returned") return { at: [item.checks.some(c => c.loan === last.id && c.moment === "at return") ? 5 : 4],
-    main: [strong("Return acknowledged", p(`It is back with ${owner}. The loan is closed.`), actions(mine("btn"), explore("Explore", "btn sec")))] };
+    main: [strong("Return acknowledged", p(`It is back with ${owner}. The loan is closed. Your place is free.`), actions(mine("btn"), explore("Explore", "btn sec")))] };
   if (last.state === "Lost") return { at: [3, true],
-    main: [strong("This loan is closed as lost", p("The item is retired. The history is kept."), mine("btn"))] };
+    main: [strong("This loan is closed as lost", p("The loan is closed. Your place is free. The item is retired, and its history is kept."), mine("btn"))] };
   if (last.reason === "item not ready") return { at: [1, true], main: [strong(ending(last),
     p(`It was not ready by ${show(last.pickup_deadline)}. This does not count as a missed pickup.`),
     actions(link(`item/${code}`, "Book again", "btn"), explore("Find another item", "btn sec")))] };
@@ -984,7 +1010,7 @@ async function pickup(code) {
     el("div", { class: "actions" }, link(`item/${code}`, "Look at the item", "btn sec"), found && link(`activity/${code}`, "History", "btn sec"))];
 
   const side = loan?.state === "Disputed" ? { at: [3, true], notes: [disputed(item)], main: [strong("An operator will settle this",
-      p("The loan stays open until the operator can say whether it came back. Only the operator can settle it."))] }
+      p("The loan stays open until the operator can say whether it came back. Only the operator can settle it."), !mine && p(USES_ONE))] }
     : (mine ? forOwner : forBorrower)(item, next, last, now);
 
   // A report that the state forbids is not offered. For the borrower it ends with the loan.

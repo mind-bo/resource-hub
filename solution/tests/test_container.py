@@ -1,4 +1,4 @@
-"""The whole product in eighteen containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000, 8025 and 5432 to 5434 free."""
+"""The whole product in nineteen containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000, 8025 and 5432 to 5434 free."""
 import hashlib
 import json
 import random
@@ -9,6 +9,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -25,6 +27,7 @@ from helpers import open_database
 from shards import BUCKETS
 from test_shards import check_places
 from web import DEMO_PASSWORD, programs
+from workflow import OPEN
 
 HERE = Path(twice.__file__).parent
 DOOR = "http://127.0.0.1:8000"
@@ -147,7 +150,7 @@ FAULTS = {
     "a shard starts again": [("restart", "shard2")],
     "the workers are killed": [("kill", "worker1"), ("start", "worker1"), ("kill", "worker2", "worker1")],
     "kafka is stopped": [("stop", "kafka")],
-    "the announcer and its readers are killed": [("kill", "announcer", "builder", "notifier"), ("start", "announcer")],
+    "the announcer and its readers are killed": [("kill", "announcer", "builder", "notifier", "workflow"), ("start", "announcer")],
     "the views are killed": [("kill", "views")],
     "the views hang": [("pause", "views"), 4, ("unpause", "views")],
     "the mail server hangs": [("pause", "mail"), 4, ("unpause", "mail")],
@@ -354,6 +357,12 @@ def caught_up(product):
     raise AssertionError("the replica does not catch up")
 
 
+def give_back(person, drill) -> None:
+    """A member can have only three, and these tests need more. So whoever borrowed one cancels it when it has served."""
+    [mine] = [r for r in person.ask("GET", f"/api/items/{drill}")[1]["reservations"] if r["mine"] and r["state"] == "Confirmed"]
+    assert person.ask("POST", f"/api/items/{drill}/reservations/{mine['id']}/cancel")[0] == 200
+
+
 def where_is(code) -> int:
     return next(n for n, url in enumerate(SHARDS, start=1) if saved([url], f"SELECT * FROM items WHERE display_code = '{code}'"))
 
@@ -367,6 +376,7 @@ def book(ben, record_property=None) -> str:
     if record_property:
         record_property("answers with the booking", f"{sum(has_it)} of {len(has_it)}")
     assert all(has_it)
+    give_back(ben, drill)
     return drill
 
 
@@ -476,8 +486,8 @@ def transactions() -> list[int]:
     return [int(n) for n, in saved(DATABASES, "SELECT pg_snapshot_xmax(pg_current_snapshot())::text")]
 
 
-def test_a_booking_is_one_transaction_in_one_server(product, record_property):
-    """The servers count for themselves. The workers, the announcer and its readers have transactions of their own, so they are not there."""
+def test_a_booking_is_one_transaction_in_people_and_one_in_one_shard(product, record_property):
+    """The first claims a place, the second books, and none spans two servers. To give it back takes one of each again. The servers count for themselves. The workers, the announcer and its readers have transactions of their own, so they are not there."""
     drills, ben = prepare([DOOR], 10), Person("Ben", [DOOR])
     product.compose("stop", *WORKERS, *PROGRAMS)
     Person("Ana", [DOOR]).ask("GET", "/api/activity"), time.sleep(1)
@@ -489,8 +499,11 @@ def test_a_booking_is_one_transaction_in_one_server(product, record_property):
         before, shard = transactions(), where_is(drill)
         assert ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
         now = [after - then for after, then in zip(transactions(), before)]
-        ours, others = ours + now[shard], others + sum(now) - now[shard]
-        assert now == [0, int(shard == 1), int(shard == 2)], now
+        ours, others = ours + now[shard], others + sum(now[1:]) - now[shard]
+        assert now == [1, int(shard == 1), int(shard == 2)], now
+        give_back(ben, drill)
+        now = [after - then for after, then in zip(transactions(), before)]
+        assert now == [2, 2 * (shard == 1), 2 * (shard == 2)], now
     record_property("bookings", len(drills))
     record_property("transactions in the item's server", ours)
     record_property("in the other two", others)
@@ -513,12 +526,14 @@ def test_one_shard_is_away_and_the_other_goes_on(product, fault, back, record_pr
         times.append(time.monotonic() - began)
         return answer.status, answer.headers["X-Partial"]
     try:
-        lost = [threading.Thread(target=ben.ask, args=("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)) for drill in there[1:]]
+        eve = Person("Eve", [DOOR])                 # her three places may be taken, and nobody can say so before the shard is back
+        lost = [threading.Thread(target=eve.ask, args=("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)) for drill in there[1:]]
         [thread.start() for thread in lost]         # many want what is away, and that must not hurt the others
         for drill in here:
             began = time.monotonic()
             booked += ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
             took.append((time.monotonic() - began) * 1000)
+            give_back(ben, drill)
             lists = [status("/api/items", cal), status("/api/activity", ben)]
             noted += lists.count((200, "yes"))
             assert lists == [(200, "yes")] * 2
@@ -529,6 +544,7 @@ def test_one_shard_is_away_and_the_other_goes_on(product, fault, back, record_pr
     product.up()
     time.sleep(6)
     assert ben.ask("POST", f"/api/items/{there[0]}/reservations", twice.BORROW_NOW)[0] == 200
+    give_back(ben, there[0])
     assert [status("/api/items", cal) for _ in range(6)] == [(200, None)] * 6
     record_property("booked", f"{booked} of {len(here)}")
     record_property("95% in ms", f"{faster_than(took, 0.95):.0f}")
@@ -545,12 +561,14 @@ def test_a_copy_can_start_while_a_shard_is_away(product):
     product.compose("restart", "a", "b", "c")
     product.compose("up", "-d", "--no-deps", "--wait", "a", "b", "c")
     drill = next(drill for drill in drills if int(drill[3:]) % BUCKETS not in buckets_of_shard_1())
-    assert Person("Ben", [DOOR]).ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
+    ben = Person("Ben", [DOOR])
+    assert ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[0] == 200
+    give_back(ben, drill)
 
 
 # --- the "done when" of Challenge 16 ------------------------------------------------------------------------
 
-EVERY_HELPER = "mail", "cache", "replica1", "replica2", "views"
+EVERY_HELPER = "mail", "cache", "replica1", "replica2", "views", "workflow"
 
 
 @pytest.fixture
@@ -636,7 +654,7 @@ def test_buckets_move_while_people_race_and_the_mover_is_killed(product, record_
 # --- the workers ------------------------------------------------------------------------------------------
 
 WORKERS = "worker1", "worker2"
-PROGRAMS = "announcer", "builder", "notifier"
+PROGRAMS = "announcer", "builder", "notifier", "workflow"
 
 
 @pytest.fixture
@@ -675,12 +693,12 @@ def until(what, seconds=60):
 
 
 def settled(product, seconds=60) -> None:
-    """Until every event is announced and read by both, and no job is due. Only then has everything come that follows from what people did."""
+    """Until every event is announced and read by all three, and no job is due. Only then has everything come that follows from what people did."""
     def nothing_left() -> bool:
         if due_now() or any(n for n, in saved(SHARDS, "SELECT count(*) FROM activity WHERE event IS NOT NULL")):
             return False
         places = re.findall(r"([\d,]+) of ([\d,]+) events", product.compose("exec", "-T", "builder", "python", "/app/topic.py", ok=False))
-        return len(places) == 2 and all(done == there for done, there in places) and due_now() == 0
+        return len(places) == 3 and all(done == there for done, there in places) and due_now() == 0
     until(nothing_left, seconds)
 
 
@@ -734,6 +752,8 @@ def test_an_email_outage_does_not_stop_borrowing(friday, fault, back, record_pro
         start = time.monotonic()
         states.append(ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[1].get("state"))
         took.append(time.monotonic() - start)
+        if drill != drills[0]:
+            give_back(ben, drill)
     record_property("confirmed", states.count("Confirmed"))
     record_property("95% in ms", f"{sorted(took)[47] * 1000:.0f}")
     assert states == ["Confirmed"] * 50
@@ -756,7 +776,8 @@ def test_an_email_outage_does_not_stop_borrowing(friday, fault, back, record_pro
 def test_workers_are_killed_again_and_again_and_no_job_is_lost(friday, record_property):
     product, ana, ben = friday
     drills, dice, kills = prepare([DOOR], 60), random.Random(14), 0
-    booking = threading.Thread(target=lambda: [ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW) for drill in drills])
+    people = [Person(f"Member{n}", [DOOR]) for n in range(20)]      # three each, the most they can have
+    booking = threading.Thread(target=lambda: [people[n // 3].ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW) for n, drill in enumerate(drills)])
     booking.start()
     while kills < 12:
         for worker in WORKERS:
@@ -812,6 +833,8 @@ def test_without_kafka_everything_can_be_booked_and_the_news_come_later(friday, 
             start = time.monotonic()
             assert ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW)[1]["state"] == "Confirmed"
             took.append(time.monotonic() - start)
+            if drill != drills[-1]:
+                give_back(ben, drill)
         for _ in range(6):                                          # his own changes at once, at every copy
             newest = ben.ask("GET", "/api/activity")[1]["lines"][0]
             assert (newest["item"], newest["what"]) == (drills[-1], "borrowed now")
@@ -819,8 +842,12 @@ def test_without_kafka_everything_can_be_booked_and_the_news_come_later(friday, 
         assert confirmed() == [("EQ-1001",)]                        # what he booked before
         code = ben.ask("GET", "/api/items/EQ-1001")[1]["reservations"][0]["pickup_code"]
         assert ana.ask("POST", "/api/items/EQ-1001/reservations/R-1/handover", {"code": code, "condition": "Good"})[0] == 200
+        cal, evening = Person("Cal", [DOOR]), {"kind": "Book for later", "start": "2027-01-09T17:00", "end": "2027-01-09T18:00"}
+        asked = cal.ask("POST", f"/api/items/{drills[0]}/reservations", evening)[1]["id"]          # so no event of his gets through
+        assert ana.ask("POST", f"/api/items/{drills[0]}/reservations/{asked}/approve")[1]["state"] == "Confirmed"
         wait(ana, 2.5)
         until(lambda: "Reminder: return is due soon" in told(ben))  # reminders are no events
+        until(lambda: "Reminder: pickup is near" in told(cal))
         time.sleep(max(0, 20 - (time.monotonic() - began)))
         waits = sum(n for n, in saved(SHARDS, "SELECT count(*) FROM activity WHERE event IS NOT NULL"))
         assert waits >= 50
@@ -847,7 +874,7 @@ def test_the_announcer_its_readers_and_kafka_are_killed_again_and_again(friday, 
     racing = threading.Thread(target=lambda: results.append(race([DOOR], drills)))
     racing.start()
     while racing.is_alive() or kills < 16:
-        victim = (*PROGRAMS, "kafka")[kills % 4]
+        victim = (*PROGRAMS, "kafka")[kills % 5]
         product.compose("kill", victim)
         product.compose("start", victim)
         product.compose("exec", "-T", "a", "python", "/app/move_items.py", str(int(dice.choice(drills)[3:]) % BUCKETS), str(dice.choice([1, 2])))
@@ -870,6 +897,69 @@ def test_the_announcer_its_readers_and_kafka_are_killed_again_and_again(friday, 
     assert "all the same. 0 events are not announced yet" in said
     each_once()
     print(f"\n{kills} kills\n{said}{product.compose('exec', '-T', 'builder', 'python', '/app/topic.py')}")
+
+
+# --- the places and the processes ("done when" of Challenge 18) -------------------------------------------------
+
+def test_nobody_gets_a_fourth_and_no_place_is_lost_whatever_is_killed(friday, record_property):
+    """Ten people grab five drills at once, again and again, lend one of them to the end and give the others back. Every part dies meanwhile, also the databases."""
+    product, ana, ben = friday
+    drills, dice, kills, got = prepare([DOOR], 50), random.Random(18), 0, []
+    people = [Person(f"Member{n}", [DOOR]) for n in range(10)]
+
+    def mine_now(who: str) -> int:
+        while True:
+            try:
+                return sum(borrower == who for *_, borrower in saved(SHARDS, OPEN))
+            except psycopg.OperationalError:                        # it is just starting again
+                time.sleep(0.2)
+
+    def lives(n: int) -> None:
+        me, mine = people[n], drills[5 * n:5 * n + 5]
+        who = me.ask("GET", "/api/me")[1]["id"]
+        with ThreadPoolExecutor(5) as hands:
+            for _ in range(8):
+                answers = list(hands.map(lambda drill: me.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW), mine))
+                here = [(f"/api/items/{drill}", answer) for drill, (status, answer, _) in zip(mine, answers) if status == 200]
+                got.append(len(here))
+                assert len(here) == mine_now(who) <= 3
+                for m, (item, r) in enumerate(here):
+                    if m:
+                        assert me.ask("POST", f"{item}/reservations/{r['id']}/cancel")[0] == 200
+                        continue
+                    assert ana.ask("POST", f"{item}/reservations/{r['id']}/handover", {"code": r["pickup_code"], "condition": "Good"})[0] == 200
+                    assert me.ask("POST", f"{item}/steps/claim")[0] == 200 and ana.ask("POST", f"{item}/steps/acknowledge")[0] == 200
+                    assert ana.ask("POST", f"{item}/inspection", {"passed": True, "condition": "Good"})[0] == 200
+
+    victims = [*"abc", *WORKERS, *PROGRAMS, "kafka", "people", "shard1", "shard2", "cache", "views"]
+    with ThreadPoolExecutor(10) as threads:
+        living = [threads.submit(lives, n) for n in range(10)]
+        while not all(one.done() for one in living) or kills < len(victims):
+            victim = victims[kills] if kills < len(victims) else dice.choice(victims)
+            product.compose("kill", victim)
+            product.compose("start", victim)
+            kills += 1
+            time.sleep(dice.random())
+    [one.result() for one in living]
+    product.up()
+    try:
+        settled(product, 90)
+    except AssertionError:          # who starts just while people is dead ends, sometimes 40 s later. Then somebody has to start it, as here
+        ended = product.compose("ps", "-a", "--status", "exited", "--services").split()
+        assert ended and all("The database people does not answer" in product.compose("logs", one) for one in ended)
+        record_property("ended, for people was away when they started", ", ".join(ended))
+        product.up()
+        settled(product, 180)
+    tool = lambda *words: product.compose("exec", "-T", "workflow", "python", "/app/workflow.py", *words, ok=False)
+    until(lambda: "no place is left over" in tool(), 90)                # whoever died with a place in hand: a worker asks for it within a minute
+    said = tool()
+    record_property("kills", kills)
+    record_property("most for one person", max(got))
+    record_property("places left over", int(re.search("places in use +([0-9]+)", said)[1]) - 1)
+    record_property("processes finished", int(re.search("finished +([0-9,]+)", said)[1].replace(",", "")))
+    record_property("got at once", ", ".join(f"{n} of five: {times} times" for n, times in sorted(Counter(got).items())))
+    assert re.findall(r"(\S.*?) {2,}(\d+)", said)[0] == ("waits for the pickup", "1") and re.search("places in use +1 ", said)        # Ben's, from Friday
+    assert re.findall("waits for|gives", said) == ["waits for"] and max(got) == 3
 
 
 # --- the views ("done when" of Challenge 17) ------------------------------------------------------------------

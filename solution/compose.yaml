@@ -139,6 +139,13 @@ services:
     environment: *with-kafka
     healthcheck: { disable: true }
 
+  workflow:                                     # reads them too, and moves the process of each reservation on
+    <<: *copy
+    entrypoint: ["python", "/app/reader.py", "workflow", "--demo"]
+    command: []
+    environment: *with-kafka
+    healthcheck: { disable: true }
+
   door:
     image: nginx:1.29-alpine
     ports: ["127.0.0.1:8000:8000"]              # the one address for people
