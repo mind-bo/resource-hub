@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from catalog import Catalog
 from clock import TestClock
+from database import Database
 from desk import LendingDesk
 from models import OPERATOR, Category, Item
 
@@ -36,11 +37,30 @@ def new_desk(start: datetime = FRIDAY_10AM) -> LendingDesk:
     return desk
 
 
+OPEN = []
+
+
+def open_database(url, kind=Database, **options) -> Database:
+    """The tests start hundreds of threads on one item, so they wait longer than the product does."""
+    OPEN.append(kind(url, **{"patience": 30} | options))
+    return OPEN[-1]
+
+
+def close_pools() -> None:
+    while OPEN:
+        OPEN.pop().pool.close()
+
+
+def counted_codes(first: int):
+    codes = count(first)
+    return lambda: str(next(codes))
+
+
 def catalog_on(database, items=1, new_code=lambda: "4821", kind=Catalog) -> Catalog:
-    """A catalog in this file, with 300 members and some drills that are open all year."""
+    """A catalog in this database, with 300 members and some drills that are open all year."""
     with database.writing() as db:
-        db.executemany("INSERT INTO members VALUES (?, ?, ?, '', '', '')",
-                       [(f"M-{n}", f"P{n}", f"p{n}@x") for n in range(100, 400)])
+        db.execute("INSERT INTO members SELECT 'M-' || n, 'P' || n, 'p' || n || '@x', '', '', '' FROM generate_series(100, 399) n")
+        db.execute("UPDATE counters SET last = 399 WHERE name = 'members'")
     catalog = kind(database, TestClock(FRIDAY_10AM), new_code)
     for _ in range(items):
         with catalog.desk(catalog.list_item(OWNER, **DRILL)) as desk:
@@ -49,7 +69,7 @@ def catalog_on(database, items=1, new_code=lambda: "4821", kind=Catalog) -> Cata
 
 
 def saved(catalog, code="EQ-1001") -> LendingDesk:
-    """What the file says about an item now."""
+    """What the database says about an item now."""
     with catalog.look(code) as desk:
         return desk
 

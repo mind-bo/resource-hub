@@ -1,59 +1,48 @@
-"""Two ways to lose bookings, so that crash.py can show it would notice."""
-import sqlite3
-import threading
+"""Mistakes and bad moments, so that the tests can show what each part is there for."""
 import time
 from contextlib import contextmanager
 
-from database import Database
+from database import Counting, Database
 
 
 class NoTransactions(Database):
-    """Saves record by record: every statement is a small transaction of its own."""
+    """Saves statement by statement: each is a small transaction of its own, so no lock outlives its statement."""
 
     @contextmanager
     def writing(self):
-        yield self.connection
+        with self.connection() as db:
+            yield db
 
 
-class LateCommit(Database):
-    """Answers first. One commit every 50 ms for everybody, because a commit is slow."""
+class Careless(Counting):
+    def execute(self, question, values=None, **options):
+        return super().execute(question.replace("FOR UPDATE", ""), values, **options)
 
-    def __init__(self, path):
-        super().__init__(path)
-        self.shared = sqlite3.connect(path, autocommit=True, check_same_thread=False,
-                                      cached_statements=0)       # two threads must not share a statement
-        self.shared.row_factory = sqlite3.Row
-        threading.Thread(target=self.commit_now_and_then, daemon=True).start()
 
-    @property
-    def connection(self):
-        return getattr(self, "shared", None) or super().connection
+class NoLock(Database):
+    """Transactions, but nobody waits for anybody. Only what the database refuses by itself is left."""
 
-    def commit_now_and_then(self):
-        while True:
-            time.sleep(0.05)
-            with self.turn:
-                if self.shared.in_transaction:
-                    self.shared.execute("COMMIT")
+    def __init__(self, url, **options):
+        super().__init__(url, **options)
+        self.pool.connection_class = Careless
+
+
+class Slow(Database):
+    """Everything is decided and nothing is committed yet, for one second: time to stop a copy at the worst moment."""
 
     @contextmanager
     def writing(self):
-        if not hasattr(self, "shared"):         # the file is still being made
-            with super().writing() as db:
-                yield db
-            return
-        with self.turn:
-            if not self.shared.in_transaction:
-                self.shared.execute("BEGIN IMMEDIATE")
-            yield self.shared
-
-    @contextmanager
-    def reading(self):
-        with self.turn:
-            yield self.shared
+        with super().writing() as db:
+            yield db
+            time.sleep(1)
 
 
-if __name__ == "__main__":          # python broken.py NoTransactions --demo --file ... --port ...
+def drop_constraint(database: Database) -> None:
+    with database.connection() as db:
+        db.execute("ALTER TABLE reservations DROP CONSTRAINT one_promise_at_a_time")
+
+
+if __name__ == "__main__":          # python broken.py NoLock --demo --port 8001
     import sys
 
     import main

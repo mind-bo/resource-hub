@@ -8,10 +8,9 @@ import pytest
 
 import lists
 from clock import TestClock
-from database import Database
-from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at
+from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, counted_codes
 from lists import Filters
-from main import build, counted_codes
+from main import build
 from models import Category, Member, Refused
 from storage import insert, rows_of, to_row
 from test_cache import browser
@@ -25,11 +24,11 @@ HOUR, MINUTE, TICK = timedelta(hours=1), timedelta(minutes=1), timedelta(microse
 
 
 @pytest.fixture
-def world(new_file):
+def world(new_database):
     """A program without the web around it, and beside it the slow way that opens every desk."""
     def make(items=5, start=FRIDAY_10AM, page=2):
         lists.PAGE = page
-        database = Database(new_file())
+        database = new_database()
         with database.writing() as db:
             for id, name, area in [(OWNER, "Ana", AREAS[0]), (BORROWER, "Ben", AREAS[2]), (OTHER, "Cal", AREAS[3]),
                                    ("M-104", "Dee", AREAS[0]), ("M-105", "Eli", AREAS[0])]:
@@ -105,10 +104,9 @@ def something_happens(catalog, dice) -> None:
 def time_passes(catalog, dice) -> None:
     """Often to the very moment of a deadline, or to just before it. Nobody sweeps."""
     now = catalog.clock.now()
-    deadlines = [text for text, in catalog.database.connection.execute("SELECT wake_at FROM items WHERE wake_at > ?",
-                                                                       (lists.to_column(now),))]
+    deadlines = [row["wake_at"] for row in catalog.database.ask("SELECT wake_at FROM items WHERE wake_at > %s ORDER BY wake_at, id", [now])]
     if deadlines and dice.random() < 0.5:
-        catalog.clock.advance(datetime.fromisoformat(dice.choice(deadlines)) - now - dice.choice([TICK, 0 * TICK]))
+        catalog.clock.advance(dice.choice(deadlines) - now - dice.choice([TICK, 0 * TICK]))
     else:
         catalog.clock.advance(dice.choice([0, 1, 20, 60, 300, 1000]) * MINUTE)
 
@@ -121,10 +119,10 @@ def any_filters(catalog, dice) -> Filters:
         start = catalog.clock.now().astimezone(CHICAGO).replace(tzinfo=None, second=0, microsecond=0) + dice.randint(
             -3, 200) * timedelta(minutes=30)
         end = start + dice.choice([-1, 0, 1, 2, 6, 60]) * timedelta(minutes=30)
-        booked = catalog.database.connection.execute('SELECT "start", blocked_until FROM reservations'
-                                                     " WHERE state = 'Confirmed' ORDER BY pickup_code DESC LIMIT 1").fetchone()
+        booked = catalog.database.ask('SELECT "start", blocked_until FROM reservations'
+                                      " WHERE state = 'Confirmed' ORDER BY pickup_code DESC LIMIT 1")
         if booked and dice.random() < 0.4:              # right before a reservation, or right after its buffer
-            before, after = (datetime.fromisoformat(t).astimezone(CHICAGO).replace(tzinfo=None) for t in booked)
+            before, after = (t.astimezone(CHICAGO).replace(tzinfo=None) for t in booked[0].values())
             start, end = dice.choice([(before - HOUR, before), (before - 2 * HOUR, before - HOUR / 2),
                                       (after, after + HOUR), (after - MINUTE, after + HOUR)])
     return Filters((some(["dri", "DRILL", "ä", "STRASSE", "%", "zz"]) or "").casefold(),
@@ -190,8 +188,8 @@ def test_every_list_says_what_the_desks_say_at_any_moment(world, seed, record_pr
 
 
 @pytest.mark.parametrize("rule, without", [
-    ("AND (state = 'Fulfilled' OR pickup_deadline > :now)", ""),            # a missed pickup that is not saved yet
-    ("AND return_claimed_at <= :claimed_by", "AND FALSE"),                  # 48 hours without an answer, not saved yet
+    ("AND (state = 'Fulfilled' OR pickup_deadline > %(now)s)", ""),            # a missed pickup that is not saved yet
+    ("AND return_claimed_at <= %(claimed_by)s", "AND FALSE"),                  # 48 hours without an answer, not saved yet
     ("AND a.\"start\" < asked.\"end\" AND asked.\"start\" < a.\"end\"", "AND FALSE"),               # owner blocks
     ("asked.blocked_until AND", "asked.\"end\" AND"),                       # the buffer after the new borrowing
     ("AND outcome IS NULL", "AND FALSE")])                                  # open damage reports
@@ -279,10 +277,9 @@ def test_page_numbers_repeat_and_skip(world, record_property):
     app, catalog, _ = world(0, page=2)
     for area in ("Ann Arbor, MI", "Chicago, IL", "Chicago, IL", "Chicago, IL"):
         catalog.list_item(OWNER, **DRILL | {"general_area": area})
-    db = catalog.database.connection
-    number = lambda page: [code for code, in db.execute(
+    number = lambda page: [row["display_code"] for row in catalog.database.ask(
         "SELECT display_code FROM items WHERE state <> 'Retired' ORDER BY area_folded <> 'ann arbor, mi', id"
-        " LIMIT 2 OFFSET ?", (2 * page,))]
+        " LIMIT 2 OFFSET %s", [2 * page])]
     get = browser(app)
     first = get("M-104", "/api/items", {})
     assert number(0) == [line["code"] for line in first["lines"]] == ["EQ-1001", "EQ-1002"]
@@ -372,9 +369,9 @@ def test_an_item_that_is_not_due_has_nothing_to_save(world, seed, record_propert
     dice, skipped, to_save, swept = random.Random(seed), 0, 0, 0
     for _ in range(300):
         (time_passes if dice.random() < 0.4 else something_happens)(catalog, dice)
-        now = lists.to_column(catalog.clock.now())
-        rows = catalog.database.connection.execute("SELECT display_code, coalesce(wake_at > ?, TRUE) FROM items", (now,))
-        for code, later in rows.fetchall():
+        now = catalog.clock.now()
+        rows = catalog.database.ask("SELECT display_code, coalesce(wake_at > %s, TRUE) FROM items", [now])
+        for code, later in [row.values() for row in rows]:
             if later:
                 with catalog.look(code) as desk:
                     after = rows_of(desk)
@@ -387,8 +384,7 @@ def test_an_item_that_is_not_due_has_nothing_to_save(world, seed, record_propert
         if dice.random() < 0.2:
             catalog.apply_deadlines()
             swept += 1
-            assert catalog.database.connection.execute(
-                "SELECT count(*) FROM items WHERE wake_at <= ?", (now,)).fetchone()[0] == 0
+            assert catalog.database.ask("SELECT * FROM items WHERE wake_at <= %s", [now]) == []
     record_property("opened", skipped)
     record_property("with something to save", to_save)
     assert skipped > 300 and swept > 20

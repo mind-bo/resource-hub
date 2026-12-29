@@ -1,7 +1,6 @@
 """Done when: any failed request can be explained from its ID alone."""
 import json
 import random
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -11,12 +10,13 @@ from datetime import timedelta
 from pathlib import Path
 
 import httpx
+import psycopg
 import pytest
 
 import explain
-from database import Database
+from helpers import open_database
 from test_races import at_once
-from web import SLOT, WINDOW, Person, demo_app, running
+from web import SLOT, WINDOW, Person, demo_app, programs, running
 
 HERE = Path(__file__).parent.parent
 RESERVE = "/api/items/EQ-1001/reservations"
@@ -136,8 +136,8 @@ def test_every_no_that_random_requests_get_is_explained(app_people, record_prope
 # --- something breaks ------------------------------------------------------------------------------
 
 def rows(app):
-    count = "SELECT (SELECT count(*) FROM reservations), (SELECT count(*) FROM activity), (SELECT count(*) FROM notifications)"
-    return tuple(app.state.catalog.database.connection.execute(count).fetchone())
+    count = "SELECT (SELECT count(*) FROM reservations) r, (SELECT count(*) FROM activity) a, (SELECT count(*) FROM notifications) n"
+    return tuple(app.state.catalog.database.ask(count)[0].values())
 
 
 def test_an_unexpected_error_in_the_middle_of_a_command(app_people, monkeypatch, record_property):
@@ -173,51 +173,45 @@ def test_an_error_after_the_commit(app_people, monkeypatch, record_property):
     assert rows(app)[0] == before[0] + 1                        # and the database agrees
 
 
-def test_a_full_disk(new_file, record_property):
-    class Small(Database):
-        most = 10**6
-
-        @property
-        def connection(self):
-            db = super().connection
-            db.execute(f"PRAGMA max_page_count = {self.most}")
-            return db
-    file = new_file()
-    database = Small(file)
-    app = demo_app(file, database=database)
-    with running(app) as address:
-        ana = Person(address, "ana@example.com")
-        Small.most = 1
-        database.most = database.connection.execute("PRAGMA page_count").fetchone()[0]
-        answers = [ana.post("/api/items/EQ-1001/reports/damage", {"account": "x" * 2000}) for _ in range(5)]
-        full = next(a for a in answers if a.status_code == 500)
-        said = why(app, full)
-        record_property("the tool says", in_short(said))
-        assert "failed: OperationalError SQLITE_FULL" in said
-        assert "The disk is full, so the change could not be saved. Nothing was saved" in said
-        assert ana.get("/api/items").status_code == 200             # looking still works
-        Small.most = database.most = 10**6
-        assert ana.post("/api/items/EQ-1001/reports/damage", {"account": "x" * 2000}).status_code in (200, 409)
+def test_a_database_that_cannot_save(app_people, record_property):
+    """A disk that is full, as the database reports it."""
+    app, (ana, ben, cal) = app_people
+    before = rows(app)
+    with app.state.catalog.database.connection() as db:
+        db.execute("CREATE FUNCTION full_disk() RETURNS trigger AS $$ BEGIN RAISE disk_full; END $$ LANGUAGE plpgsql;"
+                   "CREATE TRIGGER full_disk BEFORE INSERT ON activity EXECUTE FUNCTION full_disk()")
+    answer = ben.post(RESERVE, SLOT, key="k")
+    said = why(app, answer)
+    record_property("rows before", str(before))
+    record_property("rows after", str(rows(app)))
+    record_property("the tool says", in_short(said))
+    assert answer.status_code == 503 and "failed: Unreachable 53100" in said and rows(app) == before
+    assert "The disk of the database is full, so the change could not be saved. Nothing was saved" in said
+    assert ana.get("/api/items").status_code == 200                 # looking still works
+    with app.state.catalog.database.connection() as db:
+        db.execute("DROP TRIGGER full_disk ON activity")
+    assert ben.post(RESERVE, SLOT, key="k").json()["id"] == "R-1"
 
 
-def test_a_file_that_another_program_holds(new_file, record_property):
-    file = new_file()
-    app = demo_app(file, database=Database(file, patience=0.4))
-    with running(app) as address:
+def test_an_item_that_somebody_else_holds(new_url, tmp_path, record_property):
+    url = new_url()
+    app = demo_app(url, database=open_database(url, patience=0.4), log=tmp_path / "a.log")
+    with running(app) as address, psycopg.connect(url) as other:
         ben = Person(address, "ben@example.com")
-        other = sqlite3.connect(file, autocommit=True)
-        other.execute("BEGIN IMMEDIATE")
+        other.execute("SELECT * FROM items WHERE display_code = 'EQ-1002' FOR UPDATE")
+        assert ben.get("/api/items/EQ-1002").status_code == 200                                 # looking waits for nobody
+        assert ben.post("/api/items/EQ-1001/reservations", SLOT).status_code == 409             # another item: no wait
         answer = ben.post("/api/items/EQ-1002/steps/pause")
-        other.execute("ROLLBACK")
+        other.rollback()
         said = why(app, answer)
         record_property("the tool says", in_short(said))
-        assert answer.status_code == 500 and "SQLITE_BUSY" in said and "got the turn" not in said
-        assert "Another program was writing in the database file" in said and "Nothing was saved" in said
+        assert answer.status_code == 503 and "55P03" in said and "to itself" not in said
+        assert "Somebody else was changing this item and did not finish in time. Nothing was saved" in said
         assert ben.post("/api/items/EQ-1002/steps/pause").status_code == 200
 
 
 def slowly(app, monkeypatch, seconds):
-    """Every command holds the turn to write for a while."""
+    """Every command holds its item for a while."""
     tell = app.state.catalog.tell
     started = threading.Event()
 
@@ -229,21 +223,30 @@ def slowly(app, monkeypatch, seconds):
     return started
 
 
-def test_a_slow_request_and_the_one_that_waits_behind_it(app_people, monkeypatch, record_property):
+def test_a_slow_request_and_the_one_that_waits_for_the_same_item(app_people, monkeypatch, record_property):
     app, (ana, ben, cal) = app_people
     started, answers = slowly(app, monkeypatch, 0.6), {}
-    first = threading.Thread(target=lambda: answers.update(first=ben.post("/api/items/EQ-1002/steps/pause")))
+    first = threading.Thread(target=lambda: answers.update(first=ben.post("/api/items/EQ-1001/steps/pause")))
     first.start()
     started.wait()
     second = ana.post("/api/items/EQ-1001/steps/pause")
     first.join()
     said = why(app, second)
-    record_property("waited behind", explain.re.search("waiting behind (.{16})", said)[1])
-    record_property("the first was", answers["first"].headers["x-request-id"])
     record_property("the tool says", in_short(said))
-    assert f"got the turn to write, after waiting behind {answers['first'].headers['x-request-id']}" in said
-    assert said.count(" ms went by before ") == 2
-    assert 'ms went by before "committed' in why(app, answers["first"])
+    record_property("about the first it says", in_short(why(app, answers["first"])))
+    assert 'ms went by before "has EQ-1001 to itself' in said and said.count(" ms went by before ") == 2
+    assert 'ms went by before "asked the database to commit' in why(app, answers["first"])
+
+
+def test_two_items_do_not_wait_for_each_other(app_people, monkeypatch, record_property):
+    """The queue of Challenge 5 was one for the whole file. Now it is one for each item."""
+    app, (ana, ben, cal) = app_people
+    started, begin = slowly(app, monkeypatch, 0.6), time.perf_counter()
+    answers = at_once(*[lambda code=code: ben.post(f"/api/items/{code}/steps/pause") for code in ("EQ-1001", "EQ-1002")])
+    took = time.perf_counter() - begin
+    record_property("each holds its item for", "0.6 s")
+    record_property("both were answered after", f"{took:.1f} s")
+    assert {a.status_code for a in answers} == {403, 200} and took < 1.1
 
 
 def test_an_answer_repeated_from_a_request_key(app_people, record_property):
@@ -278,33 +281,35 @@ def test_a_client_that_waits_is_not_gone(app_people):
         assert "nobody was there" not in why(app, answer)
 
 
-def test_a_program_that_was_killed(new_file, record_property):
-    """The real program in a process of its own, killed while a request waits for the file."""
-    file = new_file()
-    program = subprocess.Popen([sys.executable, HERE / "main.py", "--demo", "--file", file, "--port", "8019"],
-                               stdout=subprocess.PIPE, text=True)
-    try:
-        while "is open" not in program.stdout.readline():
-            pass
-        for _ in range(100):
-            try:
-                ben = Person("http://127.0.0.1:8019", "ben@example.com")
-                break
-            except httpx.ConnectError:
-                time.sleep(0.05)
-        other = sqlite3.connect(file, autocommit=True)
-        other.execute("BEGIN IMMEDIATE")
+def test_a_program_that_was_killed(new_url, tmp_path, record_property):
+    """The real program in a process of its own, killed while a request waits for an item."""
+    url = new_url()
+    with programs(url, 1, tmp_path) as [(address, program)], psycopg.connect(url) as other:
+        ben = Person(address, "ben@example.com")
+        other.execute("SELECT * FROM items FOR UPDATE")
         threading.Thread(target=lambda: pytest.raises(httpx.HTTPError, ben.web.post, RESERVE, json=SLOT, headers={
             "X-Request-ID": "dead" * 4, "Idempotency-Key": "k"}), daemon=True).start()
         time.sleep(0.5)
-    finally:
         program.kill()
         program.wait()
-    said = subprocess.run([sys.executable, HERE / "explain.py", file.with_suffix(".log"), "dead" * 4],
+    said = subprocess.run([sys.executable, HERE / "explain.py", tmp_path / "copy1.log", "dead" * 4],
                           capture_output=True, text=True).stdout
     record_property("the tool says", said.split("\n\n")[-1])
-    assert "It never ended. The program stopped, or is still busy, after this: a thread took it: M-102 is signed in." in said
+    assert "It never ended. The program stopped, or is still busy, after this: got a connection and began a transaction." in said
     assert "Nothing is saved." in said
+
+
+def test_one_request_at_two_copies(new_url, tmp_path):
+    """The first copy gave no answer, and the door asked the second. One ID, and what each of them did."""
+    url = new_url()
+    apps = [demo_app(url, log=tmp_path / f"{name}.log") for name in "ab"]
+    ids = {"X-Request-ID": "feed" * 4, "Idempotency-Key": "k"}
+    for app in apps:
+        with running(app) as address:
+            assert Person(address, "ben@example.com").web.post(RESERVE, json=SLOT, headers=ids).status_code == 409
+    said = subprocess.run([sys.executable, HERE / "explain.py", *sorted(tmp_path.glob("*.log")), "feed" * 4],
+                          capture_output=True, text=True).stdout
+    assert said.index("at a, ") < said.index("a new request key") < said.index("at b, ") < said.index("answered before")
 
 
 def test_a_request_that_never_arrived(app_people):
@@ -314,10 +319,10 @@ def test_a_request_that_never_arrived(app_people):
 
 # --- what must never be written -----------------------------------------------------------------------
 
-def test_what_people_write_never_reaches_the_log(new_file, capfd, record_property):
+def test_what_people_write_never_reaches_the_log(new_url, tmp_path, capfd, record_property):
     """Something recognizable in every field of every request, in the path, the query and the headers."""
-    file = new_file()
-    app = demo_app(file, new_code=lambda: "PICKUP-SECRET")
+    app = demo_app(new_url(), log=tmp_path / "x.log")
+    app.state.catalog.new_code = lambda: "PICKUP-SECRET"
     secrets = ["PICKUP-SECRET", "Bearer", "demo-password", "example.com", "Example Street", "Sample Road", "Ann Arbor",
                "Ana", "Ben", "Cordless", "SECRET"]
     with running(app) as address:

@@ -1,11 +1,8 @@
 import argparse
-import itertools
 import os
 import secrets
-import threading
 from collections.abc import Callable
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import uvicorn
@@ -28,26 +25,16 @@ from tracing import Tracing
 DETROIT = ZoneInfo("America/Detroit")
 DEMO_START = datetime(2027, 1, 8, 10, 0, tzinfo=DETROIT)
 DEMO_PASSWORD = "demo-password"
+DATABASE_URL = "postgresql://resourcehub:demo@127.0.0.1:5432/resourcehub"        # docker compose up db
 
 
 def random_code() -> str:
     return f"{secrets.randbelow(10_000):04d}"
 
 
-def counted_codes(first: int) -> Callable[[], str]:
-    """4821, 4822, ... so a demo repeats exactly. Two desks may ask at the same moment."""
-    codes, lock = itertools.count(first), threading.Lock()
-
-    def new_code() -> str:
-        with lock:
-            return str(next(codes))
-    return new_code
-
-
-def next_code(database: Database) -> int:
-    """A demo that starts again goes on counting where it stopped."""
-    last = "SELECT max(CAST(pickup_code AS INTEGER)) FROM reservations"
-    return (database.connection.execute(last).fetchone()[0] or 4820) + 1
+def demo_codes(database: Database) -> Callable[[], str]:
+    """4821, 4822, ... so a demo repeats exactly. All copies draw from one sequence."""
+    return lambda: str(database.ask("SELECT nextval('demo_codes') AS code")[0]["code"])
 
 
 def list_first_items(catalog: Catalog, ana: Member, ben: Member) -> None:
@@ -68,7 +55,7 @@ def list_first_items(catalog: Catalog, ana: Member, ben: Member) -> None:
 
 
 def add_demo(catalog: Catalog, members: Members) -> list[str]:
-    """Three people and two items, unless the file already has them. Returns the accounts."""
+    """Three people and two items, unless the database already has them. Returns the accounts."""
     emails = [f"{name.lower()}@example.com" for name in ("Ana", "Ben", "Cal")]
     if not catalog.codes():
         people = [members.sign_up(email.split("@")[0].title(), email, DEMO_PASSWORD, "Ann Arbor, MI")
@@ -83,25 +70,37 @@ def build(database: Database, clock: Clock, new_code: Callable[[], str], operato
     members = Members(database, clock)
     recent = Recent(clock)
     catalog = Catalog(database, clock, new_code, tell=Notifier(members).tell, changed=recent.item_changed)
-    accounts = add_demo(catalog, members) if isinstance(clock, DemoClock) else []
+    accounts = []
+    if isinstance(clock, DemoClock):
+        with database.alone():                  # three copies start together, and one of them adds the people
+            accounts = add_demo(catalog, members)
     app = make_app(catalog, members, Sessions(database, clock), Notifications(database),
                    Lists(database, clock), recent, operator_key, accounts, log)
     app.state.catalog, app.state.members, app.state.recent = catalog, members, recent
     return app
 
 
+def check_kind(database: Database, demo: bool) -> None:
+    """The people of a demo all have a known password, so a demo never becomes the real product by accident."""
+    was_demo, used = database.ask("SELECT EXISTS (SELECT * FROM demo_clock) AS demo, EXISTS (SELECT * FROM members) AS used")[0].values()
+    if used and was_demo != demo:
+        raise SystemExit("This database holds a demo. Give the product one of its own." if was_demo else
+                         "This database holds real data. Give the demo one of its own.")
+
+
 def main() -> None:
     options = argparse.ArgumentParser()
     options.add_argument("--demo", action="store_true", help="invented people, and a clock you can move")
-    options.add_argument("--file", help="where to save (resourcehub.db, or demo.db with --demo)")
+    options.add_argument("--name", default="resourcehub", help="the name of this copy, and of its log")
     options.add_argument("--host", default="127.0.0.1", help="who can reach it: 127.0.0.1 is this machine only")
     options.add_argument("--port", type=int, default=8000)
     options.add_argument("--no-log", action="store_true", help="only to measure what the log costs")
     given = options.parse_args()
-    file = given.file or ("demo.db" if given.demo else "resourcehub.db")
-    database, log = Database(file), None if given.no_log else Log(Path(file).with_suffix(".log"))
+    log = None if given.no_log else Log(f"{given.name}.log")
+    database = Database(os.environ.get("DATABASE_URL", DATABASE_URL))
+    check_kind(database, given.demo)
     if given.demo:
-        app = build(database, DemoClock(database, DEMO_START), counted_codes(next_code(database)), "demo-operator", log)
+        app = build(database, DemoClock(database, DEMO_START), demo_codes(database), "demo-operator", log)
         print(f"Demo. Sign in as ana@example.com, ben@example.com or cal@example.com with {DEMO_PASSWORD}")
     else:
         operator_key = os.environ.get("OPERATOR_KEY")
@@ -110,8 +109,9 @@ def main() -> None:
             print(f"The operator's key for settle.py is {operator_key}")
         app = build(database, SystemClock(), random_code, operator_key, log)
     start_sweep(app.state.catalog, log=log)
-    print(f"ResourceHub is open on http://{given.host}:{given.port} and saves in {file}. Ctrl+C closes it.", flush=True)
+    print(f"ResourceHub, copy {given.name}, is open on http://{given.host}:{given.port}. Ctrl+C closes it.", flush=True)
     uvicorn.run(app, host=given.host, port=given.port, log_level="warning", proxy_headers=False)   # a visitor cannot say where they come from
+    database.pool.close()
 
 
 if __name__ == "__main__":

@@ -96,4 +96,4 @@ def note_failure(error: BaseException) -> None:
         if code.co_filename.startswith(HERE):
             way.append(f"{Path(code.co_filename).name}:{step.tb_lineno} {code.co_name}")
         step = step.tb_next
-    note("failed", error=type(error).__name__, sqlite=getattr(error, "sqlite_errorname", None), way=way)
+    note("failed", error=type(error).__name__, database=getattr(error.__cause__ or error, "sqlstate", None), way=way)

@@ -1,7 +1,6 @@
 # saved data and logs belong to one machine
 **/*.db*
 **/*.log*
-twice/
 # secrets
 .env
 # not needed to run

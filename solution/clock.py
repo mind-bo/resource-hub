@@ -32,20 +32,19 @@ class TestClock:
 
 
 class DemoClock:
-    """The clock of a demo. Its time is in the file, so a restart cannot take it back."""
+    """The clock of a demo. Its time is a row, so all copies read the same one, and a restart cannot take it back."""
 
     def __init__(self, database: Database, start: datetime):
         self.database = database
         with database.writing() as db:
-            db.execute("INSERT INTO demo_clock SELECT ? WHERE NOT EXISTS (SELECT * FROM demo_clock)",
-                       (start.astimezone(UTC).isoformat(),))
+            db.execute("INSERT INTO demo_clock VALUES (1, %s) ON CONFLICT DO NOTHING", (start,))
 
     def now(self) -> datetime:
-        return datetime.fromisoformat(self.database.connection.execute("SELECT now FROM demo_clock").fetchone()[0])
+        return self.database.ask("SELECT now FROM demo_clock")[0]["now"]
 
     def advance(self, duration: timedelta) -> None:
         with self.database.writing() as db:
-            db.execute("UPDATE demo_clock SET now = ?", ((self.now() + duration).isoformat(),))
+            db.execute("UPDATE demo_clock SET now = now + %s", (duration,))
 
 
 def to_utc(local: datetime) -> datetime:

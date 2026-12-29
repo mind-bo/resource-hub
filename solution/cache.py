@@ -3,6 +3,7 @@ import threading
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from clock import Clock
@@ -13,7 +14,8 @@ KEEP_FOR = timedelta(seconds=5)
 
 @dataclass(frozen=True)
 class Entry:
-    made_at: datetime           # when we began to read the file, so never later than what the answer shows
+    made_at: datetime           # when we began to read, so never later than what the answer shows
+    kept_since: float           # the same moment on a clock that never stands still. The clock of the demo does
     answer: Any
 
 
@@ -38,9 +40,9 @@ class Cache:
             note("cache", kept=bool(found))
             if found:
                 return found.answer
-            changes, made_at = self.changes, self.clock.now()
-            answer = make()                         # reads the file, and takes its time
-            self._keep(key, Entry(made_at, answer), changes)
+            changes, made_at, since = self.changes, self.clock.now(), monotonic()
+            answer = make()                         # reads the database, and takes its time
+            self._keep(key, Entry(made_at, since, answer), changes)
             return answer
 
     def forget(self, key: Hashable) -> None:
@@ -57,7 +59,9 @@ class Cache:
         now = self.clock.now()
         with self.lock:
             entry = self.entries.get(key)
-        return entry if entry and entry.made_at <= now < entry.made_at + KEEP_FOR else None
+        if entry and entry.made_at <= now < entry.made_at + KEEP_FOR and monotonic() < entry.kept_since + KEEP_FOR.total_seconds():
+            return entry
+        return None
 
     def _keep(self, key: Hashable, entry: Entry, changes: int) -> None:
         with self.lock:

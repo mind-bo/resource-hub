@@ -1,26 +1,33 @@
 """A real server and people who use it, for the tests that go through HTTP."""
+import contextlib
+import os
+import signal
+import socket
+import subprocess
+import sys
 import threading
 import time
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 
 import httpx
 import uvicorn
 
 from clock import DemoClock
-from database import Database
-from helpers import FRIDAY_10AM
+from helpers import FRIDAY_10AM, open_database
 from log import Log
-from main import DEMO_PASSWORD, build, counted_codes, next_code
+from main import DEMO_PASSWORD, build, demo_codes
 
+HERE = Path(__file__).parent.parent
 WINDOW = {"start": "2027-01-09T09:00", "end": "2027-01-09T18:30"}
 SLOT = {"kind": "Book for later", "start": "2027-01-09T14:00", "end": "2027-01-09T17:00"}
 
 
 @contextmanager
-def running(app, **settings):
+def running(app):
     """The app on a free port of this machine, stopped at the end."""
-    server = uvicorn.Server(uvicorn.Config(app, **{"host": "127.0.0.1", "log_level": "warning"} | settings | {"port": 0}))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     while not server.started:
@@ -33,10 +40,34 @@ def running(app, **settings):
         thread.join(timeout=10)
 
 
-def demo_app(file, start=FRIDAY_10AM, database=None, new_code=None):
-    database = database or Database(file)
-    return build(database, DemoClock(database, start), new_code or counted_codes(next_code(database)), "op",
-                 Log(file.with_suffix(".log")))
+@contextmanager
+def programs(url, count, folder, *options, start=("main.py",)):
+    """The real program, as often as asked, in processes of their own. Gives (address, process) for each."""
+    with contextlib.ExitStack() as sockets:
+        free = [sockets.enter_context(socket.socket()) for _ in range(count)]
+        for one in free:
+            one.bind(("127.0.0.1", 0))
+        ports = [one.getsockname()[1] for one in free]
+    started = [subprocess.Popen([sys.executable, HERE / start[0], *start[1:], "--demo", "--name", f"copy{n}", "--port", str(port), *options],
+                                cwd=folder, env=os.environ | {"DATABASE_URL": url}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+               for n, port in enumerate(ports, start=1)]
+    try:
+        for program, port in zip(started, ports):
+            while socket.socket().connect_ex(("127.0.0.1", port)):
+                assert program.poll() is None, "the program did not start"
+                time.sleep(0.02)
+        yield [(f"http://127.0.0.1:{port}", program) for program, port in zip(started, ports)]
+    finally:
+        for program in started:
+            program.send_signal(signal.SIGCONT)
+            program.kill()
+            program.wait()
+
+
+def demo_app(url, start=FRIDAY_10AM, database=None, log=None):
+    """One copy of the program. Call it again with the same address for another copy."""
+    database = database or open_database(url)
+    return build(database, DemoClock(database, start), demo_codes(database), "op", log and Log(log))
 
 
 class Person:

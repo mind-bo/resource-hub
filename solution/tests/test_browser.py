@@ -6,15 +6,16 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
+import psycopg
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
 import explain
+from helpers import open_database
 from lists import Lists
 from main import DEMO_PASSWORD
-from test_twice import copies, free_ports
-from twice import programs, promised_twice
-from web import SLOT, Person
+from twice import prepare, promised_twice
+from web import SLOT, WINDOW, Person, demo_app, programs, running
 
 PHONE, DESKTOP = {"width": 390, "height": 844}, {"width": 1280, "height": 900}
 NASTY = '<img src=x onerror="document.title=\'hacked\'"> <b>drill</b>'
@@ -754,7 +755,6 @@ def test_a_failure_shows_its_id_and_the_tool_explains_it(open_browser, app, reco
     choose(ben, "Saturday, January 9", "14:00", "17:00")
     press(ben, "Send request")
     expect(ben.locator("#message")).to_have_text(re.compile("No answer.* Request [0-9a-f]{16}$"), timeout=15_000)
-    shot(ben, "no-answer-phone")
     record_property("Ben reads after the fault", ben.locator("#message").text_content())
     record_property("the tool says of the fault", said := explained(ben))
     assert "Something unexpected broke: ZeroDivisionError" in said
@@ -786,7 +786,7 @@ def test_the_number_can_be_taken_from_the_screen(open_browser, app, people, monk
         assert re.fullmatch("[0-9a-f]{16}", selected)
         page.wait_for_timeout(50)                               # the last line is written just after the answer
         printed = subprocess.run([sys.executable, Path(explain.__file__), app.log.path, selected], capture_output=True, text=True).stdout
-        assert printed.startswith(f"Request {selected}, ")
+        assert printed.startswith(f"Request {selected} at demo, ")
         return selected, printed
 
     page.goto("/#/reserve/EQ-1001")
@@ -818,7 +818,6 @@ def test_a_failed_page_can_be_tried_again(open_browser, people, record_property)
     expect(heading).to_be_focused()
     expect(page.locator("main .msg")).to_have_text(re.compile("^No answer. Try again. Request [0-9a-f]{16}$"))
     record_property("Ben reads", page.locator("main").inner_text())
-    shot(page, "page-failed-phone")
     first = number.inner_text()
     press(page, "Try again")                                    # still cut off: another request, so another number
     expect(number).not_to_have_text(first)
@@ -1119,32 +1118,119 @@ def test_borrow_now_on_a_page_from_the_cache(app, address, open_browser, record_
     assert page.problems == []
 
 
-# EXPECTED FAILURE OF THE PRODUCT, as in test_twice.py. Challenge 10 turns this test round: then Cal is refused,
-# and Ana reads Ben's name at every copy.
-def test_ana_reads_another_name_at_each_copy(open_browser, tmp_path, record_property):
-    """Two copies with a file each. Ben and Cal borrow the same drill until 5 PM, and Ana opens it at both."""
-    files = copies(tmp_path, "ab")
-    with programs(files, free_ports()) as addresses:
-        for name, at in zip(("Ben", "Cal"), addresses):         # one after the other, because this is no race
-            page = open_browser(name.lower(), at=at, viewport=PHONE)
-            show(page, "reserve/EQ-1001/now")
-            form = page.locator("form").filter(has=page.get_by_role("button", name="Borrow now"))
-            form.locator("[name=day]").fill("2027-01-09")
-            form.locator("[name=end]").fill("17:00")
-            expect(form.get_by_text("Free for this whole time.")).to_be_visible()
-            press(page, "Borrow now")
-            says(page, "^Confirmed. The item is held for you. R-1 is Confirmed.")
-            record_property(f"{name} reads", page.locator("#message").inner_text().replace("\n", " "))
-            assert page.problems == []
-        for copy, name, at in zip("AB", ("Ben", "Cal"), addresses):
-            ana = open_browser("ana", at=at, viewport=PHONE)    # a window of its own: one cookie counts at both ports
-            show(ana, "pickup/EQ-1001")
-            heading = ana.get_by_role("heading", name="Hand over to")
-            expect(heading).to_have_text(f"Hand over to {name}")
-            record_property(f"Ana reads at {copy}", heading.inner_text())
-            shot(ana, f"ana-at-copy-{copy.lower()}-phone")
-            assert ana.problems == []
-    assert promised_twice(files) == {"EQ-1001"}
+def now_form(page, drill, end):
+    """Opens Borrow now and fills it, up to the press on the button."""
+    show(page, f"reserve/{drill}/now")
+    form = page.locator("form").filter(has=page.get_by_role("button", name="Borrow now"))
+    form.locator("[name=day]").fill("2027-01-09")
+    form.locator("[name=end]").fill(end)
+    expect(form.get_by_text("Free for this whole time.")).to_be_visible()
+
+
+def words(page):
+    return page.locator("#message").inner_text().replace("\n", " ")
+
+
+# The test of Challenge 9, turned round: there Ben and Cal both read "Confirmed", and Ana read another name at each copy.
+def test_two_people_at_two_copies_and_one_gets_it(open_browser, new_url, tmp_path, record_property):
+    """Three copies on one database. Ben and Cal borrow the same drill at two of them, and Ana opens it at all three."""
+    with programs(url := new_url(), 3, tmp_path) as started:
+        a, b, c = addresses = [address for address, _ in started]
+        raced, second = prepare([a], 2)
+        ben, cal = people = [open_browser(name, at=at, viewport=PHONE) for name, at in (("ben", a), ("cal", b))]
+        anas = [open_browser("ana", at=at, viewport=PHONE) for at in addresses]     # a window for each: one cookie counts at all ports
+
+        def ana_reads(drill, name):
+            for copy, ana in zip("abc", anas):
+                show(ana, f"pickup/{drill}")
+                heading = ana.get_by_role("heading", name="Hand over to")
+                expect(heading).to_have_text(f"Hand over to {name}")
+                if drill == raced:
+                    record_property(f"Ana reads at {copy}", heading.inner_text())
+
+        for page in people:
+            now_form(page, raced, "17:00")                      # both read that it is free
+        go = ben.evaluate("Date.now() + 300")
+        for page in people:                                     # and both press in the same moment
+            page.evaluate("""go => { const button = [...document.querySelectorAll('button')].find(b => b.textContent === 'Borrow now');
+                                     setTimeout(() => button.click(), go - Date.now()); }""", go)
+        for name, page in zip(("Ben", "Cal"), people):
+            says(page, "R-1 is Confirmed|The slot is taken")
+            record_property(f"{name} reads", words(page))
+        [(winner, _)] = [one for one in zip(("Ben", "Cal"), people) if "R-1 is Confirmed" in words(one[1])]
+        loser = cal if winner == "Ben" else ben
+        says(loser, "^Not borrowed. The slot is taken for part of that time.* Request [0-9a-f]{16}$")
+        expect(loser.get_by_text("No later time of that length is free.")).to_be_visible()
+        ana_reads(raced, winner)
+        number = loser.locator("#message code").inner_text()
+        said = subprocess.run([sys.executable, Path(explain.__file__), *sorted(tmp_path.glob("*.log")), number],
+                              capture_output=True, text=True).stdout
+        record_property("the tool says", said)
+        assert f"Request {number} at copy{people.index(loser) + 1}, " in said
+        assert "The product said no: The slot is taken for part of that time." in said
+
+        # Once more, and Cal asks after Ben. No race, so Ben has this one in every picture. Whether he also has the first one, nobody can say.
+        for page in people:
+            now_form(page, second, "15:00")
+        press(ben, "Borrow now")
+        says(ben, "^Confirmed. The item is held for you. R-1 is Confirmed.")
+        shot(ben, "ben-has-it-phone")
+        press(cal, "Borrow now")                                # his page still says that it is free
+        says(cal, "^Not borrowed. The slot is taken for part of that time.")
+        expect(cal.get_by_role("button", name="Use Sat, Jan 9, 2027, 3:30 PM to 4:30 PM")).to_be_visible()
+        shot(cal, "cal-is-refused-phone")
+        ana_reads(second, "Ben")
+        assert promised_twice(url) == set()
+        assert [page.problems for page in (*people, *anas)] == [[]] * 5
+
+
+def test_the_page_without_a_database(open_browser, new_url, server, record_property):
+    """One copy, and its database refuses everybody for a while. Ben has two tabs open: he presses in one and reloads the other."""
+    url = new_url()
+    with running(demo_app(url, database=open_database(url, patience=3))) as address:        # as long as the product waits
+        ana = Person(address, "ana@example.com")
+        ana.post("/api/items/EQ-1001/windows", WINDOW)
+        page = open_browser("ben", at=address, viewport=PHONE)
+        show(page, "reserve/EQ-1001")
+        choose(page, "Saturday, January 9", "14:00", "17:00")
+        other = page.context.new_page()
+        other.goto("/#/borrowing")
+        expect(other.get_by_role("heading", name="My borrowing")).to_be_visible()
+        keys = []
+        page.on("request", lambda request: request.method == "POST" and keys.append(request.headers["idempotency-key"]))
+
+        name = url.rsplit("/", 1)[1]
+        with psycopg.connect(f"{server}/postgres", autocommit=True) as db:
+            db.execute(f"ALTER DATABASE {name} ALLOW_CONNECTIONS false")
+            db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s", [name])
+            try:
+                press(page, "Send request")
+                says(page, "^Still waiting for an answer.")
+                record_property("Ben reads while waiting", words(page))
+                shot(page, "still-waiting-phone")
+                expect(page.locator("#message")).to_have_text(re.compile("^No answer. Your request may have arrived. Press again: it will not be done twice."
+                                                                         " Request [0-9a-f]{16}$"), timeout=40_000)
+                record_property("after the press", words(page))
+                other.reload()
+                expect(other.get_by_role("heading", name="This page did not load.")).to_be_visible(timeout=20_000)
+                expect(other.locator("main .msg")).to_have_text(re.compile("^No answer. Try again. Request [0-9a-f]{16}$"))
+                assert other.get_by_label("Password").count() == 0          # he is still signed in, and nobody says otherwise
+                record_property("after a reload", other.locator("main").inner_text().replace("\n", " "))
+                shot(other, "page-failed-phone")
+            finally:
+                db.execute(f"ALTER DATABASE {name} ALLOW_CONNECTIONS true")
+        press(other, "Try again")
+        expect(other.get_by_role("heading", name="My borrowing")).to_be_visible(timeout=15_000)
+        record_property("when it is back, after Try again", other.locator("h1").inner_text())
+        press(page, "Send request")
+        says(page, "R-1 is Pending")
+        record_property("when it is back, after the same press", words(page))
+        reservations = ana.item()["reservations"]
+        record_property("tries", len(keys))
+        record_property("different keys", len(set(keys)))
+        record_property("reservations", len(reservations))
+        assert [r["id"] for r in reservations] == ["R-1"] and len(keys) == 5 and len(set(keys)) == 1
+        assert page.problems == []
 
 
 def test_a_held_key_asks_once(open_browser, people):

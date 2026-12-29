@@ -1,13 +1,13 @@
 """Turns the desk of one item into rows, and rows into a desk. Decides nothing."""
-import json
 from collections.abc import Callable
 from dataclasses import fields
-from datetime import UTC, datetime
+from datetime import datetime
 from functools import cache
-from sqlite3 import Connection, Row
 from types import NoneType
 from typing import Any, get_args, get_type_hints
 from zoneinfo import ZoneInfo
+
+from psycopg import Connection
 
 from clock import Clock
 from desk import LendingDesk, TimeRules
@@ -19,25 +19,19 @@ RECORDS = {"availability": AvailabilityPeriod, "reservations": Reservation, "loa
            "checks": ConditionCheck, "issues": Issue, "activity": ActivityEntry}
 COUNTS = ("windows_added", "blocks_added", "told")      # numbers of the desk, kept in the item's row
 
-type Rows = dict[tuple, dict[str, Any]]                 # (table, key...) -> column -> value
+type Row = dict[str, Any]                               # column -> value
+type Rows = dict[tuple, Row]                            # (table, key...) -> row
 
 
 def to_column(value: Any) -> Any:
-    match value:
-        case datetime():
-            return value.astimezone(UTC).isoformat(timespec="microseconds")
-        case list():
-            return json.dumps(value)
-        case ZoneInfo():
-            return value.key
-        case _:
-            return value                    # text (a state too), a number, True or False, or None
+    """Postgres knows moments, lists, and True and False by itself. Only a time zone needs help."""
+    return value.key if isinstance(value, ZoneInfo) else value
 
 
-FROM_COLUMN = {datetime: datetime.fromisoformat, list[str]: json.loads}
+AS_IT_IS = (datetime, list[str])            # everything else is made from its text or number, such as ReservationState
 
 
-def to_row(record: Any) -> dict[str, Any]:
+def to_row(record: Any) -> Row:
     return {f.name: to_column(getattr(record, f.name)) for f in fields(record)}
 
 
@@ -47,7 +41,7 @@ def readers(kind: type) -> dict[str, Callable[[Any], Any]]:
     found = {}
     for name, hint in get_type_hints(kind).items():
         [plain] = {hint} if NoneType not in get_args(hint) else set(get_args(hint)) - {NoneType}
-        found[name] = FROM_COLUMN.get(plain, plain)
+        found[name] = (lambda value: value) if plain in AS_IT_IS else plain
     return found
 
 
@@ -59,7 +53,7 @@ def rows_of(desk: LendingDesk) -> Rows:
     """Every row this desk should have."""
     rows = {("items",): to_row(desk.item) | {name: getattr(desk, name) for name in COUNTS} | {
         "name_folded": desk.item.name.casefold(), "area_folded": desk.item.general_area.casefold(),
-        "wake_at": to_column(desk.wake_at)}}
+        "wake_at": desk.wake_at}}
     for table in RECORDS:
         for number, record in enumerate(getattr(desk, table), start=1):
             row = to_row(record)
@@ -72,21 +66,31 @@ def rows_of(desk: LendingDesk) -> Rows:
     return rows
 
 
-def load(db: Connection, code: str, clock: Clock, new_code: Callable[[], str], rules: TimeRules) -> tuple[LendingDesk, int]:
-    """The desk of one item, as it was saved, and the ID of the item."""
-    item = db.execute("SELECT * FROM items WHERE display_code = ?", (code,)).fetchone()
+def number_of(id: str | int) -> tuple[int, str]:
+    """Sorts R-2 before R-10. Activity entries have only a number."""
+    return len(str(id)), str(id)
+
+
+def load(db: Connection, code: str, clock: Clock, new_code: Callable[[], str], rules: TimeRules,
+         to_change: bool = False) -> tuple[LendingDesk, int]:
+    """The desk of one item, as it was saved, and the ID of the item. To change it, wait until nobody else does."""
+    item = db.execute(f"SELECT * FROM items WHERE display_code = %s {'FOR UPDATE' if to_change else ''}", (code,)).fetchone()
     if item is None:
         raise NotFound("There is no item {}.", typed=code)
     desk = LendingDesk(from_row(Item, item), clock, new_code, rules)
     for name in COUNTS:
         setattr(desk, name, item[name])
-    desk.wake_at = item["wake_at"] and datetime.fromisoformat(item["wake_at"])
+    desk.wake_at = item["wake_at"]
+    with db.pipeline():                     # send every question at once, and then read the answers
+        found = {table: db.execute(f"SELECT * FROM {table} WHERE item_id = %s", (item["id"],))
+                 for table in (*RECORDS, "first_results", "reminders_sent")}
+        found = {table: answer.fetchall() for table, answer in found.items()}
     for table, kind in RECORDS.items():
-        found = db.execute(f"SELECT * FROM {table} WHERE item_id = ? ORDER BY length(id), id", (item["id"],))
-        setattr(desk, table, [from_row(kind, row) for row in found])        # R-2 comes before R-10
-    for row in db.execute("SELECT * FROM first_results WHERE item_id = ?", (item["id"],)):
+        rows = sorted(found[table], key=lambda row: number_of(row["id"]))
+        setattr(desk, table, [from_row(kind, row) for row in rows])
+    for row in found["first_results"]:
         desk.first_results[row["actor"], row["key"]] = FirstResult(row["asked"], Answer(row["status"], row["body"]))
-    for row in db.execute("SELECT * FROM reminders_sent WHERE item_id = ?", (item["id"],)):
+    for row in found["reminders_sent"]:
         desk.reminded.add((row["type"], row["record"]))
     return desk, item["id"]
 
@@ -99,17 +103,25 @@ def save(db: Connection, item_id: int, before: Rows, after: Rows) -> None:
             insert(db, table, {"id" if table == "items" else "item_id": item_id} | row)
         elif row != before[place]:
             changed = {name: value for name, value in row.items() if value != before[place][name]}
-            where = "id = ?" if table == "items" else "item_id = ? AND id = ?"
-            db.execute(f"UPDATE {table} SET {', '.join(f'"{name}" = ?' for name in changed)} WHERE {where}",
+            where = "id = %s" if table == "items" else "item_id = %s AND id = %s"
+            db.execute(f"UPDATE {table} SET {', '.join(f'"{name}" = %s' for name in changed)} WHERE {where}",
                        (*changed.values(), item_id, *place[1:]))
     for table, record_id in before.keys() - after.keys():       # only a window or a block can go away
-        db.execute(f"DELETE FROM {table} WHERE item_id = ? AND id = ?", (item_id, record_id))
+        db.execute(f"DELETE FROM {table} WHERE item_id = %s AND id = %s", (item_id, record_id))
 
 
-def insert(db: Connection, table: str, row: dict[str, Any]) -> None:
+def insert(db: Connection, table: str, row: Row) -> None:
     names = ", ".join(f'"{name}"' for name in row)
-    db.execute(f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+    db.execute(f"INSERT INTO {table} ({names}) VALUES ({', '.join(['%s'] * len(row))})", tuple(row.values()))
 
 
-def add_notification(db: Connection, notice: Notification) -> None:
-    insert(db, "notifications", to_row(notice) | {"id": None})      # the database counts them
+def next_number(db: Connection, name: str) -> int:
+    """1, 2, 3, ... The row stays locked until the commit, so whoever reads number 7 can read all before it."""
+    return db.execute("INSERT INTO counters VALUES (%s, 1) ON CONFLICT (name) DO UPDATE SET last = counters.last + 1"
+                      " RETURNING last", (name,)).fetchone()["last"]
+
+
+def add_notifications(db: Connection, notices: list[Notification]) -> None:
+    """Counted for each member. Always in the order of the members, so that two transactions never wait for each other."""
+    for notice in sorted(notices, key=lambda notice: notice.member_id):
+        insert(db, "notifications", to_row(notice) | {"id": next_number(db, f"notifications of {notice.member_id}")})

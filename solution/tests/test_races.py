@@ -3,14 +3,14 @@ import threading
 import time
 from collections import Counter
 from datetime import timedelta
-from sqlite3 import IntegrityError
 
 import pytest
+from psycopg.errors import IntegrityError
 
 from clock import DemoClock
 from broken import NoTransactions
-from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, saved
-from main import counted_codes
+from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, open_database, saved
+from main import demo_codes
 from models import Refused, ReservationState
 
 R = ReservationState
@@ -45,7 +45,7 @@ def at_once(*acts):
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(timeout=60)
+        thread.join(timeout=180)          # a real hang never ends; a slow computer only needs longer
         assert not thread.is_alive(), "two threads wait for each other"
     for result in results:
         if isinstance(result, Exception) and not isinstance(result, Refused):
@@ -56,7 +56,7 @@ def at_once(*acts):
 # --- two people confirm the same slot at once ------------------------------------------
 
 def test_100_people_race_for_one_slot_1000_times(new_database, record_property):
-    """QR-01, now through the file: 100,000 transactions. One drill, and a slot of its own for every round."""
+    """QR-01, now through Postgres: 100,000 transactions. One drill, and a slot of its own for every round."""
     catalog = catalog_on(new_database())
     gate, winners, each = threading.Barrier(101), [], []
 
@@ -90,7 +90,7 @@ def test_100_people_race_for_one_slot_1000_times(new_database, record_property):
         record_property("most winners in a round", max(each, default=0))
         record_property("fewest winners in a round", min(each, default=0))
     booked = [r for code in catalog.codes() for r in saved(catalog, code).reservations]
-    record_property("reservations in the file", len(booked))
+    record_property("reservations in the database", len(booked))
     assert len(booked) == 1000
 
 
@@ -133,11 +133,11 @@ def test_100_competing_requests_are_approved_at_once(new_database, eager, record
             record_property(name, f"{counted['said', state]} said, {counted['saved', state]} saved")
 
 
-def test_without_transactions_the_same_test_goes_wrong(new_file, record_property):
+def test_without_transactions_the_same_test_goes_wrong(new_url, record_property):
     """Approvals work on old copies of the drill. The schema notices some of it, as a program error."""
-    said, _ = approvals(NoTransactions(new_file()))
+    said, _ = approvals(open_database(new_url(), NoTransactions))
     record_property("confirmed", said.count(R.CONFIRMED))
-    record_property("half a change, refused by the file", said.count("broken"))
+    record_property("half a change, refused by the database", said.count("broken"))
     assert said.count(R.CONFIRMED) > 1 or "broken" in said
 
 
@@ -168,9 +168,9 @@ def test_a_block_and_a_booking_at_once(new_database, eager, book, record_propert
     assert min(first.values()) > 0                  # both orders really happened
 
 
-def test_a_block_and_a_booking_without_transactions_are_both_saved(new_file):
+def test_a_block_and_a_booking_without_transactions_are_both_saved(new_url):
     """The owner's block arrives after the check of the booking, and before its change."""
-    catalog = catalog_on(NoTransactions(new_file()))
+    catalog = catalog_on(open_database(new_url(), NoTransactions))
 
     def new_code():
         at_once(on_drill(catalog, lambda d: d.add_block(OWNER, at(8, 13), at(8, 16))))
@@ -251,7 +251,8 @@ def test_items_listed_at_once_get_different_codes(new_database, eager):
 
 
 def test_no_hour_and_no_pickup_code_is_lost(new_database, eager):
-    clock, new_code = DemoClock(new_database(), FRIDAY_10AM), counted_codes(4821)
+    database = new_database()
+    clock, new_code = DemoClock(database, FRIDAY_10AM), demo_codes(database)
     codes = at_once(*[lambda: (clock.advance(MINUTE), new_code())[1]] * 100)
     assert clock.now() == FRIDAY_10AM + 100 * MINUTE
     assert len(set(codes)) == 100

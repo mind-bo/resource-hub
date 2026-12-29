@@ -200,7 +200,7 @@ def test_reading(people):
 
 
 def test_times_are_on_the_clock_of_the_item(app, people, record_property):                          # BR-16
-    """Ben asks for a drill in Detroit and a saw in Chicago at the same moment. The file has one time, in UTC."""
+    """Ben asks for a drill in Detroit and a saw in Chicago at the same moment. The database has one time for both."""
     ana, ben, cal = people
     saw = LADDER | {"name": "Circular saw", "time_zone": "America/Chicago"}
     assert ana.post("/api/items", saw).json()["code"] == "EQ-1003"
@@ -211,9 +211,9 @@ def test_times_are_on_the_clock_of_the_item(app, people, record_property):      
     record_property("Detroit", sent["EQ-1001"])
     record_property("Chicago", sent["EQ-1003"])
     assert sent == {"EQ-1001": "2027-01-08T10:00:00-05:00", "EQ-1003": "2027-01-08T09:00:00-06:00"}
-    rows = app.state.catalog.database.connection.execute("SELECT DISTINCT sent_at FROM notifications").fetchall()
-    record_property("in the file", ", ".join(row["sent_at"] for row in rows))
-    assert [row["sent_at"] for row in rows] == ["2027-01-08T15:00:00.000000+00:00"]
+    rows = app.state.catalog.database.ask("SELECT DISTINCT sent_at FROM notifications")
+    record_property("in the database", ", ".join(row["sent_at"].isoformat() for row in rows))
+    assert [row["sent_at"].isoformat() for row in rows] == ["2027-01-08T15:00:00+00:00"]
     ana.wait(60)
     for _ in range(10):                                         # 20 newer ones push the two onto the second page
         r = ben.post("/api/items/EQ-1003/reservations", SLOT).json()["id"]

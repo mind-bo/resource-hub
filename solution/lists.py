@@ -1,21 +1,21 @@
 """Which lines belong on a page? The database answers with one page, however long the list is. Decides nothing."""
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from sqlite3 import Connection
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+from psycopg import Connection
+from psycopg.types.json import Jsonb
 
 from clock import Clock, to_utc
 from database import Database
 from desk import TimeRules
 from log import note
 from models import NotFound, NotUnderstood, Refused
-from storage import to_column
 
 PAGE = 20                   # lines on a page
 HOUR = timedelta(hours=1)
-AFTER_ALL = "9"             # later than every time in the file, because those begin with a year like 2027
+AFTER_ALL = datetime.max.replace(tzinfo=UTC)
 
 
 @dataclass(frozen=True)
@@ -57,6 +57,13 @@ def number(text: str) -> int:
     return int(text)
 
 
+def moment(text: str) -> datetime:
+    at = datetime.fromisoformat(text)
+    if at.tzinfo is None:                   # 2 PM where?
+        raise ValueError
+    return at
+
+
 def part(text: str) -> str:
     if text not in ("near", "far"):
         raise ValueError
@@ -65,75 +72,74 @@ def part(text: str) -> str:
 
 # --- the questions --------------------------------------------------------------------------------
 
-# How an item stands at :now, also if a deadline has passed that nobody has saved yet. The desk says the same
+# How an item stands at %(now)s, also if a deadline has passed that nobody has saved yet. The desk says the same
 # in apply_deadlines, is_ready and is_open_to_requests.
-STANDING = """
-WITH asked AS MATERIALIZED (
-    SELECT value ->> 0 AS zone, value ->> 1 AS "start", value ->> 2 AS "end", value ->> 3 AS blocked_until
-    FROM json_each(:asked)),
-standing AS (
-    SELECT items.*,
-        EXISTS (SELECT * FROM loans WHERE item_id = items.id AND closed_at IS NULL) AS on_loan,
-        CASE WHEN EXISTS (SELECT * FROM loans WHERE item_id = items.id AND closed_at IS NULL
-                          AND state = 'Return claimed' AND return_claimed_at <= :claimed_by)
-             THEN 'Missing' ELSE state END AS state_now,
+SEARCH = """
+WITH standing AS (
+    SELECT items.*, open.id IS NOT NULL AS on_loan,
+        CASE WHEN open.state = 'Return claimed' AND return_claimed_at <= %(claimed_by)s
+             THEN 'Missing' ELSE items.state END AS state_now,
         EXISTS (SELECT * FROM issues WHERE item_id = items.id AND type = 'damage' AND outcome IS NULL) AS damaged
-    FROM items),
+    FROM items LEFT JOIN loans open ON open.item_id = items.id AND open.closed_at IS NULL),
 lines AS (
     SELECT *, state_now = 'In service' AND NOT on_loan AS ready,
         state_now IN ('In service', 'Awaiting inspection') AND NOT paused AND NOT damaged AS open_to_requests
     FROM standing)
-"""
-SEARCH = STANDING + """
 SELECT * FROM lines
-WHERE state <> 'Retired' AND instr(name_folded, :name) AND instr(area_folded, :area)
-  AND (:category IS NULL OR category = :category)
-  AND id > :last AND area_folded {same_area} :near {time}
-ORDER BY id LIMIT :count
+WHERE state <> 'Retired' AND id > %(last)s AND area_folded {same_area} %(near)s {more}
+ORDER BY id LIMIT %(count)s
 """
+# What a search asks for besides. Only what it really asks for goes into the question, or the database plans badly.
+NAME = "AND strpos(name_folded, %(name)s) > 0"
+AREA = "AND strpos(area_folded, %(area)s) > 0"
+CATEGORY = "AND category = %(category)s"
 READY = "AND ready"
 FREE = """
-  AND open_to_requests AND EXISTS (SELECT * FROM asked WHERE zone = lines.time_zone
-      AND EXISTS (SELECT * FROM availability a WHERE item_id = lines.id AND kind = 'window'
-                  AND a."start" <= asked."start" AND asked."end" <= a."end")
+  AND open_to_requests AND EXISTS (
+      SELECT * FROM (SELECT (%(asked)s::jsonb -> time_zone ->> 0)::timestamptz AS "start",
+                            (%(asked)s::jsonb -> time_zone ->> 1)::timestamptz AS "end",
+                            (%(asked)s::jsonb -> time_zone ->> 2)::timestamptz AS blocked_until) AS asked
+      WHERE EXISTS (SELECT * FROM availability a WHERE item_id = lines.id AND kind = 'window'
+                    AND a."start" <= asked."start" AND asked."end" <= a."end")
       AND NOT EXISTS (SELECT * FROM availability a WHERE item_id = lines.id AND kind = 'owner block'
                       AND a."start" < asked."end" AND asked."start" < a."end")
       AND NOT EXISTS (SELECT * FROM reservations r WHERE item_id = lines.id AND state IN ('Confirmed', 'Fulfilled')
                       AND r."start" < asked.blocked_until AND asked."start" < r.blocked_until
-                      AND (state = 'Fulfilled' OR pickup_deadline > :now)))"""
+                      AND (state = 'Fulfilled' OR pickup_deadline > %(now)s)))"""
 
 # Every record of which this member is the borrower.
 MY_RECORDS = """
 WITH mine(item_id, record) AS (
-    SELECT item_id, id FROM reservations WHERE borrower_id = :who
+    SELECT item_id, id FROM reservations WHERE borrower_id = %(who)s
     UNION ALL
     SELECT l.item_id, l.id FROM reservations r JOIN loans l ON l.item_id = r.item_id AND l.reservation_id = r.id
-        WHERE r.borrower_id = :who
+        WHERE r.borrower_id = %(who)s
     UNION ALL
     SELECT i.item_id, i.id FROM reservations r JOIN loans l ON l.item_id = r.item_id AND l.reservation_id = r.id
-        JOIN issues i ON i.item_id = l.item_id AND i.loan_id = l.id WHERE r.borrower_id = :who)
+        JOIN issues i ON i.item_id = l.item_id AND i.loan_id = l.id WHERE r.borrower_id = %(who)s)
 """
 ACTIVITY = MY_RECORDS + """
 SELECT a.*, items.display_code, items.time_zone, coalesce(members.name, a.who) AS name
 FROM activity a JOIN items ON items.id = a.item_id LEFT JOIN members ON members.id = a.who
-WHERE a.item_id IN ({items}) AND (items.owner_id = :who OR (a.item_id, a.record) IN mine)
-  AND (a.at, a.item_id, a.id) < (:at, :item, :id)
-ORDER BY a.at DESC, a.item_id DESC, a.id DESC LIMIT :count
+WHERE a.item_id IN ({items}) AND (items.owner_id = %(who)s OR (a.item_id, a.record) IN (SELECT * FROM mine))
+  AND (a.at, a.item_id, a.id) < (%(at)s, %(item)s, %(id)s)
+ORDER BY a.at DESC, a.item_id DESC, a.id DESC LIMIT %(count)s
 """
-MY_ITEMS = "SELECT id FROM items WHERE owner_id = :who UNION SELECT item_id FROM mine"
-ONE_ITEM = "SELECT id FROM items WHERE display_code = :code"
+MY_ITEMS = "SELECT id FROM items WHERE owner_id = %(who)s UNION SELECT item_id FROM mine"
+ONE_ITEM = "SELECT id FROM items WHERE display_code = %(code)s"
 
 PAST = """
 SELECT coalesce(l.id, r.id) AS id, coalesce(l.state, r.state) AS state, r.end_reason, l.closed_at, r."start", r."end",
-       r.item_id, r.id AS reservation, r.borrower_id = :who AS mine, members.name AS borrower,
+       r.item_id, r.id AS reservation, r.borrower_id = %(who)s AS mine, members.name AS borrower,
        items.display_code, items.name AS item_name, items.time_zone
 FROM reservations r JOIN items ON items.id = r.item_id JOIN members ON members.id = r.borrower_id
      LEFT JOIN loans l ON l.item_id = r.item_id AND l.reservation_id = r.id
-WHERE r.rowid IN (SELECT rowid FROM reservations WHERE borrower_id = :who
-                  UNION SELECT r.rowid FROM items JOIN reservations r ON r.item_id = items.id WHERE owner_id = :who)
+WHERE (r.item_id, r.id) IN (SELECT item_id, id FROM reservations WHERE borrower_id = %(who)s
+                            UNION SELECT r.item_id, r.id FROM items JOIN reservations r ON r.item_id = items.id
+                                  WHERE owner_id = %(who)s)
   AND (r.end_reason IS NOT NULL OR l.closed_at IS NOT NULL)
-  AND (r."start", r.item_id, r.id) < (:start, :item, :id)
-ORDER BY r."start" DESC, r.item_id DESC, r.id DESC LIMIT :count
+  AND (r."start", r.item_id, r.id COLLATE "C") < (%(start)s, %(item)s, %(id)s)
+ORDER BY r."start" DESC, r.item_id DESC, r.id COLLATE "C" DESC LIMIT %(count)s
 """
 
 
@@ -147,24 +153,27 @@ class Lists:
         """Items in the area near come first, the oldest listing first."""
         where, last = read_place(after, part, number) if after else ("near", 0)
         now = self.clock.now()
-        time = (READY + FREE if filters.available_now else FREE if filters.start else "")
+        more = "\n  ".join(part for wanted, part in [
+            (filters.name, NAME), (filters.area, AREA), (filters.category, CATEGORY),
+            (filters.available_now, READY), (filters.available_now or filters.start, FREE)] if wanted)
         rows = []
         with self.database.reading() as db:
             values = {"name": filters.name, "category": filters.category, "area": filters.area, "near": near,
-                      "now": to_column(now), "claimed_by": to_column(now - self.rules.return_answer),
-                      "asked": json.dumps(self._periods(db, filters, now) if time else [])}
+                      "now": now, "claimed_by": now - self.rules.return_answer,
+                      "asked": Jsonb(self._periods(db, filters, now) if FREE in more else {})}
             for name, same_area in ("near", "="), ("far", "<>"):
                 if where == name and len(rows) <= PAGE:
-                    rows += db.execute(SEARCH.format(same_area=same_area, time=time),
+                    rows += db.execute(SEARCH.format(same_area=same_area, more=more),
                                        values | {"last": last, "count": PAGE + 1 - len(rows)}).fetchall()
                     where, last = "far", 0
         note("searched", lines=len(rows))
         return cut(rows, lambda row: ("near" if row["area_folded"] == near else "far", row["id"]))
 
-    def _periods(self, db: Connection, filters: Filters, now: datetime) -> list[tuple[str, str, str, str]]:
+    def _periods(self, db: Connection, filters: Filters, now: datetime) -> dict[str, list[str]]:
         """2 PM is another moment in Detroit than in Chicago, so work out the period once for every zone."""
-        found = []
-        for zone, in db.execute("SELECT DISTINCT time_zone FROM items"):
+        found = {}
+        for row in db.execute("SELECT DISTINCT time_zone FROM items"):
+            zone = row["time_zone"]
             try:
                 start, end = (to_utc(t.replace(tzinfo=ZoneInfo(zone))) if t else None for t in (filters.start, filters.end))
             except Refused:
@@ -172,40 +181,40 @@ class Lists:
             if filters.available_now:
                 start, end = now, end or now + HOUR
             if now <= start < end and (filters.available_now or now < start):
-                found.append((zone, *map(to_column, (start, end, end + self.rules.inspection_buffer))))
+                found[zone] = [t.isoformat() for t in (start, end, end + self.rules.inspection_buffer)]
         return found
 
     def equipment(self, who: str, after: str | None = None) -> Page:
         """The codes of a member's items, the newest first, so that what you just listed is on the first page."""
         [last] = read_place(after, number) if after else [2**62]
-        rows = self._all("SELECT id, display_code FROM items WHERE owner_id = :who AND id < :last"
-                         " ORDER BY id DESC LIMIT :count", who=who, last=last)
+        rows = self._all("SELECT id, display_code FROM items WHERE owner_id = %(who)s AND id < %(last)s"
+                         " ORDER BY id DESC LIMIT %(count)s", who=who, last=last)
         return cut(rows, lambda row: [row["id"]])
 
     def activity(self, who: str, code: str | None = None, after: str | None = None) -> Page:
         """What happened to this member's items and borrowings, or to one item. The newest first."""
-        if code and not self._codes("display_code = :who", code):
+        if code and not self._codes("display_code = %(who)s", code):
             raise NotFound("There is no item {}.", typed=code)
-        at, item, id = read_place(after, str, number, number) if after else (AFTER_ALL, 0, 0)
+        at, item, id = read_place(after, moment, number, number) if after else (AFTER_ALL, 0, 0)
         rows = self._all(ACTIVITY.format(items=ONE_ITEM if code else MY_ITEMS),
                          who=who, code=code, at=at, item=item, id=id)
         return cut(rows, lambda row: (row["at"], row["item_id"], row["id"]))
 
     def past(self, who: str, after: str | None = None) -> Page:
         """Closed loans, and reservations that ended without one. The one that started last comes first."""
-        start, item, id = read_place(after, str, number, str) if after else (AFTER_ALL, 0, "")
+        start, item, id = read_place(after, moment, number, str) if after else (AFTER_ALL, 0, "")
         rows = self._all(PAST, who=who, start=start, item=item, id=id)
         return cut(rows, lambda row: (row["start"], row["item_id"], row["reservation"]))
 
     # These lists are short, because their lines go away by themselves. The desk still has the last word on each item.
 
     def borrowing(self, who: str) -> list[str]:
-        return self._codes("""id IN (SELECT item_id FROM reservations r WHERE borrower_id = :who
+        return self._codes("""id IN (SELECT item_id FROM reservations r WHERE borrower_id = %(who)s
             AND (state IN ('Pending', 'Confirmed') OR EXISTS (SELECT * FROM loans WHERE item_id = r.item_id
                                                               AND reservation_id = r.id AND closed_at IS NULL)))""", who)
 
     def requests(self, who: str) -> list[str]:
-        return self._codes("owner_id = :who AND EXISTS"
+        return self._codes("owner_id = %(who)s AND EXISTS"
                            " (SELECT * FROM reservations WHERE item_id = items.id AND state = 'Pending')", who)
 
     def disputes(self) -> list[str]:
@@ -214,12 +223,12 @@ class Lists:
                            " AND state IN ('Disputed', 'Return claimed'))")
 
     def _codes(self, where: str, who: str | None = None) -> list[str]:
-        rows = self.database.connection.execute(f"SELECT display_code FROM items WHERE {where} ORDER BY id", {"who": who})
-        codes = [code for code, in rows]
+        rows = self.database.ask(f"SELECT display_code FROM items WHERE {where} ORDER BY id", {"who": who})
+        codes = [row["display_code"] for row in rows]
         note("searched", lines=len(codes))
         return codes
 
     def _all(self, question: str, **values) -> list:
-        rows = self.database.connection.execute(question, values | {"count": PAGE + 1}).fetchall()
+        rows = self.database.ask(question, values | {"count": PAGE + 1})
         note("searched", lines=len(rows))
         return rows

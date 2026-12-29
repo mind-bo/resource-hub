@@ -13,15 +13,17 @@ from zoneinfo import ZoneInfo, available_timezones
 from fastapi import Cookie, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
+from psycopg import DataError
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, NaiveDatetime, StringConstraints, model_validator
 
 import views
 from cache import Recent
 from catalog import Catalog
 from clock import DemoClock, to_utc
+from database import Unreachable
 from desk import LendingDesk, check_length
 from lists import Filters, Lists, Page
-from log import Log, mark, note
+from log import Log, mark, note, note_failure
 from members import Members
 from models import (OPERATOR, Answer, Category, NotAllowed, NotFound, NotFree, NotSignedIn, NotUnderstood, Refused,
                     Reservation, ReservationKind, ReservationState, TooManyTries)
@@ -283,6 +285,17 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
         field, typed = str(first["loc"][-1]), first["type"] == "extra_forbidden"      # a name that we did not give it
         return send(refused(NotUnderstood(f"{'{}' if typed else field}: {first['msg']}.", field if typed else None)))
 
+    @app.exception_handler(DataError)
+    def not_storable(request: Request, error: DataError) -> Response:
+        """Postgres refuses some text that JSON allows, such as the character with the number 0."""
+        return send(refused(NotUnderstood("That holds a character or a number that cannot be saved.")))
+
+    @app.exception_handler(Unreachable)
+    def no_database(request: Request, error: Unreachable) -> Response:
+        """Not a no: perhaps it was saved, just before the connection broke. The same key will tell."""
+        note_failure(error)
+        return send(Answer(503, json.dumps({"refused": "ResourceHub cannot reach its data. Try again: nothing is done twice."})))
+
     # --- accounts ---
 
     @app.post("/api/members")
@@ -291,7 +304,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
 
     @app.post("/api/session")
     def sign_in(body: SignIn, request: Request, response: Response) -> dict:
-        member = members.sign_in(body.email, body.password, request.client.host)
+        member = members.sign_in(body.email, body.password, visitor(request))
         response.set_cookie("session", sessions.start(member.id), max_age=int(SESSION_LENGTH.total_seconds()),
                             httponly=True, samesite="lax")
         return views.account(member)
@@ -336,7 +349,7 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
                 return show.details(desk, reader)
 
         if catalog.is_part_of(code, who):
-            return page(who)                # their own records come from the file, and are never kept
+            return page(who)                # their own records come from the database, and are never kept
         return recent.pages.get(code, lambda: page(STRANGER))
 
     @app.get("/api/items/{code}/free")
@@ -488,6 +501,11 @@ def make_app(catalog: Catalog, members: Members, sessions: Sessions, notificatio
     app.mount("/", Pages(directory=WEB, html=True))       # last, because it takes every other path
     words = {part for route in app.routes for part in route.path.split("/") if not part.startswith("{")}
     return Tracing(app, log, words | {*ITEM_STEPS, *RESERVATION_STEPS, *REPORTS, *os.listdir(WEB)})
+
+
+def visitor(request: Request) -> str:
+    """The address that somebody comes from. The door writes that header."""
+    return request.headers.get("x-real-ip") or request.client.host
 
 
 def read_period(desk: LendingDesk, start, end):

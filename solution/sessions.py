@@ -1,11 +1,11 @@
 import hashlib
 import secrets
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from clock import Clock
 from database import Database
 from models import NotSignedIn
-from storage import insert, to_column
+from storage import insert
 
 SESSION_LENGTH = timedelta(days=14)
 
@@ -26,16 +26,15 @@ class Sessions:
         token = secrets.token_urlsafe(32)       # 256 random bits: nobody can guess one
         with self.database.writing() as db:
             insert(db, "sessions", {"token_hash": hash_token(token), "member_id": member_id,
-                                    "ends_at": to_column(self.clock.now() + SESSION_LENGTH)})
+                                    "ends_at": self.clock.now() + SESSION_LENGTH})
         return token
 
     def member(self, token: str | None) -> str:
-        row = self.database.connection.execute("SELECT member_id, ends_at FROM sessions WHERE token_hash = ?",
-                                               (hash_token(token or ""),)).fetchone()
-        if row is None or self.clock.now() >= datetime.fromisoformat(row["ends_at"]):
+        found = self.database.ask("SELECT member_id, ends_at FROM sessions WHERE token_hash = %s", [hash_token(token or "")])
+        if not found or self.clock.now() >= found[0]["ends_at"]:
             raise NotSignedIn("Sign in first.")
-        return row["member_id"]
+        return found[0]["member_id"]
 
     def end(self, token: str | None) -> None:
         with self.database.writing() as db:
-            db.execute("DELETE FROM sessions WHERE token_hash = ?", (hash_token(token or ""),))
+            db.execute("DELETE FROM sessions WHERE token_hash = %s", (hash_token(token or ""),))

@@ -2,7 +2,7 @@
 import threading
 
 from catalog import Catalog
-from log import Log, tracing
+from log import Log, note_failure, tracing
 
 EVERY = 10      # seconds
 
@@ -14,7 +14,10 @@ def start_sweep(catalog: Catalog, every: float = EVERY, log: Log | None = None) 
     def run() -> None:
         while True:
             with tracing(log):              # each round has an ID of its own, like a request
-                catalog.apply_deadlines()
+                try:
+                    catalog.apply_deadlines()
+                except Exception as error:  # the database is away, and will be back
+                    note_failure(error)
             if stopped.wait(every):
                 return
 

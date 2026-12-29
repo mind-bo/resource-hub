@@ -1,13 +1,12 @@
 """What one person may see of an item, as plain values that can be sent as JSON."""
-import json
 from datetime import datetime, timedelta
-from sqlite3 import Row
 from zoneinfo import ZoneInfo
 
 from desk import LendingDesk
 from members import Members
 from models import (OPERATOR, Issue, Loan, Member, Notification, PeriodKind,
                     Reservation, ReservationState)
+from storage import Row
 
 HOUR = timedelta(hours=1)
 STRANGER = "nobody"                 # no member has this ID, so it sees what everyone may see
@@ -39,8 +38,8 @@ def notice(n: Notification) -> dict:
 def found(row: Row) -> dict:
     """An item in a search result: the same line as Views.item, without "mine"."""
     line = {name: row[name] for name in ("name", "category", "description", "condition_notes", "general_area", "time_zone")}
-    yes_or_no = {name: bool(row[name]) for name in ("ready", "on_loan", "paused", "borrow_now", "open_to_requests")}
-    return line | yes_or_no | {"code": row["display_code"], "accessories": json.loads(row["accessories"]),
+    yes_or_no = {name: row[name] for name in ("ready", "on_loan", "paused", "borrow_now", "open_to_requests")}
+    return line | yes_or_no | {"code": row["display_code"], "accessories": row["accessories"],
                                "state": row["state_now"]}
 
 
@@ -52,12 +51,12 @@ def entry(row: Row) -> dict:
 def past(row: Row) -> dict:
     """A closed loan, or a reservation that ended without one."""
     return {"id": row["id"], "state": row["state"], "reason": row["end_reason"], "item": row["display_code"],
-            "item_name": row["item_name"], "borrower": row["borrower"], "mine": bool(row["mine"]),
+            "item_name": row["item_name"], "borrower": row["borrower"], "mine": row["mine"],
             "start": local(row, "start"), "end": local(row, "end"), "closed_at": local(row, "closed_at")}
 
 
 def local(row: Row, name: str) -> str | None:
-    return row[name] and in_zone(datetime.fromisoformat(row[name]), ZoneInfo(row["time_zone"]))
+    return row[name] and in_zone(row[name], ZoneInfo(row["time_zone"]))
 
 
 class Views:

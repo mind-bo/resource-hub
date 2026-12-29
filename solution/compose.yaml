@@ -1,19 +1,45 @@
 name: resourcehub
 
 services:
-  a: &copy                                  # remember this block as "copy"
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: resourcehub
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-demo}   # from your shell or .env. It counts when the volume is new
+    ports: ["127.0.0.1:5432:5432"]              # only for tools on this machine. The copies do not need it
+    volumes: ["db-data:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "resourcehub", "-h", "127.0.0.1"]
+      start_period: 30s
+      start_interval: 1s
+
+  a: &copy
     build: .
     image: resourcehub
-    command: ["--demo"]
-    environment: ["OPERATOR_KEY"]           # passed on from your shell or .env, if it is set there
-    ports: ["127.0.0.1:8001:8000"]          # your machine : container
-    volumes: ["a-data:/data"]
+    command: ["--demo", "--name", "a"]
+    environment:
+      DATABASE_URL: postgresql://resourcehub:${DB_PASSWORD:-demo}@db/resourcehub
+      OPERATOR_KEY:                             # passed on, if it is set
+    volumes: ["logs:/data"]
+    depends_on: { db: { condition: service_healthy } }
 
   b:
-    <<: *copy                               # the same, except for the two lines below
-    ports: ["127.0.0.1:8002:8000"]
-    volumes: ["b-data:/data"]
+    <<: *copy
+    command: ["--demo", "--name", "b"]
+
+  c:
+    <<: *copy
+    command: ["--demo", "--name", "c"]
+
+  door:
+    image: nginx:1.29-alpine
+    ports: ["127.0.0.1:8000:8000"]              # the one address for people
+    volumes: ["./door.conf:/etc/nginx/conf.d/default.conf:ro"]
+    depends_on:
+      a: { condition: service_healthy }
+      b: { condition: service_healthy }
+      c: { condition: service_healthy }
 
 volumes:
-  a-data:
-  b-data:
+  db-data:
+  logs:

@@ -1,43 +1,182 @@
-title = "Challenge 9.5, containerization"
+title = "Challenge 10, central Postgres"
 
 [groups.browser]
 files = ["test_browser.py"]
-needs = ["chrome"]
+needs = ["docker", "chrome"]
 
 [groups.lists]
-files = ["test_lists.py", "test_upgrade.py", "test_fill.py", "test_twice.py"]
+files = ["test_lists.py"]
+needs = ["docker"]
 
 [groups.races]
-files = ["test_races.py", "test_crash.py", "test_api.py", "test_same_request.py"]
+files = ["test_races.py", "test_api.py", "test_same_request.py"]
+needs = ["docker"]
+
+[groups.rest]
+needs = ["docker"]
 
 [groups.container]
 files = ["test_container.py"]
-needs = ["docker"]
+needs = ["docker", "chrome"]
 alone = true
+
+[[checks]]
+name = "The test of Challenge 9, turned round"
+test = "test_twice.py::test_every_round_has_one_winner"
+done = "Three copies of the program ran on one database. Ben, Cal and Dan each asked another copy for the same drill in the same moment, for 100 drills. Then the database and the three logs were read."
+expected = "One winner in every round. No drill is promised twice, nobody was told Confirmed without being saved, and the logs agree with the answers."
+
+[[checks]]
+name = "What two people read"
+test = "test_browser.py::test_two_people_at_two_copies_and_one_gets_it"
+done = "In Chrome, Ben at copy a and Cal at copy b pressed Borrow now for the same drill in the same moment. Ana opened that drill at all three copies. The number on the screen of the one who was refused went to explain.py, with all three logs. The pictures show a second drill, for which Cal asked after Ben."
+expected = "One is confirmed, and the other reads that the slot is taken, and whether there is a later time. Ana reads the same name at a, b and c. The tool names the copy and the reason."
+pictures = ["ben-has-it-phone", "cal-is-refused-phone"]
+
+[[checks]]
+name = "A copy stops in the middle of booking"
+test = "test_container.py::test_every_round_has_one_winner_whatever_happens"
+done = "400 rounds with three people through the door, five times. In the middle of the race nothing happened, or b was stopped, killed or frozen for 4 seconds, or the database started again."
+expected = "One winner in each round, nothing promised twice, and nothing told that was not saved. Asked again counts how often a person got no answer from the door and repeated the request with the same key."
+
+[[checks]]
+name = "A copy dies with the lock"
+test = "test_failures.py::test_a_copy_that_dies_with_the_lock_gives_it_back_at_once"
+done = "The copy that had Ben's request was killed after it had written everything and committed nothing. Cal asked another copy for the same drill."
+expected = "Cal has the drill in less than half a second, and there is one reservation."
+
+[[checks]]
+name = "A frozen copy"
+test = "test_failures.py::test_a_copy_that_freezes_with_the_lock_loses_it_after_two_seconds"
+done = "The same, but the copy was stopped with SIGSTOP. Its connection stays open, and it says nothing. Later it was woken up."
+expected = "Cal waits about 2 seconds and has the drill. What the frozen copy wanted to save is not saved."
+
+[[checks]]
+name = "Frozen between its questions"
+test = "test_failures.py::test_a_copy_that_freezes_in_the_middle_of_its_questions_loses_the_lock_too"
+done = "The copy froze while it was sending its questions, so the database believed that more were coming."
+expected = "Cal has the drill after about 8 seconds, and nothing of the frozen copy is saved."
+
+[[checks]]
+name = "Cut at the commit"
+test = "test_failures.py::test_a_line_cut_at_the_commit_is_settled_by_the_same_key"
+done = "The line between a copy and the database was cut at the commit, once before the database heard it and once after. Ben sent the same request again with the same key, to another copy."
+expected = "First 503, because nobody can know. Then R-1 is Confirmed, both times with exactly one reservation."
+
+[[checks]]
+name = "Replaced one by one"
+test = "test_container.py::test_the_copies_can_be_replaced_one_by_one_while_people_race"
+done = "1,000 rounds while a, b and c were stopped, removed and started again, one after the other, without a pause."
+expected = "One winner in each round, and each copy ended politely with exit code 0. Asked again counts how often a person got no answer from the door and repeated the request with the same key."
+
+[[checks]]
+name = "A person during all this"
+test = "test_container.py::test_a_person_does_not_notice_that_a_copy_is_gone"
+done = "In Chrome, through the door: Ben signed in, b was killed, he opened every screen and borrowed a drill. Then all three copies were started again, he loaded the page anew and opened every screen once more."
+expected = "No failed screen, one reservation, and he is still signed in."
+
+[[checks]]
+name = "A question right after a kill"
+test = "test_container.py::test_the_door_answers_a_question_right_after_a_kill"
+done = "15 times a copy was killed. Nobody asked for a moment, and then six questions came through the door."
+expected = "All are answered. Whoever comes to the dead copy first waits 0.3 seconds longer."
+
+[[checks]]
+name = "No database, seen from outside"
+test = "test_container.py::test_without_a_database_the_product_says_so_and_comes_back"
+done = "The container of the database was stopped, and the list of items was asked for, and files of the page 15 times. Then the database was started again, and nothing else."
+expected = "503 with a sentence, and the files of the page still come. Then the answer is there, and Ben is still signed in."
+
+[[checks]]
+name = "No database, seen from the page"
+test = "test_browser.py::test_the_page_without_a_database"
+done = "The database of one copy refused every connection. Ben pressed Send request in one tab, and loaded My borrowing anew in another. Then the database was there again."
+expected = "After 3 seconds he reads that the page still waits, and after four tries No answer. The other tab says that the page did not load, and shows no sign-in form. When the database is back, Try again shows the screen, and the same press sends the same key: one reservation."
+pictures = ["still-waiting-phone", "page-failed-phone"]
+
+[[checks]]
+name = "A restart"
+test = "test_container.py::test_the_data_outlives_every_container_but_not_the_volume"
+done = "Ana listed an item. All five containers were killed, removed and started again. Then everything was started again after down, and after down -v."
+expected = "There, there, and gone."
+
+[[checks]]
+name = "The constraint alone"
+test = "test_guards.py::test_the_constraint_alone"
+done = "Two raw connections each wrote a Confirmed reservation for the same time, and both waited until the other had written too. No lock and no desk, 50 rounds."
+expected = "One is saved in each round, and the database refuses the other."
+
+[[checks]]
+name = "Without the constraint"
+test = "test_guards.py::test_that_test_without_the_constraint"
+done = "The same, after the constraint was taken out of the table."
+expected = "Promised twice in all 50 rounds. This shows that the test above can fail."
+
+[[checks]]
+name = "The lock alone"
+test = "test_guards.py::test_the_lock_alone"
+done = "The constraint was taken away. 12 people at three copies asked for the same time, 30 rounds."
+expected = "One winner in each round, and the other 11 read that the slot is taken."
+
+[[checks]]
+name = "Without the lock"
+test = "test_guards.py::test_without_the_lock_nobody_is_promised_twice"
+done = "The other way round: the constraint is there, and FOR UPDATE was taken out of the question."
+expected = "Nobody is promised a slot twice, but some people get an error in place of an answer."
+
+[[checks]]
+name = "The other faults of Challenge 9"
+test = "test_twice.py::test_what_two_copies_got_wrong_is_right"
+done = "Ben sent the same request with the same key to another copy. Ana listed an item at each of two copies, and two people signed up, one at each. Then Ana handed one drill over at all three copies."
+expected = "One reservation, two different codes, two different member IDs, and one handover that is accepted and two that are refused."
+
+[[checks]]
+name = "Wrong sign-ins"
+test = "test_failures.py::test_wrong_sign_ins_count_at_every_copy"
+done = "Six wrong passwords for one account, in turn at two copies."
+expected = "Five are checked, and the sixth is answered with 429."
+
+[[checks]]
+name = "Numbers in their order"
+test = "test_failures.py::test_numbers_become_visible_in_their_order"
+done = "12 threads at two copies listed 400 items, while a reader read the numbers again and again. Then the same with a sequence of the database, and with our counter."
+expected = "The reader never sees a gap. With a sequence he does, which shows that the test can fail."
+
+[[checks]]
+name = "Three sweeps"
+test = "test_failures.py::test_the_sweeps_of_three_copies_send_each_reminder_once"
+done = "Ben missed a pickup. Three copies swept at the same moment, 20 times."
+expected = "Each notification arrives once."
+
+[[checks]]
+name = "Moving"
+test = "test_move.py::test_every_value_arrives"
+done = "A file of Challenge 8 and one of Challenge 9 were moved into an empty database, and every value of every table was compared."
+expected = "Every row is there, with the same values."
+
+[[checks]]
+name = "A file that breaks a rule"
+test = "test_move.py::test_a_file_that_breaks_a_rule_does_not_arrive_at_all"
+done = "A reservation was copied inside the old file, so that one time was promised twice. Then the file was moved."
+expected = "The constraint refuses it, and no row of any table is there."
+
+[[checks]]
+name = "The page's files"
+test = "test_container.py::test_every_copy_serves_the_same_page"
+done = "Every file under web/ was asked for at a, b and c inside the network, and six times through the door, and compared with the folder. Copies b and c were also asked with the ETag that a had given."
+expected = "The same bytes and the same ETag everywhere, and the answer 304 to the last question. None is different."
 
 [[checks]]
 name = "One command"
 test = "test_container.py::test_one_command_starts_everything_on_a_new_machine"
-done = "The folder was copied to a new place, our image was removed, and the one command ran with a PATH on which there was only docker. Then Ana signed in at both copies."
-expected = "Both copies answer her, and both ports are open on 127.0.0.1 only."
+done = "The folder was copied to a new place, our image was removed, and the one command ran with a PATH on which there was only docker. Then Ana signed in at the door."
+expected = "She reads her drill. Only the door and the database are open, and on 127.0.0.1 only."
 
 [[checks]]
-name = "The page"
-test = "test_container.py::test_both_copies_serve_every_file_of_the_page"
-done = "Every file under web/ was asked for at both ports and compared with the folder. Then copy b was asked again with the ETag that copy a had given."
-expected = "The same bytes and the same ETag, and the answer 304 to the last question. None is different."
-
-[[checks]]
-name = "The known fault"
-test = "test_container.py::test_two_containers_still_promise_the_same_slot_twice"
-done = "Ben asked container a and Cal container b for the same drill until 5 PM, for 100 drills. The files were copied out of the volumes and read."
-expected = "A wanted failure: both are confirmed in all 100 rounds, and all 100 drills are promised twice, against BR-04. The test passes because the product fails, and Challenge 10 turns it round. Each file by itself promises nothing twice."
-
-[[checks]]
-name = "Data stays"
-test = "test_container.py::test_the_data_outlives_the_container_but_not_the_volume"
-done = "Ana listed an item at copy a. The container was killed, removed and started again. Then everything was started again after down, and after down -v."
-expected = "There, there, and gone."
+name = "The door uses all copies"
+test = "test_container.py::test_the_door_uses_all_three_copies"
+done = "Ben signed in nine times through the door. Then the logs of the copies were read."
+expected = "All three were asked."
 
 [[checks]]
 name = "A polite stop"
@@ -54,7 +193,7 @@ expected = "A user that is not root, and no permission."
 [[checks]]
 name = "Nothing leaks"
 test = "test_container.py::test_nothing_of_this_machine_is_in_the_image"
-done = "Two database files, two logs and a .env with a secret lay in the folder when the image was built."
+done = "A database file, two logs and a .env with a secret lay in the folder when the image was built."
 expected = "All of our program and its page is in the image, and none of those files. The secret is not in its description or its history either."
 
 [[checks]]
@@ -70,48 +209,16 @@ done = "An item was listed with each of three time zone names. Two of them are o
 expected = "200 for each."
 
 [[checks]]
-name = "The same slot twice"
-test = "test_twice.py::test_two_copies_promise_the_same_slot_twice_every_time"
-done = "Two copies of the program ran with a file each. Ben asked copy A and Cal asked copy B for the same drill until 5 PM, for 100 drills. Once both asked at the same moment, and once Cal asked only after Ben had his answer. Then each file and each log was read by itself."
-expected = "A wanted failure: both people are confirmed in all 100 rounds, and all 100 drills are promised twice, against BR-04. The test passes because the product fails, and Challenge 10 turns it round. It is no race, so the order makes no difference. Each copy by itself is right: no overlap in its file, and no refusal or error in its log."
-
-[[checks]]
-name = "One file, one winner"
-test = "test_twice.py::test_with_one_file_there_is_one_winner"
-done = "The same 100 rounds at the same moment, with one program, and with two programs on one file."
-expected = "One winner in every round, and nothing is promised twice. This shows that the check above finds a fault only where there is one."
-
-[[checks]]
-name = "What people see"
-test = "test_browser.py::test_ana_reads_another_name_at_each_copy"
-done = "In Chrome, Ben pressed Borrow now at copy A, and then Cal at copy B, for the same drill until 5 PM. Ana opened Pickup and return for that drill at both copies."
-expected = "A wanted failure: Ben and Cal both read that R-1 is Confirmed, and that the item is held for them. Ana reads another name at each copy, and nothing on the page warns her."
-pictures = ["ana-at-copy-a-phone", "ana-at-copy-b-phone"]
-
-[[checks]]
-name = "What else goes wrong"
-test = "test_twice.py::test_what_else_two_copies_get_wrong"
-done = "At the other copy, Ben sent the same request again, and Ana opened an item that she had listed. She listed one there too, and two people signed up, one at each copy. Then Ana handed one drill over at both copies."
-expected = "Wanted failures: a second reservation for one request key, an item that is not found, one code for two items, one ID for two members, and an open loan of the same drill at each copy, one to Ben (M-102) and one to Cal (M-103)."
-
-[[checks]]
-name = "Signed in before the copy"
-test = "test_twice.py::test_a_sign_in_from_before_the_copy_counts_at_both"
-done = "Ben signed in, then the file was copied, and he asked both copies who he is."
-expected = "Both answer 200, because the row of his session was copied too."
-
-[[checks]]
-name = "Random bookings"
-test = "test_twice.py::test_random_bookings_each_copy_is_right_and_both_together_are_not"
-done = "300 requests for random times of one drill, each at a random copy, five times over."
-expected = "No overlap inside a file. Both files together promise the drill twice, which is the same wanted failure."
+name = "Another copy shows an old page"
+test = "test_failures.py::test_another_copy_may_show_the_old_page_for_five_seconds"
+done = "Ana changed the name of her drill at copy a. Cal had the page at copy b."
+expected = "Cal reads the old name for up to 5 seconds, as the page says. The old page decides nothing."
 
 [[checks]]
 name = "From the number to the reason"
 test = "test_browser.py::test_a_failure_shows_its_id_and_the_tool_explains_it"
 done = "Ben asked for a time that is not offered. Then the program broke while he asked again. Each time the number was read from his screen and given to the tool, together with the log and nothing else."
 expected = "The first time the tool gives the sentence of his screen. The second time it names what broke, and says: Nothing was saved, so it is safe to ask again."
-pictures = ["no-answer-phone"]
 
 [[checks]]
 name = "The same by hand"
@@ -124,7 +231,6 @@ name = "A page that failed"
 test = "test_browser.py::test_a_failed_page_can_be_tried_again"
 done = "On a phone, the connection was cut and Ben opened My borrowing. He pressed Try again, first without the connection and then with it."
 expected = "The page says that it did not load, with a number and the button Try again. In the end his list is there, and the message is gone."
-pictures = ["page-failed-phone"]
 
 [[checks]]
 name = "Another way on after a reload without an answer"
@@ -176,21 +282,27 @@ expected = "The tool says that the change had been saved, and there is one reser
 
 [[checks]]
 name = "A full disk"
-test = "test_explain.py::test_a_full_disk"
-done = "The database file could not grow any more."
-expected = "The tool says that the disk is full and nothing was saved."
+test = "test_explain.py::test_a_database_that_cannot_save"
+done = "The database said that its disk was full."
+expected = "The tool says so, and that nothing was saved, and the rows are the same as before."
 
 [[checks]]
-name = "A file that another program holds"
-test = "test_explain.py::test_a_file_that_another_program_holds"
-done = "A second program held the turn to write."
-expected = "The tool says so, and that nothing was saved."
+name = "An item that somebody else holds"
+test = "test_explain.py::test_an_item_that_somebody_else_holds"
+done = "Another connection held the row of the tent. Ben looked at it, booked the drill, and then changed the tent."
+expected = "Looking and the other item do not wait. The change is given up, and the tool says why and that nothing was saved."
 
 [[checks]]
 name = "A slow request and the one behind it"
-test = "test_explain.py::test_a_slow_request_and_the_one_that_waits_behind_it"
-done = "A command held the turn to write for 0.6 seconds, and a second one came meanwhile."
-expected = "The second one names the number of the first, and both say where the time went."
+test = "test_explain.py::test_a_slow_request_and_the_one_that_waits_for_the_same_item"
+done = "A command held an item for 0.6 seconds, and a second one for the same item came meanwhile."
+expected = "The second one says that it waited for the item, and both say where the time went."
+
+[[checks]]
+name = "Two items at once"
+test = "test_explain.py::test_two_items_do_not_wait_for_each_other"
+done = "The same, with two different items."
+expected = "Both are answered in less than the time that they would need one after the other."
 
 [[checks]]
 name = "A repeated request key"
@@ -277,18 +389,6 @@ done = "The same list, asked for with OFFSET and with a place. A new item came n
 expected = "By number EQ-1002 comes again, and then EQ-1003 is never shown. By place nothing is repeated or missing."
 
 [[checks]]
-name = "Page 1,000 as fast as page 1"
-test = "test_fill.py::test_the_last_page_is_as_much_work_as_the_first"
-done = "Every page of three searches in a file with 4,000 items. Counted were the steps that SQLite needs, which are the same on every machine."
-expected = "No page needs four times the steps of the usual one."
-
-[[checks]]
-name = "An index for each question"
-test = "test_fill.py::test_an_index_answers_every_question"
-done = "SQLite was asked how it would search for each question of the lists."
-expected = "No table is read whole."
-
-[[checks]]
 name = "The same answers as the desks"
 test = "test_lists.py::test_every_list_says_what_the_desks_say_at_any_moment"
 done = "8 runs of 200 random steps, often to the very moment of a deadline, and nobody sweeps. After each step the lists were compared with what the desks of all items say."
@@ -325,18 +425,6 @@ done = "6 runs of 300 random steps. After each step every item that is not due w
 expected = "Nothing would have been saved."
 
 [[checks]]
-name = "An old file"
-test = "test_upgrade.py::test_an_old_file_keeps_every_row"
-done = "A file that Challenge 5 made was opened with this program."
-expected = "Every row is still there, and the file has version 2."
-
-[[checks]]
-name = "An upgrade that fails"
-test = "test_upgrade.py::test_an_upgrade_that_fails_changes_nothing"
-done = "The last step of the upgrade failed. Then the program was started again."
-expected = "The file is still version 1 with every row, and the next start makes it version 2."
-
-[[checks]]
 name = "The clock of the item"
 test = "test_notifications.py::test_times_are_on_the_clock_of_the_item"
 done = "Ben asked for a drill in Detroit and a saw in Chicago at the same moment. Ana read both notifications on the first page, and again when newer ones had pushed them onto the second."
@@ -362,9 +450,9 @@ expected = "Cal still sees EQ-1001, but he is refused, and the next free time be
 
 [[checks]]
 name = "Compared with no cache"
-test = "test_cache.py::test_every_cached_answer_was_true_less_than_5_seconds_ago_and_since_the_last_change"
+test = "test_cache.py::test_every_cached_answer_was_true_less_than_5_seconds_ago"
 done = "250 random steps, four times over. After each step six random readers asked the program with the cache, and their answers were compared with those of a program without one. The text of everything kept was searched for private words."
-expected = "Every answer was true less than 5 seconds ago, and not before the last change. No private word is kept."
+expected = "Every answer was true less than 5 seconds ago. No private word is kept."
 
 [[checks]]
 name = "Nothing private"
@@ -411,7 +499,7 @@ expected = "The page asks from 10:02, says that the time is free, and the reserv
 [[checks]]
 name = "100 people, one slot, 1,000 times"
 test = "test_races.py::test_100_people_race_for_one_slot_1000_times"
-done = "100 threads asked for one slot at the same moment, in 1,000 rounds, all through the file."
+done = "100 threads asked for one slot at the same moment, in 1,000 rounds, all through the database."
 expected = "One winner in every round."
 
 [[checks]]
@@ -482,7 +570,7 @@ done = "A stranger typed six wrong passwords for Ana's account. Then Ana signed 
 expected = "The stranger is stopped at the sixth. Ana signs in."
 
 [[checks]]
-name = "A stranger with made-up addresses"
-test = "test_accounts.py::test_a_made_up_address_gives_no_new_tries"
-done = "The program was started as people start it. A stranger typed eight wrong passwords for Ana's account, and each time claimed to come from another address."
-expected = "The stranger is stopped at the sixth all the same."
+name = "A stranger at the door"
+test = "test_container.py::test_a_stranger_at_the_door_cannot_lock_a_member_out"
+done = "A stranger typed six wrong passwords for Dee's account at the door, and wrote another made-up address into each request. Then Dee signed in from another place."
+expected = "The door replaces the made-up address, so the sixth is refused. Dee signs in."

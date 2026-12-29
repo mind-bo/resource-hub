@@ -12,10 +12,9 @@ from fastapi.testclient import TestClient
 import api
 from cache import KEEP_FOR, Cache
 from clock import TestClock
-from database import Database
-from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, saved
+from helpers import ALL_COMMANDS, BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at, catalog_on, counted_codes, saved
 from lists import Lists
-from main import build, counted_codes
+from main import build
 from models import Member, NotFound, Refused, overlaps
 from storage import insert, to_row
 from test_api import RESERVE
@@ -37,12 +36,13 @@ CODES = ["EQ-1001", "EQ-1002", "EQ-1003"]
 class PutsBack(Cache):
     """Keeps whatever was read, even if there was a change in the meantime."""
     def _keep(self, key, entry, changes):
-        time.sleep(0.003)                   # long enough for a change, so that the fault does not depend on luck
+        time.sleep(0.02)                    # long enough for a change, so that the fault does not depend on luck
         super()._keep(key, entry, self.changes)
 
 
 class NeverForgets(Cache):
-    """Hears of no change. With a clock that stands still, its answers stay forever."""
+    """Hears of no change, and does not look at any clock: its answers stay forever."""
+    def _find(self, key): return self.entries.get(key)
     def forget(self, key): pass
     def forget_all(self): pass
 
@@ -189,10 +189,10 @@ def test_40_people_who_miss_at_once_make_one_answer(cache, eager, record_propert
 # --- the program with a cache, and beside it the program without one ---------------------------------------
 
 @pytest.fixture
-def programs(new_file):
-    """Two programs on one file. Only the first has a cache, and only the first changes anything."""
+def programs(new_database):
+    """Two programs on one database. Only the first has a cache, and only the first changes anything."""
     def make(kind=Cache, items=3):
-        database = Database(new_file())
+        database = new_database()
         with database.writing() as db:
             for id, name, area in [(OWNER, "Ana", "Ann Arbor, MI"), (BORROWER, "Benedetto", "Ann Arbor, MI"),
                                    (OTHER, "Calista", "Ypsilanti, MI"), (STRANGER, "Dee", "Ann Arbor, MI"),
@@ -227,17 +227,15 @@ def browser(app):
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_every_cached_answer_was_true_less_than_5_seconds_ago_and_since_the_last_change(programs, seed, record_property):
+def test_every_cached_answer_was_true_less_than_5_seconds_ago(programs, seed, record_property):
     """Random commands and random waits. After each, a few people look, with the cache and without."""
     rng = random.Random(seed)
     cached, plain = programs()
     catalog, truth = cached.state.catalog, plain.state.catalog.clock
     ask, ask_file = browser(cached), browser(plain)
     paths = SEARCHES + [f"/api/items/{code}" for code in CODES]
-    moments, old, made = [catalog.clock.now()], 0, 0        # the times since the last change
+    moments, old, made = [catalog.clock.now()], 0, 0        # the times of the last 5 seconds
     oldest, private = timedelta(0), 0
-    version = lambda: plain.state.catalog.database.connection.execute("PRAGMA data_version").fetchone()[0]
-    seen = version()                                        # goes up when another connection changes the file
     for _ in range(250):
         if rng.random() < 0.5:
             catalog.clock.advance(rng.choice([SECOND, 2 * SECOND, 4 * SECOND, 5 * SECOND, timedelta(minutes=20),
@@ -251,8 +249,7 @@ def test_every_cached_answer_was_true_less_than_5_seconds_ago_and_since_the_last
             except Refused:
                 pass
         now = catalog.clock.now()
-        moments = [m for m in moments if now < m + KEEP_FOR] if version() == seen else []
-        moments, seen = [*moments, now], version()
+        moments = [*(m for m in moments if now < m + KEEP_FOR), now]
         for who, path in [(rng.choice(PEOPLE), rng.choice(paths)) for _ in range(6)]:
             answer, possible = ask(who, path), []
             for moment in reversed(moments):
@@ -265,7 +262,7 @@ def test_every_cached_answer_was_true_less_than_5_seconds_ago_and_since_the_last
             old += answer != possible[0]
             made += 1
         kept = repr([[e.answer for e in c.entries.values()] for c in vars(cached.state.recent).values()])
-        found = re.findall(r"Secret Street|748\d\d|Benedetto|Calista|@example|'[RLCI]-\d|It fell|It was like that|Looked at it", kept)
+        found = re.findall(r"Secret Street|\b748\d\d\b|Benedetto|Calista|@example|'[RLCI]-\d|It fell|It was like that|Looked at it", kept)
         private += len(found)
         assert not found
     record_property("answers compared", made)

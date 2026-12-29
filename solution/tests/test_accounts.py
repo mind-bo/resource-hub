@@ -1,18 +1,15 @@
 """FR-01, FR-02: accounts, passwords, sessions, and requests from other sites."""
-import sys
 from datetime import timedelta
 
-import httpx
 import pytest
 
-import main
 from clock import TestClock
 from helpers import FRIDAY_10AM
 from members import Members
 from models import NotSignedIn, Refused, TooManyTries
 from sessions import Sessions
 from test_races import at_once
-from web import Person, running
+from web import Person
 
 DEE = {"name": "Dee", "email": "Dee@Example.com", "password": "a long password", "general_area": "Ypsilanti, MI"}
 
@@ -75,9 +72,7 @@ def test_passwords_are_not_readable(members):
     ana, ben = members.get("M-101"), members.get("M-102")
     assert ana.password != ben.password                         # the salt makes equal passwords look different
     assert ana.password not in repr(ana)
-    path = members.database.path
-    for file in path.parent.glob(f"{path.name}*"):              # the file, and the -wal beside it
-        assert b"right password" not in file.read_bytes()
+    assert "right password" not in str(members.database.ask("SELECT * FROM members"))
 
 
 def test_wrong_sign_ins_are_limited(members):
@@ -104,9 +99,9 @@ def test_a_stranger_cannot_lock_a_member_out(members):
 
 
 def test_wrong_passwords_count_for_the_visitor_who_typed_them(address, record_property):
-    def at(place):                                                  # this machine has all of 127.x.x.x
+    def at(place):                                                  # the door writes this header
         person = Person(address)
-        person.web = httpx.Client(base_url=address, transport=httpx.HTTPTransport(local_address=place))
+        person.web.headers["x-real-ip"] = place
         return person
     stranger, home = at("127.0.0.2"), at("127.0.0.3")
     sign_in = lambda person, password: person.post("/api/session", {"email": "ana@example.com", "password": password}).status_code
@@ -115,22 +110,6 @@ def test_wrong_passwords_count_for_the_visitor_who_typed_them(address, record_pr
     record_property("the right one, from the stranger and from Ana's place", right)
     assert guesses == [401] * 5 + [429] and right == [429, 200]
     stranger.web.close(), home.web.close()
-
-
-def test_a_made_up_address_gives_no_new_tries(monkeypatch, tmp_path, record_property):
-    """X-Forwarded-For says where a visitor comes from, and anybody can write it. The program, started as people start it, does not believe it."""
-    got = []
-
-    def run(app, **settings):
-        with running(app, **settings) as address, httpx.Client(base_url=address) as stranger:
-            got.extend(stranger.post("/api/session", json={"email": "ana@example.com", "password": "wrong"},
-                                     headers={"X-Forwarded-For": f"10.0.0.{n}"}).status_code for n in range(8))
-    monkeypatch.setattr(main.uvicorn, "run", run)
-    monkeypatch.setattr(sys, "argv", ["main.py", "--demo"])
-    monkeypatch.chdir(tmp_path)
-    main.main()
-    record_property("answers", got)
-    assert got == [401] * 5 + [429] * 3
 
 
 def test_a_right_sign_in_starts_the_count_again(members):

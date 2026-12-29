@@ -1,7 +1,7 @@
-"""What happened to a request? Reads only the log.
+"""What happened to a request? Reads only the logs, one from each copy.
 
-python explain.py demo.log 8c41d0b2f7a3e915      explains one request, from its ID
-python explain.py demo.log                       counts, times, the slowest requests and the last failures"""
+python explain.py *.log 8c41d0b2f7a3e915      explains one request, from its ID
+python explain.py *.log                       counts, times, the slowest requests and the last failures"""
 import json
 import re
 import sys
@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
+from log import A_REQUEST_ID
+
 SLOW = 300                  # milliseconds, the target of QR-03
 TARGETS = {"GET /api/items": 300, "POST /api/items/…/reservations": 500, "POST /api/items/…/reservations/…/approve": 500}
 STATUS = {401: "Not signed in, or the wrong operator's key.", 404: "There is no page at this address.",
@@ -17,13 +19,13 @@ STATUS = {401: "Not signed in, or the wrong operator's key.", 404: "There is no 
 
 
 def read(path: Path) -> Iterator[dict]:
-    """All lines, the oldest first. A line that was cut off is left out."""
+    """All lines of one copy, the oldest first. A line that was cut off is left out."""
     for file in (Path(f"{path}.1"), path):
         if file.exists():
             with file.open(encoding="utf-8") as lines:
                 for line in lines:
                     try:
-                        yield json.loads(line)
+                        yield json.loads(line) | {"copy": path.stem}
                     except ValueError:
                         pass
 
@@ -38,21 +40,25 @@ def step(line: dict) -> str:
         case {"event": "sign-in", "who": who, "right": right}:
             return f"checked the password for {who or 'an email without an account'}: {'right' if right else 'wrong'}"
         case {"event": "cache", "kept": kept}:
-            return "found a kept answer in the cache" if kept else "no kept answer, so ask the file"
+            return "found a kept answer in the cache" if kept else "no kept answer, so ask the database"
         case {"event": "searched", "lines": lines}:
             return f"the database found {lines} lines"
-        case {"event": "turn", "behind": behind}:
-            return "got the turn to write" + (f", after waiting behind {behind}" if behind else "")
-        case {"event": "loaded", "item": item}:
-            return f"made the desk of {item}"
+        case {"event": "began"}:
+            return "got a connection and began a transaction"
+        case {"event": "loaded", "item": item, "locked": locked}:
+            return f"has {item} to itself, and made its desk" if locked else f"made the desk of {item} to look at"
         case {"event": "key", "repeated": repeated}:
             return "this request key was answered before" if repeated else "a new request key"
         case {"event": "decided", "record": record, "state": state}:
             return f"decided: {record} is {state}"
         case {"event": "refused", "kind": kind, "why": why}:
             return f"refused ({kind}): {why}"
-        case {"event": "failed", "error": error, "sqlite": sqlite, "way": way}:
-            return f"failed: {error}{f' {sqlite}' if sqlite else ''}, at {' > '.join(way)}"
+        case {"event": "failed", "error": error, "database": database, "way": way}:
+            return f"failed: {error}{f' {database}' if database else ''}, at {' > '.join(way)}"
+        case {"event": "committing"}:
+            return "asked the database to commit"
+        case {"event": "unsure"}:
+            return "the connection broke during the commit"
         case {"event": "saved", "rows": rows}:
             return f"committed, {rows} row{'s' * (rows != 1)}"
         case {"event": "undone"}:
@@ -72,14 +78,20 @@ def in_short(lines: list[dict], log: list[dict]) -> list[str]:
     end, wrote = by.get("answered"), by.get("saved", {}).get("rows", 0)
     said = []
     if failed := by.get("failed"):
-        match failed["sqlite"]:
-            case "SQLITE_FULL":
-                said.append("The disk is full, so the change could not be saved.")
-            case "SQLITE_BUSY":
-                said.append("Another program was writing in the database file and did not let go of it in time.")
+        match failed["database"]:
+            case "53100":
+                said.append("The disk of the database is full, so the change could not be saved.")
+            case "55P03":
+                said.append("Somebody else was changing this item and did not finish in time.")
+            case "25P03":
+                said.append("This copy stood still in the middle of a change, so the database gave it up.")
+            case _ if failed["error"] == "Unreachable":
+                said.append("The database did not answer.")
             case _:
                 said.append(f"Something unexpected broke: {failed['error']} at {failed['way'][-1] if failed['way'] else 'an unknown place'}.")
-        said.append("The change had been saved before that." if wrote else "Nothing was saved, so it is safe to ask again.")
+        said.append("The change had been saved before that." if wrote else
+                    "Nobody here knows whether the change is saved. The same request key will tell." if "unsure" in by else
+                    "Nothing was saved, so it is safe to ask again.")
     elif refused := by.get("refused"):
         said.append(f"The product said no: {refused['why']}")
         if "sign-in" in by:
@@ -90,7 +102,7 @@ def in_short(lines: list[dict], log: list[dict]) -> list[str]:
         said.append("The same request had come before, so it got the first answer again, and nothing was done twice.")
         said.append(f"That was request {first[0]['id']}." if first else "The log no longer has that one.")
         if first:
-            said += in_short([line for line in log if line["id"] == first[0]["id"]], log)
+            said += in_short([line for line in log if (line["id"], line["copy"]) == (first[0]["id"], first[0]["copy"])], log)
     elif end and end["status"] >= 400:
         said.append(STATUS.get(end["status"], f"It was answered with {end['status']}."))
     if not end and "arrived" in by:
@@ -111,9 +123,12 @@ def explain(log: list[dict], id: str) -> str:
     if not lines:
         since = f"since {log[0]['at']}" if log else "in this log"
         return f"No request {id} arrived {since}. It was lost on the way, or it is older than the log."
-    text = [f"Request {id}, {datetime.fromisoformat(lines[0]['at']).astimezone():%b %d, %Y, %H:%M:%S}"]
-    text += [f"{line['ms']:>9,.1f} ms  {step(line)}" for line in lines]
-    return "\n".join(text + ["", *in_short(lines, log)])
+    text = []
+    for copy in dict.fromkeys(line["copy"] for line in lines):          # the door may have asked a second one
+        here = [line for line in lines if line["copy"] == copy]
+        text += [f"Request {id} at {copy}, {datetime.fromisoformat(here[0]['at']).astimezone():%b %d, %Y, %H:%M:%S}"]
+        text += [f"{line['ms']:>9,.1f} ms  {step(line)}" for line in here] + ["", *in_short(here, log), ""]
+    return "\n".join(text[:-1])
 
 
 def faster_than(times: list[float], share: float) -> float:
@@ -125,9 +140,9 @@ def summary(log: list[dict]) -> str:
     asked, ended = {}, []
     for line in log:
         if line["event"] == "arrived":
-            asked[line["id"]] = f"{line['method']} {re.sub(r'[A-Z]{1,2}-[0-9]+', '…', line['path'])}"
-        elif line["event"] == "answered" and line["id"] in asked:
-            ended.append((asked[line["id"]], line))
+            asked[line["id"], line["copy"]] = f"{line['method']} {re.sub(r'[A-Z]{1,2}-[0-9]+', '…', line['path'])}"
+        elif line["event"] == "answered" and (line["id"], line["copy"]) in asked:
+            ended.append((asked[line["id"], line["copy"]], line))
     kinds = defaultdict(list)
     for what, line in ended:
         kinds[what].append(line)
@@ -146,13 +161,11 @@ def summary(log: list[dict]) -> str:
 
 
 def main() -> None:
-    match sys.argv[1:]:
-        case [path]:
-            print(summary(list(read(Path(path)))))
-        case [path, id]:
-            print(explain(list(read(Path(path))), id))
-        case _:
-            sys.exit(__doc__)
+    *paths, id = sys.argv[1:] or sys.exit(__doc__)
+    if not A_REQUEST_ID.fullmatch(id):
+        paths, id = [*paths, id], None
+    log = sorted((line for path in paths for line in read(Path(path))), key=lambda line: line.get("at", ""))
+    print(explain(log, id) if id else summary(log))
 
 
 if __name__ == "__main__":

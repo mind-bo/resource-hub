@@ -1,26 +1,45 @@
 """QR-03 and QR-04: are 95% of searches under 300 ms and 95% of confirmations under 500 ms?
-Starts main.py on a file made by fill.py and lets many people search and book in it. Use a copy: the file changes."""
+Lets many people search and book at a running product with a large catalog, see move.py. The database changes.
+
+python check.py [--at http://127.0.0.1:8000] [--people 100] [--seconds 60] [--pause 2]"""
 import argparse
+import http.client
+import json
+import os
 import random
-import subprocess
-import sys
 import threading
 import time
+import uuid
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
-from pathlib import Path
+from urllib.parse import urlsplit
 
 import storage
-from browse import PORT, Browser
 from clock import SystemClock
 from database import Database
 from explain import faster_than
+from main import DATABASE_URL
 from sessions import SESSION_LENGTH, hash_token
 
 SEARCHES = {"all items": 20, "a later page": 15, "a popular word": 20, "available now": 10, "a time": 20,
             "a rare word": 10, "a time when nothing is free": 5}
 CONFIRMATIONS = ["borrow now", "approve"]
 AROUND = ["the count", "is it free?", "my borrowing", "incoming requests"]     # only with --screens
+
+
+class Browser:
+    """One person: a connection that stays open, and a cookie."""
+
+    def __init__(self, address: str, session: str):
+        self.web = http.client.HTTPConnection(urlsplit(address).netloc, timeout=60)
+        self.cookie = f"session={session}"
+
+    def send(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
+        self.web.request(method, path, body and json.dumps(body), {
+            "Cookie": self.cookie, "Content-Type": "application/json", "Idempotency-Key": str(uuid.uuid4())})
+        answer = self.web.getresponse()
+        text = answer.read()
+        return answer.status, json.loads(text) if answer.status < 500 else {}
 
 
 def path_of(search: str, items: int) -> str:
@@ -34,7 +53,8 @@ def path_of(search: str, items: int) -> str:
     }.get(search, f"?start={day}T{random.randint(8, 12):02}:00&end={day}T{random.randint(13, 20)}:00")
 
 
-def use(people: int, seconds: float, pause: float, owners: dict[str, str], screens: bool = False) -> tuple[dict, Counter]:
+def use(address: str, people: int, seconds: float, pause: float, owners: dict[str, str],
+        screens: bool = False) -> tuple[dict, Counter]:
     """Everyone does one thing, reads for a while, and does the next: 3 of 5 times a search, 1 an item page, 1 a booking.
 
     With screens they also ask for what our pages ask for around a booking, and every 10 seconds for the count. Each
@@ -59,7 +79,7 @@ def use(people: int, seconds: float, pause: float, owners: dict[str, str], scree
                 ask(browser, what, "GET", path)
 
         def book(what: str, start: str, body: dict) -> dict:
-            who = Browser(f"M-{random.randint(2000, 9999)}") if screens else me
+            who = Browser(address, f"M-{random.randint(2000, 9999)}") if screens else me
             look(who, "item page", f"/api/items/{code}")
             look(who, "is it free?", f"/api/items/{code}/free?start={start}&end={body['end']}")
             booked = ask(who, what, "POST", at, body)
@@ -67,7 +87,7 @@ def use(people: int, seconds: float, pause: float, owners: dict[str, str], scree
                 look(who, "my borrowing", "/api/borrowing")
             return booked
 
-        me, count_at = Browser(member), time.monotonic() + random.random() * 10
+        me, count_at = Browser(address, member), time.monotonic() + random.random() * 10
         time.sleep(random.random() * pause)
         while time.monotonic() < over:
             if time.monotonic() > count_at:
@@ -89,7 +109,7 @@ def use(people: int, seconds: float, pause: float, owners: dict[str, str], scree
                     start, end = f"{day}T{hour:02}:00", f"{day}T{hour + 1:02}:00"
                     asked = book("(request for later)", start, {"kind": "Book for later", "start": start, "end": end})
                     if asked:
-                        owner = Browser(owners[code])               # the owner sits at another machine
+                        owner = Browser(address, owners[code])               # the owner sits at another machine
                         look(owner, "incoming requests", "/api/requests")
                         ask(owner, "approve", "POST", f"{at}/{asked['id']}/approve")
             time.sleep(random.uniform(0.5, 1.5) * pause)
@@ -104,32 +124,22 @@ def use(people: int, seconds: float, pause: float, owners: dict[str, str], scree
 
 def main() -> None:
     options = argparse.ArgumentParser()
-    options.add_argument("file", type=Path)
+    options.add_argument("--at", default="http://127.0.0.1:8000", help="the door")
     options.add_argument("--people", type=int, default=100)
     options.add_argument("--seconds", type=float, default=60)
     options.add_argument("--pause", type=float, default=2, help="seconds a person reads before the next click; 0 for none")
     options.add_argument("--screens", action="store_true", help="also ask for everything that our pages ask for around it")
-    options.add_argument("--no-log", action="store_true")
     given = options.parse_args()
     random.seed(8)
-    database = Database(given.file)
-    owners = {code: owner for code, owner in database.connection.execute("SELECT display_code, owner_id FROM items")}
+    database = Database(os.environ.get("DATABASE_URL", DATABASE_URL))
+    owners = {row["display_code"]: row["owner_id"] for row in database.ask("SELECT display_code, owner_id FROM items")}
     with database.writing() as db:                  # everybody is signed in; the member's ID is the cookie
         db.execute("DELETE FROM sessions")
-        for member, in db.execute("SELECT id FROM members").fetchall():
-            storage.insert(db, "sessions", {"token_hash": hash_token(member), "member_id": member,
-                                            "ends_at": storage.to_column(SystemClock().now() + SESSION_LENGTH)})
-    database.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")      # a fresh copy may still be on its way to the disk
-    program = subprocess.Popen([sys.executable, "main.py", "--file", given.file, "--port", str(PORT),
-                                *["--no-log"] * given.no_log], stdout=subprocess.PIPE, text=True)
-    try:
-        while "is open" not in program.stdout.readline():
-            pass
-        time.sleep(3)                               # uvicorn starts, and the first sweep ends
-        took, answers = use(given.people, given.seconds, given.pause, owners, given.screens)
-    finally:
-        program.terminate()
-        program.wait()
+        for row in db.execute("SELECT id FROM members").fetchall():
+            storage.insert(db, "sessions", {"token_hash": hash_token(row["id"]), "member_id": row["id"],
+                                            "ends_at": SystemClock().now() + SESSION_LENGTH})
+    database.pool.close()
+    took, answers = use(given.at, given.people, given.seconds, given.pause, owners, given.screens)
     count = sum(answers.values())
     print(f"{given.people} people{', whole screens' * given.screens}, {given.pause:g} s between two clicks, {given.seconds:g} s:"
           f" {count:,} requests, {count / given.seconds:.0f} a second. Answers with 5xx: "
