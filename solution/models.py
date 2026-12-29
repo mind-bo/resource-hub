@@ -4,8 +4,24 @@ from enum import StrEnum
 from zoneinfo import ZoneInfo
 
 
+OPERATOR = "operator"       # acts from outside the loan; not a member
+PRODUCT = "product"         # who acted when a deadline passed
+MOST_WRONG_CODES = 5
+
+
 class Refused(Exception):
     """A step the rules do not allow. Nothing has changed."""
+
+
+class WrongCode(Refused):
+    """The one refusal that leaves a mark: the try has been counted."""
+
+
+@dataclass(frozen=True)
+class Member:
+    id: str                 # M-101
+    name: str
+    general_area: str
 
 
 class ItemState(StrEnum):
@@ -65,6 +81,18 @@ class PeriodKind(StrEnum):
     OWNER_BLOCK = "owner block"
 
 
+class CheckMoment(StrEnum):
+    PICKUP = "at pickup"
+    RETURN = "at return"
+    REPAIR = "after a repair or recovery"
+
+
+class IssueType(StrEnum):
+    DAMAGE = "damage"
+    LOSS = "loss"
+    DISPUTE = "dispute"
+
+
 def overlaps(start: datetime, end: datetime, other_start: datetime, other_end: datetime) -> bool:
     """True if the two periods share any time. Touching at one end is not sharing."""
     return start < other_end and other_start < end
@@ -84,6 +112,7 @@ class AvailabilityPeriod:
 @dataclass
 class Item:
     display_code: str
+    owner_id: str           # never changes
     name: str
     category: Category
     description: str
@@ -93,6 +122,8 @@ class Item:
     pickup_address: str     # private until a reservation is confirmed
     time_zone: ZoneInfo
     state: ItemState = ItemState.IN_SERVICE
+    paused: bool = False
+    borrow_now: bool = True
 
     def mark_returned(self) -> None:
         self._move("be returned", {ItemState.IN_SERVICE}, ItemState.AWAITING_INSPECTION)
@@ -147,6 +178,7 @@ ENDINGS = {
 @dataclass
 class Reservation:
     id: str
+    borrower_id: str
     kind: ReservationKind
     start: datetime
     end: datetime
@@ -154,6 +186,7 @@ class Reservation:
     pickup_deadline: datetime
     approval_deadline: datetime | None = None   # book for later only
     pickup_code: str | None = None              # created on confirmation
+    wrong_code_tries: int = 0                   # for the current code
     state: ReservationState = ReservationState.PENDING
     end_reason: EndReason | None = None
 
@@ -176,8 +209,13 @@ class Reservation:
         if now >= self.pickup_deadline:
             raise Refused(f"The pickup deadline of {self.id} has passed.")
         if code != self.pickup_code:
-            raise Refused("That is not the pickup code.")
+            self.wrong_code_tries += 1
+            raise WrongCode("That is not the pickup code.")
         self.state = ReservationState.FULFILLED
+
+    def replace_code(self, code: str) -> None:
+        self.pickup_code = code
+        self.wrong_code_tries = 0
 
     def free_rest(self, now: datetime) -> None:
         """An early return passed inspection, so stop blocking from now on."""
@@ -252,8 +290,48 @@ class Loan:
 
 
 @dataclass(frozen=True)
+class ConditionCheck:
+    id: str
+    loan_id: str | None         # None for a check after a repair
+    moment: CheckMoment
+    accessories: list[str]      # what was present
+    notes: str
+    passed: bool | None         # None at pickup, which only records the condition
+
+
+@dataclass
+class Issue:
+    id: str
+    type: IssueType
+    loan_id: str | None         # None if the item was not on loan
+    owner_account: str | None = None
+    borrower_account: str | None = None
+    outcome: str | None = None  # None while the issue is open
+    settled_by: str | None = None
+
+    def is_open(self) -> bool:
+        return self.outcome is None
+
+    def add_account(self, text: str, from_owner: bool) -> None:
+        if not self.is_open():
+            raise Refused(f"{self.id} is settled, so nothing can be added.")
+        if self.owner_account if from_owner else self.borrower_account:
+            raise Refused(f"{self.id} already has your account.")
+        if from_owner:
+            self.owner_account = text
+        else:
+            self.borrower_account = text
+
+    def settle(self, outcome: str, who: str) -> None:
+        if not self.is_open():
+            raise Refused(f"{self.id} is already settled: {self.outcome}.")
+        self.outcome = outcome
+        self.settled_by = who
+
+
+@dataclass(frozen=True)
 class ActivityEntry:
     at: datetime
-    who: str      # owner, borrower, operator or product
+    who: str      # a member's ID, operator or product
     what: str
-    record: str   # EQ-1001, R-1 or L-1
+    record: str   # EQ-1001, R-1, L-1 or I-1

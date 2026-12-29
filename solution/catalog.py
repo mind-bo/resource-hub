@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 from clock import Clock
 from desk import LendingDesk, TimeRules
-from models import Item, Refused
+from models import OPERATOR, Item, Refused
 
 
 class Catalog:
@@ -14,10 +14,13 @@ class Catalog:
         self.new_code = new_code
         self.rules = rules
 
-    def list_item(self, **details) -> LendingDesk:
-        """List one physical unit. The details are the fields of Item, without its code and state."""
+    def list_item(self, actor: str, **details) -> LendingDesk:
+        """List one physical unit. Whoever lists it is its owner, for good."""
+        if actor == OPERATOR:
+            raise Refused("Only a member can list an item.")
         code = f"EQ-{1001 + len(self.desks)}"
-        desk = LendingDesk(Item(display_code=code, **details), self.clock, self.new_code, self.rules)
+        desk = LendingDesk(Item(display_code=code, owner_id=actor, **details),
+                           self.clock, self.new_code, self.rules)
         self.desks[code] = desk
         return desk
 

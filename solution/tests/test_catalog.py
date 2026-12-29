@@ -6,14 +6,14 @@ import pytest
 
 from catalog import Catalog
 from clock import TestClock
-from helpers import COMMANDS, DRILL, FRIDAY_10AM, at, snapshot
+from helpers import BORROWER, ALL_COMMANDS, DRILL, FRIDAY_10AM, OWNER, at, snapshot
 from models import Refused
 
 
 def new_catalog(items):
     catalog = Catalog(TestClock(FRIDAY_10AM), lambda: "4821")
     for _ in range(items):
-        catalog.list_item(**DRILL).add_window(FRIDAY_10AM, FRIDAY_10AM + timedelta(days=365))
+        catalog.list_item(OWNER, **DRILL).add_window(OWNER, FRIDAY_10AM, FRIDAY_10AM + timedelta(days=365))
     return catalog
 
 
@@ -30,7 +30,7 @@ def test_unknown_item():
 
 def test_the_same_slot_can_be_booked_on_every_item():
     for desk in new_catalog(3).desks.values():
-        desk.approve(desk.request_later(at(9, 14), at(9, 17)).id)
+        desk.approve(OWNER, desk.request_later(BORROWER, at(9, 14), at(9, 17)).id)
         assert desk.reservations[0].state == "Confirmed"
 
 
@@ -38,7 +38,7 @@ def perform(catalog, step):
     command, code, wait = step
     catalog.clock.advance(wait)
     try:
-        COMMANDS[command](catalog.desk(code))
+        ALL_COMMANDS[command](catalog.desk(code))
     except Refused:
         pass
 
@@ -48,7 +48,7 @@ def test_items_never_affect_each_other(seed, record_property):
     """Mix random commands for three items, then give each item only its own commands again."""
     dice = random.Random(seed)
     codes = ["EQ-1001", "EQ-1002", "EQ-1003"]
-    steps = [(dice.choice(list(COMMANDS)), dice.choice(codes),
+    steps = [(dice.choice(list(ALL_COMMANDS)), dice.choice(codes),
               timedelta(minutes=dice.choice([0, 10, 30, 60, 600]))) for _ in range(300)]
     together = new_catalog(3)
     for step in steps:

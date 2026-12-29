@@ -1,91 +1,133 @@
-# Challenge 1 — Many Items, One Borrower
+# Challenge 2 — Many Items, Many People
 
-**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 1,318 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md)
+**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 1,508 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md)
 
-**Other branches:** Before this: `challenge-00-one-item-one-borrower`. Next: `challenge-02-many-items-many-people`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
+**Other branches:** Before this: `challenge-01-many-items-one-borrower`. Next: `challenge-03-concurrent-access`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
 
 Run every command on this page in the folder `solution`.
 
 ## Problem
 
-Challenge 0 can follow one loan of one drill. Two things are missing before it can lend anything real.
+Challenge 1 knows which item you mean and when it is free. It does not know who you are. Anyone at the keyboard can request the drill, approve that same request, hand the drill over to themselves and then settle the dispute about it.
 
-First, it cannot tell items apart. It says "the drill", and a neighborhood has many drills, and tents too. An owner with three identical drills must know which one is out.
+So the program can follow a loan, but it cannot protect one. An owner has no way to stay in control of their things, and a borrower has no way to prove their side. There is also nothing to write down when a drill comes back broken, late or not at all.
 
-Second, it has no calendar. It allows one live reservation at a time, so a booking for next Saturday stops anyone from borrowing today. It also lets a borrower take the drill at 3 AM, because the owner has no way to say when it may leave the house.
-
-So the question for this challenge is: **which item, and does this period fit into its calendar?**
+The question for this challenge is: **who is asking, and may this person do this to this record?**
 
 ## Product
 
-The same terminal program, now with many items. You list items, give each one a calendar, and make as many future reservations as fit. It is still one person at the keyboard playing every part, and everything is still forgotten when the program closes.
+The same terminal program, now with people. Three members are given: Ana, who owns the drill, Ben, who owns the tent, and Cal, who owns nothing yet. A fourth person, the **operator**, is not a member at all.
 
-There are two new ideas.
+There is still one terminal. `as Ben` says who is typing from now on, and the prompt changes to `Ben>`. There is no password. You play the people honestly, and proving who you are is Challenge 4.
 
-**Identity.** Each physical unit is listed on its own and gets a **display code**, such as `EQ-1001`. Three identical drills are three items with three codes. Every command about an item now starts with its code, and a command about a reservation adds the reservation's ID.
+**Every command now has an actor.** The actor is the person who gives the command, and the program compares them with the record. Ana owns EQ-1001, so she may approve requests for it. She does not own EQ-1002, so there she may only ask. "Owner" and "borrower" are therefore not kinds of people. They say what a person is *to one record*, and the same person can be the owner of one item and the borrower of another (FR-03).
 
-**The calendar.** Three different kinds of time decide whether a period can be borrowed:
-
-| Kind of time | Meaning | What it does |
-|---|---|---|
-| **Window** | the owner allows the item to be out | a borrowing period must fit inside one |
-| **Owner block** | the owner keeps the item for themselves | a borrowing period must stay outside every one |
-| **Blocked period** | a Confirmed or Fulfilled reservation, from its start to its end plus the **inspection buffer** of 30 minutes | no two may overlap |
-
-The owner makes the first two. The third is never typed: it follows from the reservations.
-
-The program starts with two items, `EQ-1001 Cordless power drill` and `EQ-1002 Four-person tent`, both with an empty calendar. These commands are new:
+These commands are new:
 
 | Who | Command | What it does |
 |---|---|---|
-| Owner | `list name=... category=... ...` | list one item; the program picks the code |
-| | `window <item> <start> <end>` | allow the item to be out in this period |
-| | `window <item> <start> <end> weekly 11` | make 11 windows, one per week, at the same local time |
-| | `block <item> <start> <end>` | keep the item for yourself |
-| | `remove <item> <W-1 or B-1>` | take back one window or owner block |
-| Anyone | `items` | show every item and its state |
+| Anyone | `as <name>`, `as operator` | change who is typing |
+| | `mine` | everything open that you are part of, with warnings |
+| | `condition <item>` | the condition checks and issues you are part of |
+| Owner | `edit <item> name=... area=...` | change any part of the listing except its zone |
+| | `pause <item>`, `resume <item>` | stop or allow new requests |
+| | `borrow-now <item> on`, or `off` | allow or stop borrowing without approval |
+| Owner or borrower | `damage <item> "<your account>"` | report damage |
+| | `account <item> <I-1> "<your account>"` | add your side to an issue |
 
-And these changed, because they now say which record they mean:
+And these changed:
 
-| Challenge 0 | Challenge 1 |
-|---|---|
-| `request`, `borrow` | `request <item> <start> <end>`, `borrow <item> <end>` |
-| `approve`, `decline`, `withdraw` | `approve <item> <R-1>`, and so on |
-| `cancel owner`, `handover <code>` | `cancel <item> <R-1> owner`, `handover <item> <R-1> <code>` |
-| `settle back`, `settle lost` | `settle <item> back`, `settle <item> lost` |
-| `claim`, `acknowledge`, `dispute`, `pass`, `fail`, `maintenance`, `repaired`, `missing`, `found`, `confirm-loss`, `retire`, `status`, `history` | the same word, then `<item>` |
+| Challenge 1 | Challenge 2 | Why |
+|---|---|---|
+| `cancel <item> <R-1> owner` | `cancel <item> <R-1>` | the program knows who is asking |
+| `handover <item> <R-1> <code>` | the same, then `"<condition>"` | the condition is recorded at pickup |
+| `pass <item>`, `fail <item>` | the same, then `"<condition>"` | and at return |
+| `missing <item>`, `dispute <item>` | the same, then `"<your account>"` | both sides are kept |
 
-`help`, `quit` and the demo's `wait` are unchanged. The return commands need no loan ID, because an item has at most one open loan (BR-05).
+`handover`, `pass` and `fail` may end with `without="charger"`, which names accessories that are not there. Without it, every listed accessory counts as present. All other commands are typed as before. Whoever types `list` becomes the owner of the new item, for good (BR-02).
 
-A listing has all the fields of FR-04: `name`, `category` (from a fixed list), `description`, `accessories` (separated by commas), `condition`, `area`, `address` and `zone`. The pickup address is private, so it is printed only with a Confirmed reservation. Until then the program shows the area.
+### Who may do each step
+
+This table is the center of the challenge. "This borrower" is the borrower of the reservation or loan in question.
+
+| Command | Owner | This borrower | Another member | Operator |
+|---|---|---|---|---|
+| `request`, `borrow` | no (BR-03) | yes | yes | no |
+| `withdraw`, `claim` | no | yes | no | no |
+| `cancel` | yes | yes | no | no |
+| `approve`, `decline`, `handover`, `acknowledge`, `dispute`, `pass`, `fail` | yes | no | no | no |
+| `window`, `block`, `remove`, `edit`, `pause`, `resume`, `borrow-now`, `maintenance`, `repaired`, `found`, `confirm-loss`, `retire` | yes | no | no | no |
+| `damage`, `missing` | yes, at any time | during the loan | no | no |
+| `account` | yes | yes, on their loan | no | no |
+| `settle` | no | no | no | yes |
+
+Notice the last column. The operator is not an administrator. The operator can do one thing that nobody else can, and nothing that a member can. The domain model also names the operator beside `found` and `confirm-loss`, "for a dispute". That is what `settle back` and `settle lost` do.
+
+Permission is checked **before every other check**. A stranger gets the same answer whatever state the record is in, so a refusal tells them nothing about it.
+
+### Who may see what
+
+The PRD says members see only the reservations and loans they are part of. It also wants every item page to show a calendar. Together we read that as: everyone sees *when* an item is taken, and only the two sides see *by whom*.
+
+| | Owner | This borrower | Another member | Operator |
+|---|---|---|---|---|
+| Listing, windows, owner blocks | yes | yes | yes | yes |
+| A Pending request | yes | yes | no | no |
+| A Confirmed or Fulfilled reservation | yes | yes | only `taken` | only `taken` |
+| Pickup code and exact address | no | while it is Confirmed | no | no |
+| Loan, its checks and its issues | yes | yes | no | only while it is Disputed |
+
+The owner does not see the code, and that is the point of it. If Ana can type it, Ben must have shown it to her in person. The refusal for a taken slot no longer names a reservation: it is now `The slot is taken for part of that time.`
+
+The PRD also lets the borrower see the exact address until the loan is closed, and Challenge 4 brings that.
 
 ### The strict rules
 
-The tables of allowed changes from Challenge 0 all still hold. "One reservation at a time" is gone. What replaces it:
+The state tables, the calendar rules and the deadlines are unchanged. What is new:
 
-- **A period is available** when it lasts at least one hour, fits inside one window, touches no owner block, and its own blocked period (with buffer) overlaps no other. This is checked on `request`, on `borrow`, and again on `approve`, since the calendar may have changed in between.
-- **Touching is not overlapping.** A reservation may start at the exact minute the previous buffer ends.
-- **One window, not two.** Windows of 9 to 12 and 12 to 6 do not add up to one of 9 to 6.
-- **The buffer may run past the window's end**, says the PRD. It may also run into an owner block. The documents have no sentence for that second case, but BR-06 only keeps the *borrowing period* outside owner blocks, so that is how we read it here. It makes sense: during the buffer the item is already home with its owner.
-- **A Pending request holds nothing.** Any number may ask for the same time. When one is confirmed, every Pending request that overlaps it is declined at once as "slot taken".
-- **A change to the calendar never overrides a promise** (BR-15). A window cannot be removed, or a block added, against a Confirmed reservation. The owner must cancel it first. A block may still cover a Pending request, which was promised nothing; approving that request then declines it as "slot taken".
-- **An early return frees the rest of the slot**, but only once the inspection passes.
+**Open to requests.** An item is **open to requests** when it is In service or Awaiting inspection, not paused, and has no open damage report. `request` and `borrow` both need it, and `borrow` also needs a ready item and borrow now on.
 
-New refusals, in the same style as before:
+**The owner's switches.** None of them touches a promise that was already made, except retiring:
+
+| Command | New reservations | Pending requests | Confirmed reservations |
+|---|---|---|---|
+| `borrow-now off` | only `request` works | unchanged | unchanged, also those made with `borrow` |
+| `pause` | none | unchanged; they can still be approved | unchanged |
+| `edit` | as before | unchanged | unchanged; the borrower sees the new details |
+| `maintenance`, `missing` | none | Declined: item unavailable | kept; the next one is at risk |
+| `retire` | none | Declined: item unavailable | Cancelled: item unavailable |
+
+**Issues.** An **issue** is a record of something that went wrong, with what the owner said and what the borrower said. Each side gives one account, and nobody can change it later (a choice made here).
+
+| Issue | Opened by | What it does | Closes when |
+|---|---|---|---|
+| damage, on loan | `damage`, by either side | stops new reservations and approvals; **the item's state does not change** | the item passes an inspection or is retired |
+| damage, back but not inspected yet | `damage`, by the owner | belongs to the loan that has just ended, so its borrower can answer; the state does not change | the same |
+| damage, at any other time | `damage`, by the owner | sends an In service item straight to Maintenance | the same |
+| loss | `missing` | the item becomes Missing; an open loan stays open | the item is found or the loss is confirmed |
+| dispute | `dispute`, or 48 hours without an answer | the item becomes Missing | the operator settles it |
+
+If the item is Awaiting inspection, in Maintenance or Missing when damage is reported, its state stays the same, because it cannot be lent again without passing an inspection. Nobody decides who is right about damage: the report keeps both accounts (FR-24), and the next inspection that the drill passes closes it. An operator settles only disputes about a return.
+
+**Damage found after the return belongs to that loan.** The drill is back, and Ana sees the broken chuck before she inspects it. The report names the loan that has just ended, so Ben can still give his account. This lasts until the inspection of that return. Damage that Ana reports later belongs to no loan, because nobody could say any more who caused it.
+
+**At risk.** The next Confirmed reservation is **at risk** when its item may not be ready in time: the open loan is overdue, damage is reported, the item is in Maintenance or Missing, or the start has come and the item is not ready. Its borrower gets a warning. If the item is still not ready at the pickup deadline, the reservation ends as "item not ready", as in Challenge 0.
+
+**Wrong pickup codes.** They are counted for the current code. At five, the code is replaced and the count starts again. Only the borrower sees the new one.
+
+New refusals:
 
 | Situation | Message |
 |---|---|
-| Not inside one window | `EQ-1001 has no window that holds the whole period.` |
-| Touches an owner block | `The owner keeps EQ-1001 for part of that time (B-1).` |
-| Overlaps a blocked period | `The slot is taken: R-1 blocks part of that time.` |
-| A block against a reservation | `R-1 is Confirmed for that time, so the owner cannot block it.` |
-| Removing a window it needs | `R-1 is Confirmed and needs W-1, so it cannot be removed.` |
-| A code or ID that does not exist | `There is no item EQ-9999.` / `EQ-1001 has no reservation R-9.` |
-| An incomplete listing | `A listing also needs: category, zone.` |
+| The wrong person | `Only the owner of EQ-1001 can approve a request.` / `Only an operator can settle a return.` |
+| Not the borrower, or no such reservation or loan | `You have no reservation R-1 on EQ-1001.` / `You have no loan of EQ-1001.` |
+| Your own item | `EQ-1001 is yours, so you cannot borrow it.` |
+| Not open to requests, or not to `borrow` | `EQ-1001 is paused and takes no requests.` / `EQ-1001 has an open damage report and takes no new reservations.` / `Borrow now is off for EQ-1001. Use request.` |
+| A second account | `I-1 already has your account.` |
 
 ### What this delivers
 
-FR-04 (list an item), FR-05 (each unit has its own code) and FR-06 (windows, weekly repeat, blocks). The business rules that start to hold are BR-01 (own identity), BR-04 (blocked periods never overlap), BR-06 (one window, outside owner blocks), BR-15 (no override) and BR-16 (times in the item's time zone, now that each item has its own). No row of the PRD's exception table is marked 1.
+FR-03, FR-07, FR-08, FR-12 to FR-15 and FR-19 to FR-24. The rules that start to hold are BR-02 (one owner), BR-03 (not your own item), BR-18 (who may act) and the last part of BR-10 (an open damage report). All 14 exception rows marked 2 must pass; they are listed under Done When.
 
 ## Programming
 
@@ -93,334 +135,377 @@ The thinking order stays the same: **run-time first** (data, process, infrastruc
 
 ### Run-time — What's Actually Happening
 
-![The Challenge 0 picture, grown. The user types "handover EQ-1001 R-1 4821", where the item code and reservation ID are new. The process loop has one new step: find the desk by code. In memory, a new Catalog surrounds three LendingDesks. The desk for EQ-1001 still holds its Item, Reservation, Loan and Activity, and now an Availability list with a window and an owner block; the reservation has a new "blocked until 5:30". The desks for EQ-1002, a tent, and EQ-1003, a second drill, each have their own calendar, reservations and loans. One Clock serves every desk.](./diagram.png)
+![The Challenge 1 picture, with people added in yellow. One user at one terminal types "as Ben", then "damage EQ-1001" with an account in quotes. The process loop has one new step: check who is asking. A new Members box holds M-101 Ana, M-102 Ben and M-103 Cal; it sits outside the Catalog, because a person belongs to no single item. Inside the desk for EQ-1001, the Item now names its owner, M-101, the Reservation names its borrower, M-102, and counts one wrong code try, and the Activity entries name who acted. Two new records are a condition check made at pickup and an open damage issue. The desks for EQ-1002 and EQ-1003 have owners too.](./diagram.png)
 
 #### Data
 
-The lines of text now carry names: `approve EQ-1001 R-1` says which item and which reservation. Without them the process could not know what you mean.
+Each line you type now arrives with a second piece of data that you did not type: the actor. It stays the same until the next `as`.
 
-IDs such as `R-1` and `W-1` are counted **per item**, so EQ-1001 and EQ-1003 can both have an `R-1`. The full name of a reservation is the item code and the ID together. This is a choice made here. One count for the whole program would look tidier, but it would be one thing all items share, and we want them to share nothing.
+In memory, members are new, and so are two lists on every desk: condition checks and issues. The rest is small. The item gains an owner and two switches, the reservation a borrower and a count, and every activity entry now says exactly who acted.
 
-In memory there is a new list per item, its availability periods, and each reservation gains one time: **blocked until**. For every period we now keep two ends apart. The borrower brings the drill back by `end`. The calendar is free from `blocked_until`. The picture shows why both matter:
-
-![A day from 9 AM to 6:30 PM, with one window for the whole day and one Confirmed reservation, R-1, from 2 to 5 PM, which blocks 2:00 to 5:30. Seven requests are tested against it, each drawn as a solid borrowing period and a dashed 30-minute buffer. 9 to 12, 9 to 1 and 9 to 1:30 fit; the buffer of the last one ends at 2:00 exactly. 9 to 1:31 is refused by one minute, and 9 to 3 and 3 to 4 are refused too. 5:30 to 6:30 fits, with its buffer running past the window. Below, another day has an owner block from 12 to 2 PM: 9 to 12 fits because only its buffer is in the block, and 11 to 1 is refused.](./concept.png)
+**Where do the members live?** Not in a desk. A desk holds everything about one item, and Ben has something to do with two of them. If each desk kept its own copy of Ben, the copies could disagree. If the desks shared one Ben and changed him, they would no longer be separate. So the members have a place of their own, and a desk knows only a member's **ID**, such as `M-102`. It compares IDs and never looks a person up. "Each item is decided on its own" is still true, word for word.
 
 #### Process
 
-The loop of Challenge 0 gains a step, marked in bold:
+The loop gains one step, and its last step changes. Steps 1 to 4 are as in Challenge 1: read a line, apply deadlines, split the line, find the desk. Then:
 
-1. Read a line from stdin.
-2. Apply every deadline that has passed, on every item. Print what that changed, in time order.
-3. Turn the line into a command, an item code and the other values.
-4. **Find the desk with that code, or refuse.** Everything after this concerns one item.
-5. Check everything the command needs. If a check fails, refuse, and leave every record as it was.
-6. Change the records together, and add the activity entries.
-7. Print the result and loop back.
+5. **Check that this actor may do this to this record, or refuse.**
+6. Check everything else the command needs. If a check fails, refuse and leave every record as it was.
+7. Change the records together, and add the activity entries.
+8. Print the result, **as far as this actor may see it**, and loop back.
 
-Step 2 visits every item, but only so that you see each deadline on the screen. An item's own desk applies its deadlines before it decides anything, so no answer depends on that visit. The order in which the items are visited does not matter either, because no item can affect another.
+![One slot and the people around it, as four columns: Ana, who owns EQ-1001, Ben, the borrower of R-1, Cal, another member, and the operator. Ben requests 2 to 5 PM and Cal requests 3 to 6 PM. Cal tries to approve his own request and is refused, because only the owner may. Ana approves R-1, and in the same step R-1 becomes Confirmed and R-2 is Declined: slot taken. Then each looks: Ana sees that R-1 is for Ben but not the code, Ben sees the code and the address, Cal sees only that 2:00 to 5:30 PM is taken, and the operator sees nothing. A table below shows who may request, approve, withdraw, cancel and settle.](./concept.png)
 
-One step got bigger. Confirming a reservation can now change several: the winner becomes Confirmed and the overlapping Pending ones become Declined, in the same step.
+Step 8 is where people find out what happened to them. The lines that start with `*` used to show what the product did. They now show everything that *others* did to your records since you last typed, such as `* ... EQ-1001 R-1 cancelled (Ana)`. Nothing is sent to anybody. The console reads the activity list when you are at the keyboard, and it remembers how far each person has read. Notifications and reminders are Challenge 4.
+
+Two things are not even in the activity list. A loan is overdue, and a reservation is at risk, only in the sense that you can work it out *now*. So the program works it out each time someone looks, and stores neither.
 
 #### Infrastructure
 
-Unchanged: one machine, one process, one terminal, and the drawing in Challenge 0 still fits. This challenge grows **data** (codes, a calendar per item) and **process** (find the desk, check the calendar).
+Unchanged for the last time: one machine, one process, one terminal, and the drawing in Challenge 0 still fits. This challenge grows **data** (members, checks, issues) and **process** (who is asking, and what they may see).
 
 ### Compile-Time — How to Implement It
 
-The run-time asks four new things of the code:
+The run-time asks five new things of the code:
 
-1. Hold many items, and find one by its code.
-2. Hold windows and owner blocks, and make weekly ones.
-3. Decide whether a period is available.
-4. Keep the calendar right when a reservation is confirmed, when the owner changes it, and when an item comes back early.
+1. Know the people, and who is typing.
+2. Check the actor against the record in every command, first.
+3. Show each person only their part.
+4. Count wrong codes, and replace a code.
+5. Keep condition checks and issues, and close each issue at the right moment.
 
-`Loan`, `ActivityEntry` and `TestClock` need almost nothing. `TimeRules` gains `inspection_buffer`, 30 minutes. There is one new model, `AvailabilityPeriod`, one new library, `Catalog` in `catalog.py`, and new methods on the desk. (Do not name a file `calendar.py`. Python has a module with that name, and yours would hide it.)
+`Loan`, `AvailabilityPeriod`, `TimeRules` and `clock.py` do not change at all.
 
-#### The model: `AvailabilityPeriod`
+#### The models: `Member` and `Item`
+
+`Member` is a frozen dataclass with `id`, `name` and `general_area`. Email, password, profile and account status wait for Challenge 4. The operator is not a `Member`, only the constant `OPERATOR = "operator"`, so the program never mistakes one for the other.
+
+`Item` gains `owner_id`, `paused` (starts as no) and `borrow_now` (starts as on; the documents give no starting value). There are no new states. A paused item can be on loan or in the shed, so "paused" is a second fact about the item and not a sixth state.
+
+#### The model: `Reservation`
+
+It gains `borrower_id`, `wrong_code_tries` and `replace_code(code)`. One line in `fulfill` is new:
 
 ```python
-@dataclass(frozen=True)
-class AvailabilityPeriod:
-    id: str
-    kind: PeriodKind
-    start: datetime
-    end: datetime
-
-    def holds(self, start: datetime, end: datetime) -> bool:
-        return self.start <= start and end <= self.end
+        if code != self.pickup_code:
+            self.wrong_code_tries += 1
+            raise WrongCode("That is not the pickup code.")
+        self.state = ReservationState.FULFILLED
 ```
 
-`PeriodKind` is `WINDOW` or `OWNER_BLOCK`. The domain model uses one record for both, and so do we. The class is frozen: to change a window, add a new one and remove the old one. Windows may overlap each other, so an owner can do that even while a reservation needs the old window.
+Until now a refusal changed nothing at all. **This is the one exception**, and it has a reason. A limit on guesses only works if the program remembers the guesses, and every guess is a refusal. If a refused handover left no trace, someone could try all 10,000 codes. Everything else about the refusal is as before: no loan, no check, the same state. `WrongCode` is a kind of `Refused`, so nobody else has to know about it.
 
-Next to it goes the smallest and most important function of this challenge:
+The code is the last thing compared. A try by the wrong person, outside the pickup times or while the item is not ready is refused before the code is read, and it is not counted.
+
+#### The models: `ConditionCheck` and `Issue`
+
+A `ConditionCheck` has an `id` (`C-1`), `loan_id`, `moment`, the `accessories` that were present, `notes` and `passed`. An `Issue` has an `id` (`I-1`), `type`, `loan_id`, `owner_account`, `borrower_account`, `outcome` and `settled_by`.
+
+1. **A check is frozen and an issue is not.** A check says what someone saw at one moment. An issue has a small life of its own: it opens, collects two accounts and is settled.
+2. **`moment` is at pickup, at return, or after a repair or recovery.** `passed` is empty at pickup, because that check only records the condition. `loan_id` is empty after a repair.
+3. **An issue is open while its `outcome` is empty.** The domain model lists a status and an outcome. One can be worked out from the other, so we store one.
+
+#### The library: `Members`
+
+It lives in `members.py`, with three methods: `add(name, general_area)`, `find(name)`, which returns the ID to act with, and `name(actor)`, for printing. Only `main.py` and the console use it. `main.py` adds the three members, since creating an account is Challenge 4. The `Catalog` does not need it either: `list_item(actor, ...)` stores the actor's ID as the owner.
+
+#### The library: `LendingDesk`
+
+Every method that changes something now takes the actor first, and its first line after `apply_deadlines` checks that actor:
 
 ```python
-def overlaps(start: datetime, end: datetime, other_start: datetime, other_end: datetime) -> bool:
-    """True if the two periods share any time. Touching at one end is not sharing."""
-    return start < other_end and other_start < end
+    def approve(self, actor: str, reservation_id: str) -> Reservation:
+        now = self.apply_deadlines()
+        self._check_owner(actor, "approve a request")
+        reservation = self.find_reservation(reservation_id)
+        ...
+    def _check_owner(self, actor: str, action: str) -> None:
+        if actor != self.item.owner_id:
+            raise Refused(f"Only the owner of {self.item.display_code} can {action}.")
+```
+
+For a borrower, permission and finding the record are one step:
+
+```python
+    def _own_reservation(self, actor: str, reservation_id: str) -> Reservation:
+        """The same answer whether the reservation is someone else's or does not exist."""
+        for r in self.reservations:
+            if r.id == reservation_id and r.borrower_id == actor:
+                return r
+        raise Refused(f"You have no reservation {reservation_id} on {self.item.display_code}.")
 ```
 
 Things worth noticing:
 
-1. **One line covers every case.** Two periods can overlap from the left, from the right, or with one inside the other. Instead of listing those, ask when they do *not* overlap: one ends before the other starts. The line above is the opposite of that.
-2. **`<` decides the exact minute.** A period includes its start and not its end. With `<`, a buffer that ends at 2:00 and a reservation that starts at 2:00 do not overlap, which is what the PRD wants. With `<=`, the 1:30 PM request would be refused.
+1. **The check compares two IDs, not a role.** There is no `member.is_owner`. Such a flag would be true for Ben because of his tent, and would then let him approve requests for Ana's drill.
+2. **It lives in the desk, not in the console.** Challenge 4 replaces the console with a web app. A rule in the console would have to be written again there, and could be forgotten.
+3. **`cancel` works out its own reason.** The owner's cancellation ends as "cancelled by owner", the borrower's as "cancelled by borrower". Since nobody borrows their own item, the actor can never be both.
+4. **Deadlines still come first.** Applying them is not a check. They passed whoever is asking.
 
-#### The model: `Item`
+There are four such checks beside `_check_owner`: may this person borrow it, is this their reservation, is this their loan, and are they on one side of the open loan (for `damage` and `missing`). `settle` compares the actor with `OPERATOR`.
 
-The states and methods are unchanged. The class gains the remaining fields of FR-04: `category`, `description`, `accessories`, `condition_notes`, `general_area` and `pickup_address`. `Category` is a `StrEnum` of the seven kinds of equipment the PRD names. The owner, `paused` and the borrow now switch wait for Challenge 2.
+**The wrong code.** The reservation counts, but only the desk can make a new code. So `hand_over` calls `fulfill` in a `try`, catches `WrongCode`, does the desk's part in `_count_wrong_code`, and raises the same refusal again. That part adds an entry for the try and, at five, replaces the code and adds another entry. The entries never contain a code, because the owner reads them.
 
-#### The model: `Reservation`
-
-One new field and two new members:
-
-```python
-    blocked_until: datetime                     # end plus the inspection buffer, or earlier
-    ...
-    @property
-    def blocks_calendar(self) -> bool:
-        return self.state in (ReservationState.CONFIRMED, ReservationState.FULFILLED)
-
-    def free_rest(self, now: datetime) -> None:
-        if self.state is not ReservationState.FULFILLED:
-            raise Refused(f"{self._now_is()}, so its slot cannot be freed early.")
-        self.blocked_until = min(self.blocked_until, now)
-```
-
-1. **`blocks_calendar` is worked out from the state**, like overdue in Challenge 0. Cancelling or expiring a reservation frees its slot with no extra code, because the state is no longer one of these two.
-2. **Why is `blocked_until` stored, then?** Because it cannot always be worked out. After an early return it no longer equals the end plus 30 minutes.
-3. **`end` never moves.** It is what the two people agreed on, and the history should keep it.
-
-`Loan` gains one question, `came_back_early()`: it is Returned, and it closed before its due time. That is our reading of "early return". It matches architecture diagram 11, where a drill that is back at 5:00 PM and passes inspection at 5:20 still blocks its slot until 5:30.
-
-#### The library: `Clock`
-
-The clock itself is unchanged. The same file gains `to_utc(local)`, which turns a typed local time into UTC and refuses one that never happens: on March 14, 2027, the clocks in Detroit jump from 2:00 to 3:00 AM, so there is no 2:30. In November one hour happens twice, and we take the first. Both are choices made here.
-
-#### The library: `LendingDesk`
-
-The desk still decides about one item and knows no other. It gets a list called `availability` and this check:
+**Who sees what** is one question, asked in one place:
 
 ```python
-    def _why_not_available(self, start: datetime, end: datetime) -> str | None:
-        if not in_one_window(self.availability, start, end):
-            return f"{self.item.display_code} has no window that holds the whole period."
-        for p in self.availability:
-            if p.kind is PeriodKind.OWNER_BLOCK and overlaps(start, end, p.start, p.end):
-                return f"The owner keeps {self.item.display_code} for part of that time ({p.id})."
-        blocked_until = end + self.rules.inspection_buffer
-        for r in self.reservations:
-            if r.blocks_calendar and overlaps(start, blocked_until, r.start, r.blocked_until):
-                return f"The slot is taken: {r.id} blocks part of that time."
-        return None
+    def sees(self, actor: str, record_id: str) -> bool:
+        """The owner sees every record of the item, others only those they are part of."""
+        if actor == self.item.owner_id:
+            return True
+        reservation = self._reservation_behind(record_id)
+        if reservation is None:
+            return False
+        if actor == OPERATOR:
+            loan = self.open_loan
+            return (loan is not None and loan.state is LoanState.DISPUTED
+                    and loan.reservation_id == reservation.id)
+        return reservation.borrower_id == actor
 ```
 
-`in_one_window` is true if a single window holds the whole period. Read which end each check uses. The window and the owner block are compared with `end`, the borrowing period alone. The reservations are compared with `blocked_until`, buffer included on both sides. Mixing these up is the easiest mistake to make here.
+`_reservation_behind` follows the IDs back: from an issue or a check to its loan, and from the loan to its reservation, which knows the borrower. `status`, `mine`, `history`, `condition` and the `*` lines all go through `sees`.
 
-It returns a reason instead of raising, because its callers do different things with it. `request_later` and `borrow_now` refuse with that reason. `approve` does not refuse:
+**At risk** is worked out like overdue, from what is true now. `at_risk()` takes the earliest Confirmed reservation, asks the questions from the Product section, and returns that reservation with a reason, or `None`. When the drill comes home, the warning is gone without anybody removing it. Only the *next* reservation gets it, because the PRD warns "the next confirmed borrower".
 
-```python
-    def approve(self, reservation_id: str) -> Reservation:
-        now = self.apply_deadlines()
-        reservation = self.find_reservation(reservation_id)
-        waiting = reservation.state is ReservationState.PENDING
-        if waiting and self._why_not_available(reservation.start, reservation.end):
-            reservation.decline(EndReason.SLOT_TAKEN)
-            self._note(now, "owner", "tried to approve, declined: slot taken", reservation.id)
-            return reservation
-        reservation.confirm(now)            # the only step that can refuse
-        reservation.pickup_code = self.new_code()
-        self._note(now, "owner", "approved", reservation.id)
-        self._decline_overlapping(reservation, now)
-        return reservation
-```
+**Checks and issues** join steps that already exist. `hand_over` saves the check at pickup. `inspect` saves one at return if it is the first inspection after a loan, and otherwise one after a repair or recovery. Each issue opens and closes inside the step named in the issues table. When the 48 hours pass, the product opens the dispute, and the owner's account is empty.
 
-The domain model lists "approve, when the time is no longer available" as an allowed step that ends in *Declined: slot taken*. It is an answer to the request, not an error. `_decline_overlapping` goes through the Pending requests and declines each one whose blocked period overlaps the winner's. `borrow_now` calls it too.
+"Together or not at all" works as before: everything that can refuse comes first, then all the changes. The accessories named in `without` are checked before the code, for that reason.
 
-**Weekly windows.** Challenge 0 stores every time in UTC. Suppose the owner opens Saturdays from 9 AM to 6 PM. On March 13, 9 AM in Detroit is 14:00 UTC. The clocks change that night, and on March 20 9 AM is 13:00 UTC. If you add seven days to the UTC time you get 14:00 again, which is 10 AM, and the owner's window has moved by an hour. So the repeat is made in local time, and each result is then converted:
-
-```python
-        local_start = start.astimezone(self.item.time_zone)
-        local_end = end.astimezone(self.item.time_zone)
-        times = []
-        for n in range(weeks):
-            later = timedelta(weeks=n)
-            times.append((to_utc(local_start + later), to_utc(local_end + later)))
-```
-
-1. **This is the opposite of Challenge 0, on purpose.** Python adds to a local time by moving the hands of the clock. That was wrong for "24 hours after the request", which is a length of time. It is right for "every Saturday at 9", which is a place on the clock.
-2. **One period per week**, as the domain model says. Ten windows are ten records, and one can be removed without the others. The owner gives the number of weeks, at most 52. The documents set no limit, so that is a choice made here.
-3. **All or nothing.** The times are worked out, and may be refused, before any window is added.
-
-**Changes to the calendar.** `add_block` and `remove_period` ask one question first: is there a reservation that still needs this time? `remove_period` builds the calendar as it would be without the period, and checks that every such reservation still fits inside one window. Checking the result, not the change, is simpler and safer: if another window still holds the reservation, the removal is fine. The reservations asked about are the Confirmed and Fulfilled ones whose borrowing period is not over. BR-15 names only confirmed ones. An item that is out on loan deserves the same care, so we include it.
-
-**Early return.** `inspect(passed=True)` ends with one new call, which frees the slot of the last loan if that loan came back early, and notes it. The drill is back at 3:00 PM and the inspection passes at 3:20: the calendar is free from 3:20, not from 5:30. Without the inspection nothing is freed, because nobody knows yet if the drill still works.
-
-Listing an item and changing its calendar add activity entries too, because the domain model counts both as events.
-
-#### The library: `Catalog`
-
-```python
-class Catalog:
-    def __init__(self, clock: Clock, new_code: Callable[[], str], rules: TimeRules = TimeRules()):
-        self.desks: dict[str, LendingDesk] = {}
-        ...
-    def list_item(self, **details) -> LendingDesk:
-        code = f"EQ-{1001 + len(self.desks)}"
-        desk = LendingDesk(Item(display_code=code, **details), self.clock, self.new_code, self.rules)
-        self.desks[code] = desk
-        return desk
-```
-
-`desk(display_code)` returns the desk with that code, or refuses. Things worth noticing:
-
-1. **The desk hardly noticed.** It was written for one item, and it still is. We did not teach the desk about many items; we made many desks. If your desk needs to know its neighbors, something went wrong.
-2. **Counting is safe for codes** because equipment is retired, never deleted (BR-13). For windows it is not: they can be removed, so the desk counts how many were ever made and never uses an ID twice.
-3. **The Catalog is not in architecture diagram 12**, which stops at one item. It is an addition.
+`approve` gains one check: with an open damage report it refuses, and the request stays Pending. It does not check `paused`, because the domain model does not ask for it there, and the PRD says a pause stops *new* requests. `edit` refuses a new time zone. The calendar was typed in the old one, and 9 AM would silently become another hour. That is a choice made here.
 
 #### The library: `DeskConsole`
 
-It is now given the catalog. It takes the item code out of the line, finds the desk, and runs the rest of the command on it. Two new jobs: read the `name="..."` parts of a listing with Python's `shlex`, which understands quotes, and convert times with the zone of the item in question instead of one zone for the whole program. `status <item>` prints the calendar from now on, in time order.
-
-`main.py` builds the catalog, lists the two first items, and is otherwise unchanged.
+It holds the current actor, passes it to every call, and replaces IDs with names when it prints. The same reservation now prints differently for its two sides. Ben reads his code and the address, and Ana reads `Ask Ben for the pickup code.` The console decides the words. Whether there is anything to print, it asks the desk.
 
 ## Run It
 
-The commands are the same as before, in the folder `solution`: `python main.py`, `python main.py --demo` and `python -m pytest`.
+The commands are the same, in the folder `solution`: `python main.py`, `python main.py --demo` and `python -m pytest`.
 
-This session uses `--demo`, which starts on Friday, January 8, 2027, at 10:00 AM. It opens the drill for Saturday, books 2 to 5 PM, and tries the PRD's two exact-minute requests. They can be typed one after the other, because Pending requests do not hold the slot.
+With `--demo`, Ben and Cal want the drill at the same time:
 
 ```
-EQ-1001 Cordless power drill is In service and ready.
-EQ-1002 Four-person tent is In service and ready.
-Type help for the commands.
-> window EQ-1001 2027-01-09 09:00 18:30
+Ana> window EQ-1001 2027-01-09 09:00 18:30
 W-1 is open Sat, Jan 9, 2027, 9:00 AM to 6:30 PM.
-> request EQ-1001 2027-01-09 14:00 17:00
+Ana> as Ben
+You are Ben.
+Ben> request EQ-1001 2027-01-09 14:00 17:00
 R-1 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
-> request EQ-1001 2027-01-09 13:00 15:00
+Ben> as Cal
+You are Cal.
+Cal> request EQ-1001 2027-01-09 15:00 18:00
 R-2 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
-> approve EQ-1001 R-1
-R-1 is Confirmed. Pickup code 4821 works from Sat, Jan 9, 2027, 2:00 PM until Sat, Jan 9, 2027, 2:30 PM.
-Pick it up at 12 Example Street, Ann Arbor.
+Cal> request EQ-1001 2027-01-09 17:30 18:30
+R-3 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
+Cal> approve EQ-1001 R-2
+Refused: Only the owner of EQ-1001 can approve a request.
+Cal> as Ana
+You are Ana.
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-1 requested (Ben)
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 requested (Cal)
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-3 requested (Cal)
+Ana> approve EQ-1001 R-1
+R-1 is Confirmed for Ben, Sat, Jan 9, 2027, 2:00 PM to 5:00 PM. Ask Ben for the pickup code.
 * Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 declined: slot taken
-> request EQ-1001 2027-01-09 09:00 13:30
-R-3 is Pending. The owner has until Sat, Jan 9, 2027, 9:00 AM to approve it.
-> request EQ-1001 2027-01-09 09:00 13:31
-Refused: The slot is taken: R-1 blocks part of that time.
-> request EQ-1001 2027-01-09 17:30 18:30
-R-4 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
-> block EQ-1001 2027-01-09 12:00 15:00
-Refused: R-1 is Confirmed for that time, so the owner cannot block it.
-> status EQ-1001
+Ana> approve EQ-1001 R-3
+R-3 is Confirmed for Cal, Sat, Jan 9, 2027, 5:30 PM to 6:30 PM. Ask Cal for the pickup code.
+Ana> as Cal
+You are Cal.
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 declined: slot taken
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-3 approved (Ana)
+Cal> status EQ-1001
 Fri, Jan 8, 2027, 10:00 AM
 EQ-1001 Cordless power drill is In service and ready.
 Power tools. Cordless drill with carrying case. With: two batteries, charger.
 Condition: Good. Area: Ann Arbor, MI. Times are America/Detroit.
+Owner: Ana. Borrow now is on.
   W-1   open         Sat, Jan 9, 2027, 9:00 AM to 6:30 PM
-  R-3   Pending      Sat, Jan 9, 2027, 9:00 AM to 1:30 PM
-  R-1   Confirmed    Sat, Jan 9, 2027, 2:00 PM to 5:00 PM, blocks until 5:30 PM
-  R-4   Pending      Sat, Jan 9, 2027, 5:30 PM to 6:30 PM
+  -     taken        Sat, Jan 9, 2027, 2:00 PM to 5:30 PM
+  R-3   Confirmed    Sat, Jan 9, 2027, 5:30 PM to 6:30 PM, blocks until 7:00 PM (Cal)
 ```
 
-R-2 lost its slot the moment R-1 was confirmed. R-4 fits although its buffer runs to 7:00 PM, past the window. In the same session, a second drill is listed, and the first one comes back early:
+Ana saw that R-2 was declined at once, and Cal read it when he came back. His `status` shows that 2:00 to 5:30 is taken, not by whom. Now the day itself. Ana mistypes the code, Ben is late, and the drill has had a fall:
 
 ```
-> list name="Cordless power drill" category="Power tools" description="The same drill, second unit" accessories="two batteries, charger" condition=Good area="Ann Arbor, MI" address="12 Example Street, Ann Arbor" zone=America/Detroit
-EQ-1003 Cordless power drill is listed. Nobody can borrow it until you add a window.
-> window EQ-1003 2027-01-09 09:00 18:30 weekly 11
-W-1 to W-11 are open, first Sat, Jan 9, 2027, 9:00 AM to 6:30 PM, last Sat, Mar 20, 2027, 9:00 AM to 6:30 PM.
-> request EQ-1003 2027-01-09 14:00 17:00
-R-1 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
-> approve EQ-1003 R-1
-R-1 is Confirmed. Pickup code 4822 works from Sat, Jan 9, 2027, 2:00 PM until Sat, Jan 9, 2027, 2:30 PM.
-Pick it up at 12 Example Street, Ann Arbor.
-> wait 28h10m
+Cal> as Ben
+You are Ben.
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-1 approved (Ana)
+Ben> mine
+EQ-1001 Cordless power drill is In service and ready.
+  R-1 is Confirmed. Pickup code 4821 works from Sat, Jan 9, 2027, 2:00 PM until Sat, Jan 9, 2027, 2:30 PM.
+  Pick it up at 12 Example Street, Ann Arbor.
+EQ-1002 Four-person tent is In service and ready.
+Ben> wait 28h10m
 It is Sat, Jan 9, 2027, 2:10 PM.
-* Sat, Jan 9, 2027, 9:00 AM: EQ-1001 R-3 expired: approval timed out
-* Sat, Jan 9, 2027, 10:00 AM: EQ-1001 R-4 expired: approval timed out
-> handover EQ-1001 R-1 4821
+Ben> as Ana
+You are Ana.
+Ana> handover EQ-1001 R-1 4812 "Good, one scratch"
+Refused: That is not the pickup code.
+Ana> handover EQ-1001 R-1 4821 "Good, one scratch"
 R-1 is Fulfilled.
-L-1 is Active, due Sat, Jan 9, 2027, 5:00 PM.
-> wait 50m
-It is Sat, Jan 9, 2027, 3:00 PM.
-* Sat, Jan 9, 2027, 2:30 PM: EQ-1003 R-1 expired: pickup missed
-> acknowledge EQ-1001
+L-1 is Active, due Sat, Jan 9, 2027, 5:00 PM. Ben has it.
+Ana> wait 2h50m
+It is Sat, Jan 9, 2027, 5:00 PM.
+Ana> as Cal
+You are Cal.
+Cal> mine
+EQ-1001 Cordless power drill is In service and on loan.
+  R-3 is Confirmed. Pickup code 4822 works from Sat, Jan 9, 2027, 5:30 PM until Sat, Jan 9, 2027, 6:00 PM.
+  Pick it up at 12 Example Street, Ann Arbor.
+  Warning: R-3 is at risk. EQ-1001 has not come back on time.
+Cal> as Ben
+You are Ben.
+* Sat, Jan 9, 2027, 2:10 PM: EQ-1001 R-1 entered a wrong pickup code (Ana)
+* Sat, Jan 9, 2027, 2:10 PM: EQ-1001 R-1 handed over (Ana)
+* Sat, Jan 9, 2027, 2:10 PM: EQ-1001 L-1 started (Ana)
+Ben> damage EQ-1001 "It fell. The chuck is bent."
+I-1 (damage) is open. Borrower: "It fell. The chuck is bent."
+EQ-1001 Cordless power drill is In service and on loan.
+Ben> claim EQ-1001
+L-1 is Return claimed. The owner has until Mon, Jan 11, 2027, 5:00 PM to answer.
+Ben> as Ana
+You are Ana.
+* Sat, Jan 9, 2027, 5:00 PM: EQ-1001 I-1 opened: damage (Ben)
+* Sat, Jan 9, 2027, 5:00 PM: EQ-1001 L-1 said it is back (Ben)
+Ana> acknowledge EQ-1001
 L-1 is Returned.
 EQ-1001 Cordless power drill is Awaiting inspection.
-* Sat, Jan 9, 2027, 3:00 PM: EQ-1001 awaiting inspection
-> pass EQ-1001
-EQ-1001 Cordless power drill is In service and ready.
-* Sat, Jan 9, 2027, 3:00 PM: EQ-1001 R-1 freed the rest of its slot
-> borrow EQ-1001 17:00
-R-5 is Confirmed. Pickup code 4823 works from Sat, Jan 9, 2027, 3:00 PM until Sat, Jan 9, 2027, 3:30 PM.
-Pick it up at 12 Example Street, Ann Arbor.
+* Sat, Jan 9, 2027, 5:00 PM: EQ-1001 awaiting inspection
+Ana> fail EQ-1001 "Chuck is bent" without=charger
+EQ-1001 Cordless power drill is Maintenance.
+Ana> condition EQ-1001
+C-1 at pickup of L-1: two batteries, charger. "Good, one scratch"
+C-2 at return of L-1: two batteries. "Chuck is bent" Failed.
+I-1 (damage) is open. Borrower: "It fell. The chuck is bent."
+Ana> wait 1h
+It is Sat, Jan 9, 2027, 6:00 PM.
+* Sat, Jan 9, 2027, 6:00 PM: EQ-1001 R-3 cancelled: item not ready
 ```
 
-The two drills are both called "Cordless power drill" and both had an `R-1` from 2 to 5 PM, and neither was in the other's way. At the end the first drill is home at 3:00 PM, and `pass` opens the calendar for the next borrower. Before that, `borrow` would be refused.
+At 5:00 PM Cal is warned that the drill is late. At 6:00 PM, his pickup deadline, it is in Maintenance, so his reservation ends as "item not ready", and it does not count as a missed pickup. The damage report stays open until a repair passes inspection.
+
+In a second run the roles are turned around, and Ana borrows Ben's tent. Start `--demo` again and type these lines first:
+
+```text
+as Ben
+window EQ-1002 2027-01-08 09:00 18:00
+as Ana
+borrow EQ-1002 14:00
+as Ben
+handover EQ-1002 R-1 4821 "Dry, complete"
+wait 4h
+as Ana
+claim EQ-1002
+as Ben
+```
+
+Ana has now said that the tent is back, and Ben does not agree:
+
+```
+Ben> dispute EQ-1002 "There is no tent on my porch."
+L-1 is Disputed.
+EQ-1002 Four-person tent is Missing.
+* Fri, Jan 8, 2027, 2:00 PM: EQ-1002 marked missing
+Ben> as Ana
+You are Ana.
+* Fri, Jan 8, 2027, 2:00 PM: EQ-1002 L-1 disputed the return (Ben)
+* Fri, Jan 8, 2027, 2:00 PM: EQ-1002 I-1 opened: dispute (Ben)
+Ana> account EQ-1002 I-1 "I left it by the back door."
+I-1 (dispute) is open. Owner: "There is no tent on my porch." Borrower: "I left it by the back door."
+Ana> settle EQ-1002 back
+Refused: Only an operator can settle a return.
+Ana> as operator
+You are operator.
+operator> mine
+EQ-1002 Four-person tent is Missing.
+  L-1 is Disputed.
+  I-1 (dispute) is open. Owner: "There is no tent on my porch." Borrower: "I left it by the back door."
+operator> settle EQ-1002 back
+L-1 is Returned.
+EQ-1002 Four-person tent is Awaiting inspection.
+operator> as Ben
+You are Ben.
+* Fri, Jan 8, 2027, 2:00 PM: EQ-1002 I-1 gave their account (Ana)
+* Fri, Jan 8, 2027, 2:00 PM: EQ-1002 L-1 settled: it came back (operator)
+* Fri, Jan 8, 2027, 2:00 PM: EQ-1002 I-1 settled: it came back (operator)
+* Fri, Jan 8, 2027, 2:00 PM: EQ-1002 found, awaiting inspection (operator)
+Ben> pass EQ-1002 "Dry, all pegs there"
+EQ-1002 Four-person tent is In service and ready.
+```
 
 ## Done When
 
-The PRD's check has two parts: **the worked example passes, and thousands of random bookings never overlap.**
+The PRD's check is: **a full borrowing cycle runs, and every exception marked 2 is handled.** There are 14 such rows. Give each its own test, named after the row:
 
-The worked example is a table of seven requests, so write the test as one: a start, an end, and whether it fits. Each row gets a new desk with one Confirmed reservation from 2 to 5 PM. A row that fits must be accepted and then approved. A row that does not must be refused, with nothing changed. The two rows that matter most are 1:30 PM and 1:31 PM.
+| PRD exception | The test does this, and expects this |
+|---|---|
+| Owner approves a request whose slot has gone | block the time after the request, approve: Declined, "slot taken". The same for the loser when two people ask for one slot |
+| Owner never answers a request | 24 hours pass: Expired, "approval timed out" |
+| Borrow now while overdue or awaiting inspection | both situations: refused, "not ready", nothing changed |
+| Borrower never collects | the pickup deadline passes: Expired, "pickup missed", and someone else can take the slot |
+| Owner cancels a confirmed reservation | Cancelled by owner; the borrower can see the entry; the slot can be requested, and then blocked by the owner |
+| Item comes back late | one minute before the due time: nothing. At the due time: overdue, and the next reservation is at risk, with no record changed |
+| Still not ready for the next borrower | on loan, awaiting inspection, in Maintenance and Missing: handover refused, then "item not ready" at the deadline |
+| Damaged while on loan | reported by each side: issue saved, item and loan states unchanged, next borrower at risk, requests and approvals refused. A failed inspection sends it to Maintenance |
+| Fault found while not on loan | by `maintenance` and by `damage`: Maintenance, and both ways of borrowing refused |
+| Item is lost | from every state it can be lost in, and on loan by each side: Missing, the loan stays open, then Lost and Retired |
+| Request pending when the item leaves service | `maintenance`, `missing` and `retire`: Declined, "item unavailable" |
+| Owner and borrower disagree about a return | both accounts saved, requests refused, the owner cannot end it, the operator can, both ways |
+| Owner never answers "it is back" | one minute before 48 hours: still Return claimed. At 48: Disputed, and the operator can see it. The reminder after 24 hours belongs to this row too, and is added in Challenge 4 with the other reminders (FR-25) |
+| Owner tries to delete an item on loan | `retire` is refused, and there is no command that deletes (BR-13) |
 
-The random test needs something to compare with. If the test calls `overlaps()` to check the desk, and `overlaps()` is wrong, both are wrong together and the test passes. So write a second calendar that works in a completely different way: slowly, by coloring in minutes on paper.
+The permission table becomes one test as well. Write each command once, with a situation in which it is allowed and who may give it. Then let every person try it:
 
 ```python
-def minutes(start, end):
-    """Every minute of a period, as a set of whole numbers. The end minute is not included."""
-    return set(range(int(start.timestamp()) // 60, int(end.timestamp()) // 60))
-
-class PaperCalendar:
+# command: (where it is allowed, the call, who may give it)
+STEPS = {
+    "withdraw": (requested, lambda d, who: d.withdraw(who, "R-1"), "borrower"),
+    "cancel": (confirmed, lambda d, who: d.cancel(who, "R-1"), "owner, borrower"),
     ...
-    def is_free(self, start, end):
-        borrowing, with_buffer = minutes(start, end), minutes(start, end + 30 * MINUTE)
-        return (len(borrowing) >= 60 and any(borrowing <= window for window in self.windows.values())
-                and not any(borrowing & block for block in self.blocks.values())
-                and not any(with_buffer & taken for taken in self.taken.values()))
+}
 ```
 
-It has no comparison of times, so it cannot contain the same mistake. Before each random request, ask the paper; then the desk must give the same answer. Choose the random times on quarter hours, sometimes one minute beside them, so that periods often touch exactly. After every step, count: no minute may be blocked twice.
+The situation matters. If you try `withdraw` when nothing is Pending, everybody is refused and the test proves nothing about permission. A second small test lists every method of the desk that takes an `actor` and fails if one is not in `STEPS`, so a new command cannot be forgotten.
 
 | Test | Size | Checks |
 |---|---|---|
-| Worked example | 7 requests | the PRD's answers, including 1:30 and 1:31 PM |
-| Random bookings | 100 runs of 100 requests | 10,000 requests, mixed with approvals, cancellations and owner blocks. Desk and paper always agree (BR-04, BR-06) |
-| Random loans | 200 runs of up to 200 steps | whole loans with the clock running, late and early returns, windows added and removed. Blocked periods never overlap, and every promise keeps its window (BR-15) |
-| Windows and blocks | exact minutes | one minute inside and outside; two windows that touch; the buffer in an owner block |
-| Clock change | 11 weekly windows | all 9 AM to 6 PM local, across March 14, 2027 (BR-16) |
-| Items apart | 100 runs of 300 commands | mix commands for three items, then give each item only its own again. Its records must come out identical |
+| Who may do each step | 30 steps by 4 people, 120 pairs | 36 allowed; 84 refused for the person, with nothing changed (BR-03, BR-18) |
+| Who sees what | 4 people, every command that prints | code and address only for the borrower and only while Confirmed; no name or ID of someone else's reservation; the operator only during a dispute |
+| Wrong codes | 5 tries | four wrong and one right works; the fifth wrong one replaces the code; the old code is dead; tries that are not allowed are not counted |
+| Checks, issues, switches | each kind | the right moment and loan for every check; each issue closes when it should and not before; pausing, editing and turning borrow now off leave every reservation exactly as it was |
+| Random steps | 200 runs of 200 steps | an item with an open damage report is never ready; a dispute is open exactly while its loan is Disputed; no borrower is the owner |
 
-The last test is the one to protect. It is how you will notice if one item ever starts to affect another.
-
-**Every earlier test still passes**, with changes only where the design changed. Each test desk is given a window for the whole year. In the table of 16 situations by 21 commands, three pairs that were refused are now allowed, because "one reservation at a time" is gone: a second request while one is Pending (In service, or Awaiting inspection), and borrow now while one is Pending. That makes 64 allowed and 272 refused.
-
-Some exception rows marked 2 now work further than before. An owner who approves a request whose slot has gone sees it declined as "slot taken". A missed pickup and a cancellation really free the slot. When an item comes back late, the next reservation is cancelled as "item not ready" at its own pickup deadline.
+**Every earlier test still passes.** The calls gain an actor, and each is made by the person who may make it. One expectation changed openly: a wrong code changes one number. The random tests of Challenge 1, including the one that keeps items apart, now also use the new commands and a second borrower.
 
 What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md).
 
 ## What's Missing
 
-- **People.** Items have no owner yet, and nobody is stopped from approving their own request. Members, permissions, two people competing for a slot, editing and pausing a listing, and turning borrow now on or off are Challenge 2.
-- **Warnings and problems.** The next borrower is not warned when an item is late. At-risk warnings, condition checks, issues and wrong pickup codes are also Challenge 2.
-- **Two people at the same moment.** Between "is it available?" and "confirm it", nothing can happen, because there is one loop and one keyboard. With several terminals that stops being true, and two people can both see a free slot. That is Challenge 3.
-- **The next free time.** A refusal says the slot is taken, but not when the item is free again. Showing it to someone who lost a slot is Challenge 3 (FR-16), and on every item page Challenge 4 (FR-10). So is searching by name, area and time.
-- **Memory after closing.** The whole catalog is lost on `quit`. Saving is Challenge 5.
+- **Two people at the same moment.** Ana, Ben and Cal take turns at one keyboard. Several terminals connected to one program are Challenge 3, and so are the three exception rows about races.
+- **The next free time.** Cal is told that his slot is taken, but not when the drill is free again. Showing it to someone who lost a slot is Challenge 3 (FR-16).
+- **Proof of who you are, and messages.** `as Ana` works for anyone. Accounts and sign-in are Challenge 4 (FR-01, FR-02). You also learn things only when you look. Messages that wait for you, the 24-hour reminder to the owner, and searching are Challenge 4. So are request keys, which make a repeated command give its first answer (BR-11).
+- **Memory after closing.** Everything is still lost on `quit`. Saving is Challenge 5.
+- **A limit on open borrowings.** Ben can hold as many reservations as he likes until Challenge 18 (FR-18). It counts across items, so no desk can check it alone.
 
 ## Notes
 
-- **Name the thing.** Challenge 0 had "the drill". A code in front of every command is a small change to type and a large one in design: from now on the code decides which desk handles the command.
-- **Make more, not bigger.** Many items did not need a bigger desk. They needed many small ones and a way to find them.
-- **Available is about time, ready is about the item.** The drill can be free next Saturday while it is out today, and it can sit in the shed today while it is promised. A request needs the first, a handover the second, and borrow now needs both.
-- **A length of time and a place on the clock are different things.** "In 24 hours" is counted in UTC. "Every Saturday at 9" is counted in local time. Ask which one you have before you add.
-- **Test with a second opinion.** A slow and obvious method is a good judge for a fast and clever one. The database constraint of Challenge 10 can be judged by the same paper calendar.
+- **A role is a relation.** "Owner" is not something Ben *is*. It is something Ben is *to the tent*. Whenever you want to store a role on a person, ask: to which record?
+- **Seeing is a permission too.** The program can refuse every wrong command and still give away a pickup code on the screen. Ask "who is looking?" for every line you print.
+- **Keep accounts, not verdicts.** When two people disagree, the program does not decide who is right. It stores both sides, stops lending, and waits for the one person who may settle it.
+
+### Looking back at Phase 0
+
+Phase 0 is complete, and with it milestone **M0, the working model**: a full borrowing cycle and its everyday exceptions run in a terminal. It delivers 16 requirements: FR-03 to FR-08, FR-12 to FR-15 and FR-19 to FR-24. Challenge 0 gave the records their states and deadlines. Challenge 1 gave each item a name and a calendar. This one gave every step a person.
+
+All of it rests on one silent assumption: **only one thing happens at a time.** A desk checks that a slot is free, and then confirms it. Nothing can come between those two steps, because the next line has not been read yet. In Challenge 3 several people type at once. Two of them can both pass the check, and both be confirmed. The check is right, the change is right, and the drill is still promised twice. No rule in these three challenges is wrong. They were only ever proven for one command at a time.
 
 ### Toward the final architecture
 
 | Today | Becomes | In challenge |
 |---|---|---|
-| "Each item is decided on its own" | a lock per item, then a transaction per item, then the key that decides which shard holds it | 3, 5 and 10, 13 |
-| `Catalog.desk(code)` | the step that sends a booking command to the right one of the item shards | 13 |
-| `_why_not_available()` | the check inside booking commands, and a database that itself refuses overlapping bookings | 10 |
-| The `availability` list in memory | saved with the item, then in the same item shard as its reservations and loans | 5, 13 |
-| `items` and `status` | read queries, a shared cache for recent item pages, then ready-made read views | 4, 11, 17 |
+| `Members` | member data: accounts and sign-in, then also the count of open borrowings | 4, 18 |
+| `as <name>` | one person per terminal, then sign-in on the web app | 3, 4 |
+| The check on the actor in every desk method | the permission check in booking commands, in every app copy | 4, 9 |
+| `sees()`, `mine` and `status` | read queries that return only your own records, then read views such as "My borrowing" and "Incoming requests" | 4, 17 |
+| `*` lines per person | notifications, then also email through the job queue | 4, 14 |
+| `at_risk()` and `is_overdue()`, asked when someone looks | reminders that are sent when the time is reached, by job workers and the reservation workflow | 4, 14, 18 |
+| Condition checks and issues on the desk | saved with the item, in the same item shard as its loans | 5, 13 |

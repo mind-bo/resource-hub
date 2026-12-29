@@ -1,11 +1,13 @@
 import itertools
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from clock import Clock, to_utc
-from models import (ActivityEntry, AvailabilityPeriod, EndReason, Item, ItemState, Loan, LoanState,
-                    PeriodKind, Refused, Reservation, ReservationKind, ReservationState, overlaps)
+from models import (MOST_WRONG_CODES, OPERATOR, PRODUCT, ActivityEntry, AvailabilityPeriod, CheckMoment,
+                    ConditionCheck, EndReason, Issue, IssueType, Item, ItemState, Loan, LoanState,
+                    PeriodKind, Refused, Reservation, ReservationKind, ReservationState, WrongCode,
+                    overlaps)
 
 MOST_WEEKS = 52
 SHORTEST = timedelta(hours=1)
@@ -28,13 +30,15 @@ class LendingDesk:
         self.availability: list[AvailabilityPeriod] = []
         self.reservations: list[Reservation] = []
         self.loans: list[Loan] = []
+        self.checks: list[ConditionCheck] = []
+        self.issues: list[Issue] = []
         self.activity: list[ActivityEntry] = []
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
         self._window_numbers = itertools.count(1)
         self._block_numbers = itertools.count(1)
-        self._note(clock.now(), "owner", "listed", item.display_code)
+        self._note(clock.now(), item.owner_id, "listed", item.display_code)
 
     # --- questions -------------------------------------------------------
 
@@ -46,16 +50,89 @@ class LendingDesk:
     def is_ready(self) -> bool:
         return self.item.state is ItemState.IN_SERVICE and self.open_loan is None
 
+    @property
+    def has_open_damage(self) -> bool:
+        return any(i.type is IssueType.DAMAGE and i.is_open() for i in self.issues)
+
     def find_reservation(self, reservation_id: str) -> Reservation:
         for reservation in self.reservations:
             if reservation.id == reservation_id:
                 return reservation
         raise Refused(f"{self.item.display_code} has no reservation {reservation_id}.")
 
+    def at_risk(self) -> tuple[Reservation, str] | None:
+        """The next Confirmed reservation and why its item may be late. Worked out, never stored."""
+        now = self.clock.now()
+        waiting = [r for r in self.reservations if r.state is ReservationState.CONFIRMED]
+        if not waiting:
+            return None
+        next_up = min(waiting, key=lambda r: r.start)
+        if self.item.state in (ItemState.MAINTENANCE, ItemState.MISSING):
+            return next_up, f"is {self.item.state}"
+        if self.has_open_damage:
+            return next_up, "has an open damage report"
+        if self.open_loan and self.open_loan.is_overdue(now):
+            return next_up, "has not come back on time"
+        if next_up.start <= now and not self.is_ready:
+            return next_up, "is not ready yet"
+        return None
+
+    # --- who may see what --------------------------------------------------
+
+    def sees(self, actor: str, record_id: str) -> bool:
+        """The owner sees every record of the item, others only those they are part of."""
+        if actor == self.item.owner_id:
+            return True
+        reservation = self._reservation_behind(record_id)
+        if reservation is None:
+            return False
+        if actor == OPERATOR:
+            loan = self.open_loan
+            return (loan is not None and loan.state is LoanState.DISPUTED
+                    and loan.reservation_id == reservation.id)
+        return reservation.borrower_id == actor
+
+    def _reservation_behind(self, record_id: str) -> Reservation | None:
+        """R-1 for R-1, for its loan, and for the checks and issues of that loan."""
+        for record in [*self.checks, *self.issues]:
+            if record.id == record_id:
+                record_id = record.loan_id
+        for loan in self.loans:
+            if loan.id == record_id:
+                record_id = loan.reservation_id
+        return next((r for r in self.reservations if r.id == record_id), None)
+
+    # --- listing -----------------------------------------------------------
+
+    def edit(self, actor: str, **changes) -> None:
+        now = self.apply_deadlines()
+        self._check_owner(actor, "edit it")
+        if "time_zone" in changes:
+            raise Refused(f"{self.item.display_code} keeps its time zone, because its calendar was made in it.")
+        for field, value in changes.items():
+            setattr(self.item, field, value)
+        self._note(now, actor, "edited", self.item.display_code)
+
+    def set_paused(self, actor: str, paused: bool) -> None:
+        now = self.apply_deadlines()
+        self._check_owner(actor, "pause it" if paused else "resume it")
+        if self.item.paused != paused:
+            self.item.paused = paused
+            self._note(now, actor, "paused" if paused else "resumed", self.item.display_code)
+
+    def set_borrow_now(self, actor: str, on: bool) -> None:
+        now = self.apply_deadlines()
+        self._check_owner(actor, "turn borrow now on or off")
+        if self.item.borrow_now != on:
+            self.item.borrow_now = on
+            self._note(now, actor, f"turned borrow now {'on' if on else 'off'}", self.item.display_code)
+
     # --- calendar --------------------------------------------------------
 
-    def add_window(self, start: datetime, end: datetime, weeks: int = 1) -> list[AvailabilityPeriod]:
+    def add_window(self, actor: str, start: datetime, end: datetime,
+                   weeks: int = 1) -> list[AvailabilityPeriod]:
         now = self.apply_deadlines()
+        self._check_owner(actor, "add a window")
         self._check_period(start, end, now)
         if not 1 <= weeks <= MOST_WEEKS:
             raise Refused(f"A window can repeat for at most {MOST_WEEKS} weeks.")
@@ -69,22 +146,24 @@ class LendingDesk:
                    for t in times]
         self.availability += windows
         ids = windows[0].id if weeks == 1 else f"{windows[0].id} to {windows[-1].id}"
-        self._note(now, "owner", f"added {ids}", self.item.display_code)
+        self._note(now, actor, f"added {ids}", self.item.display_code)
         return windows
 
-    def add_block(self, start: datetime, end: datetime) -> AvailabilityPeriod:
+    def add_block(self, actor: str, start: datetime, end: datetime) -> AvailabilityPeriod:
         now = self.apply_deadlines()
+        self._check_owner(actor, "block it")
         self._check_period(start, end, now)
         for r in self._promised(now):
             if overlaps(start, end, r.start, r.end):
                 raise Refused(f"{r.id} is {r.state} for that time, so the owner cannot block it.")
         block = AvailabilityPeriod(f"B-{next(self._block_numbers)}", PeriodKind.OWNER_BLOCK, start, end)
         self.availability.append(block)
-        self._note(now, "owner", f"added {block.id}", self.item.display_code)
+        self._note(now, actor, f"added {block.id}", self.item.display_code)
         return block
 
-    def remove_period(self, period_id: str) -> None:
+    def remove_period(self, actor: str, period_id: str) -> None:
         now = self.apply_deadlines()
+        self._check_owner(actor, "change its calendar")
         rest = [p for p in self.availability if p.id != period_id]
         if len(rest) == len(self.availability):
             raise Refused(f"{self.item.display_code} has no window or block {period_id}.")
@@ -92,20 +171,21 @@ class LendingDesk:
             if not in_one_window(rest, r.start, r.end):
                 raise Refused(f"{r.id} is {r.state} and needs {period_id}, so it cannot be removed.")
         self.availability = rest
-        self._note(now, "owner", f"removed {period_id}", self.item.display_code)
+        self._note(now, actor, f"removed {period_id}", self.item.display_code)
 
     # --- reservation -----------------------------------------------------
 
-    def request_later(self, start: datetime, end: datetime) -> Reservation:
+    def request_later(self, actor: str, start: datetime, end: datetime) -> Reservation:
         now = self.apply_deadlines()
-        if self.item.state not in (ItemState.IN_SERVICE, ItemState.AWAITING_INSPECTION):
-            raise Refused(f"{self.item.display_code} is {self.item.state} and takes no requests.")
+        self._check_can_borrow(actor)
+        self._check_open_to_requests()
         if start <= now:
             raise Refused("The start must be in the future. To start now, use borrow.")
         check_length(start, end)
         self._check_available(start, end)
         reservation = Reservation(
             id=f"R-{len(self.reservations) + 1}",
+            borrower_id=actor,
             kind=ReservationKind.BOOK_FOR_LATER,
             start=start,
             end=end,
@@ -114,16 +194,21 @@ class LendingDesk:
             approval_deadline=min(now + self.rules.approval_window, start),
         )
         self.reservations.append(reservation)
-        self._note(now, "borrower", "requested", reservation.id)
+        self._note(now, actor, "requested", reservation.id)
         return reservation
 
-    def borrow_now(self, end: datetime) -> Reservation:
+    def borrow_now(self, actor: str, end: datetime) -> Reservation:
         now = self.apply_deadlines()
+        self._check_can_borrow(actor)
         self._check_ready()
+        self._check_open_to_requests()
+        if not self.item.borrow_now:
+            raise Refused(f"Borrow now is off for {self.item.display_code}. Use request.")
         check_length(now, end)
         self._check_available(now, end)
         reservation = Reservation(
             id=f"R-{len(self.reservations) + 1}",
+            borrower_id=actor,
             kind=ReservationKind.BORROW_NOW,
             start=now,
             end=end,
@@ -133,55 +218,67 @@ class LendingDesk:
             state=ReservationState.CONFIRMED,
         )
         self.reservations.append(reservation)
-        self._note(now, "borrower", "borrowed now", reservation.id)
+        self._note(now, actor, "borrowed now", reservation.id)
         self._decline_overlapping(reservation, now)
         return reservation
 
-    def approve(self, reservation_id: str) -> Reservation:
+    def approve(self, actor: str, reservation_id: str) -> Reservation:
         now = self.apply_deadlines()
+        self._check_owner(actor, "approve a request")
         reservation = self.find_reservation(reservation_id)
-        waiting = reservation.state is ReservationState.PENDING
-        if waiting and self._why_not_available(reservation.start, reservation.end):
-            reservation.decline(EndReason.SLOT_TAKEN)
-            self._note(now, "owner", "tried to approve, declined: slot taken", reservation.id)
-            return reservation
-        reservation.confirm(now)            # the only step that can refuse
+        if reservation.state is ReservationState.PENDING:
+            if self._why_not_available(reservation.start, reservation.end):
+                reservation.decline(EndReason.SLOT_TAKEN)
+                self._note(now, actor, "tried to approve, declined: slot taken", reservation.id)
+                return reservation
+            self._check_no_open_damage()
+        reservation.confirm(now)            # the last step that can refuse
         reservation.pickup_code = self.new_code()
-        self._note(now, "owner", "approved", reservation.id)
+        self._note(now, actor, "approved", reservation.id)
         self._decline_overlapping(reservation, now)
         return reservation
 
-    def decline(self, reservation_id: str) -> Reservation:
+    def decline(self, actor: str, reservation_id: str) -> Reservation:
         now = self.apply_deadlines()
+        self._check_owner(actor, "decline a request")
         reservation = self.find_reservation(reservation_id)
         reservation.decline(EndReason.DECLINED)
-        self._note(now, "owner", "declined", reservation.id)
+        self._note(now, actor, "declined", reservation.id)
         return reservation
 
-    def withdraw(self, reservation_id: str) -> Reservation:
+    def withdraw(self, actor: str, reservation_id: str) -> Reservation:
         now = self.apply_deadlines()
-        reservation = self.find_reservation(reservation_id)
+        reservation = self._own_reservation(actor, reservation_id)
         reservation.cancel(EndReason.WITHDRAWN)
-        self._note(now, "borrower", "withdrew", reservation.id)
+        self._note(now, actor, "withdrew", reservation.id)
         return reservation
 
-    def cancel(self, reservation_id: str, reason: EndReason) -> Reservation:
-        """The owner or the borrower cancels a Confirmed reservation."""
+    def cancel(self, actor: str, reservation_id: str) -> Reservation:
+        """Either side cancels a Confirmed reservation. The reason follows from who asks."""
         now = self.apply_deadlines()
-        who = {EndReason.CANCELLED_BY_OWNER: "owner",
-               EndReason.CANCELLED_BY_BORROWER: "borrower"}[reason]
-        reservation = self.find_reservation(reservation_id)
+        if actor == self.item.owner_id:
+            reservation, reason = self.find_reservation(reservation_id), EndReason.CANCELLED_BY_OWNER
+        else:
+            reservation = self._own_reservation(actor, reservation_id)
+            reason = EndReason.CANCELLED_BY_BORROWER
         reservation.cancel(reason)
-        self._note(now, who, "cancelled", reservation.id)
+        self._note(now, actor, "cancelled", reservation.id)
         return reservation
 
     # --- loan ------------------------------------------------------------
 
-    def hand_over(self, reservation_id: str, code: str) -> Loan:
+    def hand_over(self, actor: str, reservation_id: str, code: str, notes: str,
+                  without: Sequence[str] = ()) -> Loan:
         now = self.apply_deadlines()
+        self._check_owner(actor, "hand it over")
         reservation = self.find_reservation(reservation_id)
         self._check_ready()
-        reservation.fulfill(code, now)      # the last step that can refuse
+        present = self._accessories_present(without)
+        try:
+            reservation.fulfill(code, now)      # the last step that can refuse
+        except WrongCode:
+            self._count_wrong_code(reservation, actor, now)
+            raise
         loan = Loan(
             id=f"L-{len(self.loans) + 1}",
             reservation_id=reservation.id,
@@ -189,95 +286,134 @@ class LendingDesk:
             due_at=reservation.end,
         )
         self.loans.append(loan)
-        self._note(now, "owner", "handed over", reservation.id)
-        self._note(now, "owner", "started", loan.id)
+        self._add_check(CheckMoment.PICKUP, loan.id, present, notes, None)
+        self._note(now, actor, "handed over", reservation.id)
+        self._note(now, actor, "started", loan.id)
         return loan
 
-    def claim_return(self) -> None:
+    def claim_return(self, actor: str) -> None:
         now = self.apply_deadlines()
-        loan = self._last_loan()
+        loan = self._own_loan(actor)
         loan.claim_return(now)
-        self._note(now, "borrower", "said it is back", loan.id)
+        self._note(now, actor, "said it is back", loan.id)
 
-    def acknowledge_return(self) -> None:
+    def acknowledge_return(self, actor: str) -> None:
         now = self.apply_deadlines()
+        self._check_owner(actor, "acknowledge a return")
         loan = self._last_loan()
         loan.acknowledge(now)
-        self._note(now, "owner", "acknowledged the return", loan.id)
-        self._item_is_back(now, "owner")
+        self._note(now, actor, "acknowledged the return", loan.id)
+        self._item_is_back(now, actor)
 
-    def dispute_return(self) -> None:
+    def dispute_return(self, actor: str, account: str) -> None:
         now = self.apply_deadlines()
-        self._dispute(self._last_loan(), now, "owner")
+        self._check_owner(actor, "dispute a return")
+        self._dispute(self._last_loan(), now, actor, account)
 
-    def settle(self, came_back: bool) -> None:
+    def settle(self, actor: str, came_back: bool) -> None:
         now = self.apply_deadlines()
+        if actor != OPERATOR:
+            raise Refused("Only an operator can settle a return.")
         loan = self._last_loan()
         loan.settle(came_back, now)
+        outcome = "it came back" if came_back else "it did not come back"
+        self._note(now, actor, f"settled: {outcome}", loan.id)
+        self._settle_issues(IssueType.DISPUTE, outcome, actor, now)
         if came_back:
-            self._note(now, "operator", "settled: it came back", loan.id)
-            self._item_is_back(now, "operator")
+            self._item_is_back(now, actor)
         else:
-            self._note(now, "operator", "settled: it did not come back", loan.id)
-            self._retire(now, "operator", "retired as lost")
+            self._lose(now, actor)
 
     # --- item ------------------------------------------------------------
 
-    def inspect(self, passed: bool) -> None:
+    def inspect(self, actor: str, passed: bool, notes: str, without: Sequence[str] = ()) -> None:
         now = self.apply_deadlines()
+        self._check_owner(actor, "inspect it")
+        present = self._accessories_present(without)
         if passed:
             self.item.pass_inspection()
-            self._note(now, "owner", "passed inspection", self.item.display_code)
-            self._free_early_return(now)
         else:
             self.item.fail_inspection()
-            self._note(now, "owner", "failed inspection", self.item.display_code)
+        loan = self._loan_to_inspect()
+        self._add_check(CheckMoment.RETURN if loan else CheckMoment.REPAIR, loan and loan.id,
+                        present, notes, passed)
+        self._note(now, actor, f"{'passed' if passed else 'failed'} inspection", self.item.display_code)
+        if passed:
+            self._settle_issues(IssueType.DAMAGE, "passed inspection", actor, now)
+            self._free_early_return(now)
+        else:
             self._end_reservations(now)
 
-    def send_to_maintenance(self) -> None:
+    def send_to_maintenance(self, actor: str) -> None:
         now = self.apply_deadlines()
+        self._check_owner(actor, "send it to maintenance")
         self._check_not_on_loan("be sent to maintenance")
-        self.item.send_to_maintenance()
-        self._note(now, "owner", "sent to maintenance", self.item.display_code)
-        self._end_reservations(now)
+        self._send_to_maintenance(now, actor)
 
-    def mark_repaired(self) -> None:
+    def mark_repaired(self, actor: str) -> None:
         now = self.apply_deadlines()
+        self._check_owner(actor, "mark it as repaired")
         self.item.mark_repaired()
-        self._note(now, "owner", "repaired", self.item.display_code)
+        self._note(now, actor, "repaired", self.item.display_code)
 
-    def report_missing(self) -> None:
+    def report_damage(self, actor: str, account: str) -> Issue:
         now = self.apply_deadlines()
+        self._check_side_of_loan(actor, "report damage")
+        if self.item.state is ItemState.RETIRED:
+            raise Refused(f"{self.item.display_code} is Retired, so damage cannot be reported.")
+        issue = self._open_issue(IssueType.DAMAGE, now, actor, account)
+        if not self.open_loan and self.item.state is ItemState.IN_SERVICE:
+            self._send_to_maintenance(now, actor)
+        return issue
+
+    def report_missing(self, actor: str, account: str) -> Issue:
+        now = self.apply_deadlines()
+        self._check_side_of_loan(actor, "report it missing")
         self.item.report_missing()
-        self._note(now, "owner", "reported missing", self.item.display_code)
+        issue = self._open_issue(IssueType.LOSS, now, actor, account)
+        self._note(now, actor, "reported missing", self.item.display_code)
         self._end_reservations(now)
+        return issue
 
-    def mark_found(self) -> None:
+    def add_account(self, actor: str, issue_id: str, account: str) -> Issue:
+        """The other side of an issue tells its story. Neither account can be changed later."""
         now = self.apply_deadlines()
+        issue = next((i for i in self.issues if i.id == issue_id), None)
+        if actor == OPERATOR or issue is None or not self.sees(actor, issue_id):
+            raise Refused(f"You have no issue {issue_id} on {self.item.display_code}.")
+        issue.add_account(account, from_owner=actor == self.item.owner_id)
+        self._note(now, actor, "gave their account", issue.id)
+        return issue
+
+    def mark_found(self, actor: str) -> None:
+        now = self.apply_deadlines()
+        self._check_owner(actor, "mark it as found")
         if self.item.state is not ItemState.MISSING:
             raise Refused(f"{self.item.display_code} is {self.item.state}, so it cannot be marked as found.")
         loan = self.open_loan
         if loan:
             loan.acknowledge(now)
-            self._note(now, "owner", "acknowledged the return", loan.id)
-        self._item_is_back(now, "owner")
+            self._note(now, actor, "acknowledged the return", loan.id)
+        self._item_is_back(now, actor)
 
-    def confirm_loss(self) -> None:
+    def confirm_loss(self, actor: str) -> None:
         now = self.apply_deadlines()
+        self._check_owner(actor, "confirm the loss")
         if self.item.state is not ItemState.MISSING:
             raise Refused(f"{self.item.display_code} is {self.item.state}, so its loss cannot be confirmed.")
         loan = self.open_loan
         if loan:
             loan.confirm_loss(now)          # the last step that can refuse
-            self._note(now, "owner", "confirmed the loss", loan.id)
-        self._retire(now, "owner", "retired as lost")
+            self._note(now, actor, "confirmed the loss", loan.id)
+        self._lose(now, actor)
 
-    def retire(self) -> None:
+    def retire(self, actor: str) -> None:
         now = self.apply_deadlines()
+        self._check_owner(actor, "retire it")
         self._check_not_on_loan("be retired")
         if self.item.state is ItemState.MISSING:
             raise Refused(f"{self.item.display_code} is Missing. Mark it as found or confirm the loss.")
-        self._retire(now, "owner", "retired")
+        self._retire(now, actor, "retired")
 
     # --- deadlines -------------------------------------------------------
 
@@ -298,30 +434,70 @@ class LendingDesk:
         loan = self.open_loan
         if loan and loan.state is LoanState.RETURN_CLAIMED:
             answer_by = loan.return_claimed_at + self.rules.return_answer
-            yield answer_by, lambda at: self._dispute(loan, at, "product")
+            yield answer_by, lambda at: self._dispute(loan, at, PRODUCT)
 
     def _approval_timed_out(self, reservation: Reservation, at: datetime) -> None:
         reservation.expire(EndReason.APPROVAL_TIMED_OUT)
-        self._note(at, "product", "expired: approval timed out", reservation.id)
+        self._note(at, PRODUCT, "expired: approval timed out", reservation.id)
 
     def _pickup_window_closed(self, reservation: Reservation, at: datetime) -> None:
         if self.is_ready:
             reservation.expire(EndReason.PICKUP_MISSED)
-            self._note(at, "product", "expired: pickup missed", reservation.id)
+            self._note(at, PRODUCT, "expired: pickup missed", reservation.id)
         else:
             reservation.cancel(EndReason.ITEM_NOT_READY)
-            self._note(at, "product", "cancelled: item not ready", reservation.id)
+            self._note(at, PRODUCT, "cancelled: item not ready", reservation.id)
 
     # --- changes shared by several actions ---------------------------------
 
-    def _dispute(self, loan: Loan, at: datetime, who: str) -> None:
+    def _dispute(self, loan: Loan, at: datetime, who: str, account: str | None = None) -> None:
         loan.dispute()
-        self._note(at, who, "disputed the return" if who == "owner" else "disputed: no answer in time",
+        self._note(at, who, "disputed: no answer in time" if who == PRODUCT else "disputed the return",
                    loan.id)
+        self._open_issue(IssueType.DISPUTE, at, who, account)
         if self.item.state is not ItemState.MISSING:
             self.item.report_missing()
-            self._note(at, "product", "marked missing", self.item.display_code)
+            self._note(at, PRODUCT, "marked missing", self.item.display_code)
             self._end_reservations(at)
+
+    def _open_issue(self, kind: IssueType, at: datetime, who: str, account: str | None) -> Issue:
+        loan = self.open_loan
+        if kind is IssueType.DAMAGE and not loan:
+            loan = self._loan_to_inspect()      # found after the return, so it belongs to the loan that just ended
+        issue = Issue(f"I-{len(self.issues) + 1}", kind, loan and loan.id)
+        if account:
+            issue.add_account(account, from_owner=who == self.item.owner_id)
+        self.issues.append(issue)
+        self._note(at, who, f"opened: {kind}", issue.id)
+        return issue
+
+    def _settle_issues(self, kind: IssueType, outcome: str, who: str, at: datetime) -> None:
+        for issue in self.issues:
+            if issue.type is kind and issue.is_open():
+                issue.settle(outcome, who)
+                self._note(at, who, f"settled: {outcome}", issue.id)
+
+    def _count_wrong_code(self, reservation: Reservation, who: str, at: datetime) -> None:
+        self._note(at, who, "entered a wrong pickup code", reservation.id)
+        if reservation.wrong_code_tries >= MOST_WRONG_CODES:
+            reservation.replace_code(self.new_code())
+            self._note(at, PRODUCT, "pickup code replaced", reservation.id)
+
+    def _add_check(self, moment: CheckMoment, loan_id: str | None, present: list[str], notes: str,
+                   passed: bool | None) -> None:
+        self.checks.append(ConditionCheck(f"C-{len(self.checks) + 1}", loan_id, moment, present,
+                                          notes, passed))
+
+    def _loan_to_inspect(self) -> Loan | None:
+        """The last loan, if it was returned and its return has not been inspected yet."""
+        loan = self.loans[-1] if self.loans else None
+        inspected = {c.loan_id for c in self.checks if c.moment is CheckMoment.RETURN}
+        return loan if loan and loan.state is LoanState.RETURNED and loan.id not in inspected else None
+
+    def _send_to_maintenance(self, at: datetime, who: str) -> None:
+        self.item.send_to_maintenance()
+        self._note(at, who, "sent to maintenance", self.item.display_code)
+        self._end_reservations(at)
 
     def _decline_overlapping(self, winner: Reservation, at: datetime) -> None:
         """A reservation was confirmed, so decline the requests that can no longer have their slot."""
@@ -329,7 +505,7 @@ class LendingDesk:
             if (r.state is ReservationState.PENDING
                     and overlaps(r.start, r.blocked_until, winner.start, winner.blocked_until)):
                 r.decline(EndReason.SLOT_TAKEN)
-                self._note(at, "product", "declined: slot taken", r.id)
+                self._note(at, PRODUCT, "declined: slot taken", r.id)
 
     def _free_early_return(self, now: datetime) -> None:
         if not self.loans or not self.loans[-1].came_back_early():
@@ -337,32 +513,90 @@ class LendingDesk:
         reservation = self.find_reservation(self.loans[-1].reservation_id)
         if now < reservation.blocked_until:
             reservation.free_rest(now)
-            self._note(now, "product", "freed the rest of its slot", reservation.id)
+            self._note(now, PRODUCT, "freed the rest of its slot", reservation.id)
 
     def _item_is_back(self, at: datetime, who: str) -> None:
         if self.item.state is ItemState.MISSING:
             self.item.mark_found()
             self._note(at, who, "found, awaiting inspection", self.item.display_code)
+            self._settle_issues(IssueType.LOSS, "found", who, at)
         else:
             self.item.mark_returned()
-            self._note(at, "product", "awaiting inspection", self.item.display_code)
+            self._note(at, PRODUCT, "awaiting inspection", self.item.display_code)
 
     def _retire(self, at: datetime, who: str, what: str) -> None:
         self.item.retire()
         self._note(at, who, what, self.item.display_code)
+        self._settle_issues(IssueType.DAMAGE, "the item was retired", who, at)
         self._end_reservations(at)
+
+    def _lose(self, at: datetime, who: str) -> None:
+        self._settle_issues(IssueType.LOSS, "the loss was confirmed", who, at)
+        self._retire(at, who, "retired as lost")
 
     def _end_reservations(self, at: datetime) -> None:
         """The item left service, so end the reservations it can no longer honor."""
         for r in self.reservations:
             if r.state is ReservationState.PENDING:
                 r.decline(EndReason.ITEM_UNAVAILABLE)
-                self._note(at, "product", "declined: item unavailable", r.id)
+                self._note(at, PRODUCT, "declined: item unavailable", r.id)
             elif r.state is ReservationState.CONFIRMED and self.item.state is ItemState.RETIRED:
                 r.cancel(EndReason.ITEM_UNAVAILABLE)
-                self._note(at, "product", "cancelled: item unavailable", r.id)
+                self._note(at, PRODUCT, "cancelled: item unavailable", r.id)
 
-    # --- checks ------------------------------------------------------------
+    # --- checks on the actor -------------------------------------------------
+
+    def _check_owner(self, actor: str, action: str) -> None:
+        if actor != self.item.owner_id:
+            raise Refused(f"Only the owner of {self.item.display_code} can {action}.")
+
+    def _check_can_borrow(self, actor: str) -> None:
+        if actor == OPERATOR:
+            raise Refused("Only a member can borrow.")
+        if actor == self.item.owner_id:
+            raise Refused(f"{self.item.display_code} is yours, so you cannot borrow it.")
+
+    def _check_side_of_loan(self, actor: str, action: str) -> None:
+        """The owner at any time, or the borrower during a loan."""
+        loan = self.open_loan
+        borrower = self.find_reservation(loan.reservation_id).borrower_id if loan else None
+        if actor not in (self.item.owner_id, borrower):
+            raise Refused(f"Only the owner of {self.item.display_code}, or its borrower during a loan, can {action}.")
+
+    def _own_reservation(self, actor: str, reservation_id: str) -> Reservation:
+        """The same answer whether the reservation is someone else's or does not exist."""
+        for r in self.reservations:
+            if r.id == reservation_id and r.borrower_id == actor:
+                return r
+        raise Refused(f"You have no reservation {reservation_id} on {self.item.display_code}.")
+
+    def _own_loan(self, actor: str) -> Loan:
+        if self.loans:
+            loan = self.loans[-1]
+            if self.find_reservation(loan.reservation_id).borrower_id == actor:
+                return loan
+        raise Refused(f"You have no loan of {self.item.display_code}.")
+
+    # --- checks on the records -------------------------------------------------
+
+    def _check_open_to_requests(self) -> None:
+        code, state = self.item.display_code, self.item.state
+        if state not in (ItemState.IN_SERVICE, ItemState.AWAITING_INSPECTION):
+            raise Refused(f"{code} is {state} and takes no requests.")
+        if self.item.paused:
+            raise Refused(f"{code} is paused and takes no requests.")
+        self._check_no_open_damage()
+
+    def _check_no_open_damage(self) -> None:
+        if self.has_open_damage:
+            raise Refused(f"{self.item.display_code} has an open damage report and takes no new reservations.")
+
+    def _accessories_present(self, without: Sequence[str]) -> list[str]:
+        for name in without:
+            if name not in self.item.accessories:
+                raise Refused(f"{self.item.display_code} is not listed with {name}.")
+        return [name for name in self.item.accessories if name not in without]
+
 
     def _check_ready(self) -> None:
         if not self.is_ready:
@@ -383,7 +617,7 @@ class LendingDesk:
         blocked_until = end + self.rules.inspection_buffer
         for r in self.reservations:
             if r.blocks_calendar and overlaps(start, blocked_until, r.start, r.blocked_until):
-                return f"The slot is taken: {r.id} blocks part of that time."
+                return "The slot is taken for part of that time."
         return None
 
     def _check_available(self, start: datetime, end: datetime) -> None:

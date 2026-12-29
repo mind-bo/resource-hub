@@ -1,11 +1,11 @@
-# Challenge 1, Many Items, One Borrower: test report
+# Challenge 2, Many Items, Many People: test report
 
 Written by `run.py`. Do not edit.
 
-Code 68769888d7ca. First group begun 2026-12-28 20:39 UTC, last group 2026-12-28 20:39 UTC.
+Code 1e1f5a0b162d. First group begun 2026-12-28 20:39 UTC, last group 2026-12-28 20:39 UTC.
 Python 3.13.18, Linux, 4 processors.
 
-**1,318 tests: 1,318 passed.**
+**1,508 tests: 1,508 passed.**
 
 ## Every test
 
@@ -36,7 +36,7 @@ Cases of one test are one line. Each case is in `raw/`.
 | `test_calendar.py::test_commands_need_the_right_reservation` | 1 | passed | 0.00 |
 | `test_calendar.py::test_overlap_counts_both_buffers` | 1 | passed | 0.00 |
 | `test_calendar.py::test_pending_requests_do_not_hold_the_slot` | 1 | passed | 0.00 |
-| `test_calendar.py::test_random_bookings_never_overlap` | 100 | passed | 3.16 |
+| `test_calendar.py::test_random_bookings_never_overlap` | 100 | passed | 3.64 |
 | `test_calendar.py::test_random_loans_keep_every_calendar_rule` | 200 | passed | 4.59 |
 | `test_calendar.py::test_the_item_on_loan_keeps_its_window` | 1 | passed | 0.00 |
 | `test_calendar.py::test_the_overlap_formula_agrees_with_counting` | 1 | passed | 0.00 |
@@ -44,18 +44,24 @@ Cases of one test are one line. Each case is in `raw/`.
 | `test_calendar.py::test_weekly_repeat_keeps_the_local_time_when_the_clocks_change` | 1 | passed | 0.00 |
 | `test_calendar.py::test_worked_example` | 7 | passed | 0.01 |
 | `test_catalog.py::test_identical_units_are_separate_items` | 1 | passed | 0.00 |
-| `test_catalog.py::test_items_never_affect_each_other` | 100 | passed | 0.20 |
+| `test_catalog.py::test_items_never_affect_each_other` | 100 | passed | 0.23 |
 | `test_catalog.py::test_the_same_slot_can_be_booked_on_every_item` | 1 | passed | 0.00 |
 | `test_catalog.py::test_unknown_item` | 1 | passed | 0.00 |
 | `test_console.py::test_a_passed_deadline_is_announced` | 1 | passed | 0.00 |
+| `test_console.py::test_a_pending_borrower_sees_no_address` | 1 | passed | 0.00 |
 | `test_console.py::test_a_whole_loan` | 1 | passed | 0.00 |
+| `test_console.py::test_another_member_sees_that_a_slot_is_taken_and_not_by_whom` | 1 | passed | 0.00 |
 | `test_console.py::test_bad_duration` | 5 | passed | 0.00 |
-| `test_console.py::test_bad_lines_are_refused_and_the_loop_goes_on` | 23 | passed | 0.00 |
+| `test_console.py::test_bad_lines_are_refused_and_the_loop_goes_on` | 32 | passed | 0.00 |
 | `test_console.py::test_blank_line_and_quit` | 1 | passed | 0.00 |
 | `test_console.py::test_deadlines_of_several_items_are_announced_in_time_order` | 1 | passed | 0.00 |
 | `test_console.py::test_duration` | 3 | passed | 0.00 |
+| `test_console.py::test_edit` | 1 | passed | 0.00 |
+| `test_console.py::test_only_the_borrower_sees_the_code_and_the_address` | 1 | passed | 0.01 |
+| `test_console.py::test_people_read_what_others_did_when_they_come_back` | 1 | passed | 0.00 |
 | `test_console.py::test_request_is_read_in_the_items_time_zone` | 1 | passed | 0.01 |
-| `test_console.py::test_the_address_is_shown_only_after_confirmation` | 1 | passed | 0.00 |
+| `test_console.py::test_the_address_is_hidden_again_when_the_reservation_is_no_longer_confirmed` | 3 | passed | 0.00 |
+| `test_console.py::test_the_operator_sees_a_loan_only_while_it_is_disputed` | 1 | passed | 0.00 |
 | `test_deadlines.py::test_24_hours_are_24_real_hours_when_the_clocks_change` | 1 | passed | 0.00 |
 | `test_deadlines.py::test_a_late_repair_does_not_rewrite_the_reason` | 1 | passed | 0.00 |
 | `test_deadlines.py::test_an_entry_carries_the_time_of_the_deadline` | 1 | passed | 0.00 |
@@ -63,17 +69,51 @@ Cases of one test are one line. Each case is in `raw/`.
 | `test_deadlines.py::test_item_not_ready_when_it_is_not` | 1 | passed | 0.00 |
 | `test_deadlines.py::test_no_answer_for_48_hours_disputes_the_return` | 1 | passed | 0.00 |
 | `test_deadlines.py::test_pickup_missed_when_the_item_is_ready` | 1 | passed | 0.00 |
-| `test_deadlines.py::test_random_steps_never_break_a_rule` | 200 | passed | 0.22 |
+| `test_deadlines.py::test_random_steps_never_break_a_rule` | 200 | passed | 0.24 |
 | `test_deadlines.py::test_the_loan_on_the_clock` | 1 | passed | 0.00 |
 | `test_deadlines.py::test_the_start_is_the_deadline_when_it_comes_first` | 1 | passed | 0.00 |
 | `test_desk.py::test_each_record_changed_gets_its_own_entry` | 1 | passed | 0.00 |
 | `test_desk.py::test_ending_a_reservation_keeps_who_ended_it` | 4 | passed | 0.00 |
-| `test_desk.py::test_every_command_in_every_situation` | 336 | passed | 0.00 |
+| `test_desk.py::test_every_command_in_every_situation` | 336 | passed | 0.01 |
 | `test_desk.py::test_leaving_service_declines_a_pending_request` | 3 | passed | 0.00 |
 | `test_desk.py::test_only_a_confirmed_reservation_gets_a_code` | 1 | passed | 0.00 |
-| `test_desk.py::test_only_possible_combinations_are_reached` | 20 | passed | 0.02 |
+| `test_desk.py::test_only_possible_combinations_are_reached` | 20 | passed | 0.04 |
 | `test_desk.py::test_retiring_cancels_a_confirmed_reservation` | 1 | passed | 0.00 |
 | `test_desk.py::test_second_handover_starts_no_second_loan` | 1 | passed | 0.00 |
+| `test_exceptions.py::test_a_fault_found_while_the_item_is_not_on_loan` | 2 | passed | 0.00 |
+| `test_exceptions.py::test_a_lost_item_that_was_not_on_loan` | 3 | passed | 0.00 |
+| `test_exceptions.py::test_a_lost_item_that_was_on_loan` | 2 | passed | 0.00 |
+| `test_exceptions.py::test_a_request_is_pending_when_the_item_leaves_service` | 3 | passed | 0.00 |
+| `test_exceptions.py::test_an_item_damaged_while_on_loan` | 2 | passed | 0.00 |
+| `test_exceptions.py::test_an_item_on_loan_cannot_be_removed` | 1 | passed | 0.00 |
+| `test_exceptions.py::test_an_item_that_comes_back_late` | 1 | passed | 0.00 |
+| `test_exceptions.py::test_an_item_that_is_still_not_ready_for_the_next_borrower` | 4 | passed | 0.00 |
+| `test_exceptions.py::test_approving_a_request_whose_slot_has_gone` | 1 | passed | 0.00 |
+| `test_exceptions.py::test_borrow_now_while_overdue_or_awaiting_inspection` | 1 | passed | 0.00 |
+| `test_exceptions.py::test_owner_and_borrower_disagree_about_a_return` | 2 | passed | 0.00 |
+| `test_exceptions.py::test_the_borrower_never_collects` | 1 | passed | 0.00 |
+| `test_exceptions.py::test_the_owner_cancels_and_frees_or_blocks_the_slot` | 1 | passed | 0.00 |
+| `test_exceptions.py::test_the_owner_never_answers_a_request` | 1 | passed | 0.00 |
+| `test_exceptions.py::test_the_owner_never_answers_it_is_back` | 1 | passed | 0.00 |
+| `test_exceptions.py::test_two_people_want_the_same_slot` | 1 | passed | 0.00 |
+| `test_issues.py::test_a_damage_report_closes_when_the_item_is_retired` | 1 | passed | 0.00 |
+| `test_issues.py::test_a_loss_closes_when_the_item_is_found_and_the_damage_stays_open` | 1 | passed | 0.00 |
+| `test_issues.py::test_a_lost_and_found_item_is_still_checked_for_its_loan` | 1 | passed | 0.00 |
+| `test_issues.py::test_a_switch_that_is_already_set_changes_nothing` | 1 | passed | 0.00 |
+| `test_issues.py::test_a_wrong_code_changes_one_number_and_nothing_else` | 1 | passed | 0.00 |
+| `test_issues.py::test_borrow_now_off_stops_only_borrow_now` | 1 | passed | 0.00 |
+| `test_issues.py::test_damage_found_after_the_return_belongs_to_the_loan_that_just_ended` | 1 | passed | 0.00 |
+| `test_issues.py::test_damage_found_while_awaiting_inspection_waits_for_the_inspection` | 1 | passed | 0.00 |
+| `test_issues.py::test_each_account_is_given_once` | 1 | passed | 0.00 |
+| `test_issues.py::test_one_person_lends_one_item_and_borrows_another` | 1 | passed | 0.00 |
+| `test_issues.py::test_only_a_real_try_is_counted` | 1 | passed | 0.00 |
+| `test_issues.py::test_only_the_next_reservation_is_at_risk` | 1 | passed | 0.00 |
+| `test_issues.py::test_settling_a_dispute_closes_the_loss_too` | 1 | passed | 0.00 |
+| `test_issues.py::test_the_checks_of_a_loan_and_of_a_repair` | 1 | passed | 0.00 |
+| `test_issues.py::test_the_fifth_wrong_code_replaces_the_code` | 1 | passed | 0.00 |
+| `test_issues.py::test_the_switches_leave_existing_reservations_alone` | 1 | passed | 0.00 |
+| `test_issues.py::test_the_time_zone_cannot_be_edited` | 1 | passed | 0.00 |
+| `test_models.py::test_a_code_is_not_even_read_outside_its_time` | 4 | passed | 0.00 |
 | `test_models.py::test_approval_deadline` | 3 | passed | 0.00 |
 | `test_models.py::test_ending_keeps_its_reason` | 1 | passed | 0.00 |
 | `test_models.py::test_item` | 40 | passed | 0.00 |
@@ -81,10 +121,15 @@ Cases of one test are one line. Each case is in `raw/`.
 | `test_models.py::test_overdue_is_calculated` | 1 | passed | 0.00 |
 | `test_models.py::test_pickup_times` | 4 | passed | 0.00 |
 | `test_models.py::test_reservation` | 174 | passed | 0.00 |
-| `test_models.py::test_wrong_code` | 1 | passed | 0.00 |
-| `test_session.py::test_it_starts_and_stops_on_the_real_clock` | 1 | passed | 0.04 |
-| `test_session.py::test_the_session_on_the_page` | 1 | passed | 0.06 |
+| `test_models.py::test_wrong_code_changes_one_number` | 1 | passed | 0.00 |
+| `test_people.py::test_a_past_borrower_is_another_member` | 1 | passed | 0.00 |
+| `test_people.py::test_every_public_step_of_the_desk_is_in_the_table` | 1 | passed | 0.00 |
+| `test_people.py::test_nobody_borrows_their_own_item` | 1 | passed | 0.00 |
+| `test_people.py::test_permission_comes_before_every_other_check` | 1 | passed | 0.00 |
+| `test_people.py::test_who_may_do_each_step` | 120 | passed | 0.00 |
+| `test_session.py::test_it_starts_and_stops_on_the_real_clock` | 1 | passed | 0.05 |
+| `test_session.py::test_the_session_on_the_page` | 2 | passed | 0.14 |
 
 ## Runs on this code
 
-- 2026-12-28 20:39 UTC, rest: 1,318 passed
+- 2026-12-28 20:39 UTC, rest: 1,508 passed

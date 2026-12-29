@@ -1,12 +1,13 @@
 """Every state and every action of each record, straight from the domain model."""
 from copy import copy
+from dataclasses import replace
 from itertools import product
 
 import pytest
 
-from helpers import DRILL, at
+from helpers import BORROWER, DRILL, OWNER, at
 from models import (EndReason, Item, ItemState, Loan, LoanState, Refused, Reservation,
-                    ReservationKind, ReservationState)
+                    ReservationKind, ReservationState, WrongCode)
 
 R, L, I, E = ReservationState, LoanState, ItemState, EndReason
 NOW = at(9, 14, 10)
@@ -77,7 +78,7 @@ ITEM_ALLOWED = {
 
 
 def reservation(state):
-    return Reservation("R-1", ReservationKind.BOOK_FOR_LATER, start=at(9, 14), end=at(9, 17),
+    return Reservation("R-1", BORROWER, ReservationKind.BOOK_FOR_LATER, start=at(9, 14), end=at(9, 17),
                        blocked_until=at(9, 17, 30),
                        pickup_deadline=at(9, 14, 30), approval_deadline=at(9, 10),
                        pickup_code="4821", state=state)
@@ -88,7 +89,7 @@ def loan(state):
 
 
 def item(state):
-    return Item(display_code="EQ-1001", state=state, **DRILL)
+    return Item(display_code="EQ-1001", owner_id=OWNER, state=state, **DRILL)
 
 
 def check(record, act, expected, record_property):
@@ -132,8 +133,17 @@ def test_pickup_times(now, allowed, record_property):
     check(reservation(R.CONFIRMED), lambda r: r.fulfill("4821", now), allowed and R.FULFILLED, record_property)
 
 
-def test_wrong_code(record_property):
-    check(reservation(R.CONFIRMED), lambda r: r.fulfill("9999", NOW), None, record_property)
+def test_wrong_code_changes_one_number():
+    r = reservation(R.CONFIRMED)
+    with pytest.raises(WrongCode):
+        r.fulfill("9999", NOW)
+    assert r == replace(reservation(R.CONFIRMED), wrong_code_tries=1)
+
+
+@pytest.mark.parametrize("state, now", [(R.PENDING, NOW), (R.CONFIRMED, at(9, 13, 59)),
+                                        (R.CONFIRMED, at(9, 14, 30)), (R.FULFILLED, NOW)])
+def test_a_code_is_not_even_read_outside_its_time(state, now, record_property):
+    check(reservation(state), lambda r: r.fulfill("9999", now), None, record_property)
 
 
 def test_ending_keeps_its_reason():

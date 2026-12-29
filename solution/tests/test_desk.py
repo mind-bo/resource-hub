@@ -3,7 +3,7 @@ from itertools import product
 
 import pytest
 
-from helpers import COMMANDS, new_desk, snapshot
+from helpers import BORROWER, COMMANDS, OWNER, new_desk, snapshot
 from models import ItemState, LoanState, Refused, ReservationState
 
 I, R, L = ItemState, ReservationState, LoanState
@@ -84,7 +84,9 @@ def situation(desk):
 
 def states(desk):
     loans = {loan.id: loan.state for loan in desk.loans}
-    return {desk.item.display_code: desk.item.state} | {r.id: r.state for r in desk.reservations} | loans
+    issues = {issue.id: issue.outcome or "open" for issue in desk.issues}
+    return ({desk.item.display_code: desk.item.state} | {r.id: r.state for r in desk.reservations}
+            | loans | issues)
 
 
 def desk_in(where):
@@ -137,7 +139,7 @@ def test_only_possible_combinations_are_reached(item_state, loan_state, record_p
 
 def test_retiring_cancels_a_confirmed_reservation():
     desk = desk_in(FREE_BOOKED)
-    desk.retire()
+    desk.retire(OWNER)
     assert desk.reservations[-1].state is R.CANCELLED
     assert desk.reservations[-1].end_reason == "item unavailable"
 
@@ -171,13 +173,13 @@ def test_second_handover_starts_no_second_loan():
 def test_each_record_changed_gets_its_own_entry():
     desk = desk_in(OUT)
     assert [(e.who, e.record, e.what) for e in desk.activity if e.record != "EQ-1001"] == [
-        ("borrower", "R-1", "borrowed now"),
-        ("owner", "R-1", "handed over"),
-        ("owner", "L-1", "started")]
+        (BORROWER, "R-1", "borrowed now"),
+        (OWNER, "R-1", "handed over"),
+        (OWNER, "L-1", "started")]
 
 
 def test_only_a_confirmed_reservation_gets_a_code():
     desk = desk_in(FREE_ASKED)
     assert desk.reservations[-1].pickup_code is None
-    desk.approve("R-1")
+    desk.approve(OWNER, "R-1")
     assert desk.reservations[-1].pickup_code == "4821"
