@@ -4,16 +4,31 @@ import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from catalog import Catalog
 from clock import SystemClock, TestClock
 from console import DeskConsole
-from desk import LendingDesk
-from models import Item
+from models import Category
 
 DETROIT = ZoneInfo("America/Detroit")
 
 
 def random_code() -> str:
     return f"{secrets.randbelow(10_000):04d}"
+
+
+def list_first_items(catalog: Catalog) -> None:
+    catalog.list_item(
+        name="Cordless power drill", category=Category.POWER_TOOLS,
+        description="Cordless drill with carrying case",
+        accessories=["two batteries", "charger"], condition_notes="Good",
+        general_area="Ann Arbor, MI", pickup_address="12 Example Street, Ann Arbor",
+        time_zone=DETROIT)
+    catalog.list_item(
+        name="Four-person tent", category=Category.CAMPING,
+        description="Dome tent with a rain cover",
+        accessories=["poles", "12 pegs"], condition_notes="Good",
+        general_area="Ann Arbor, MI", pickup_address="12 Example Street, Ann Arbor",
+        time_zone=DETROIT)
 
 
 def main() -> None:
@@ -25,9 +40,10 @@ def main() -> None:
         clock = SystemClock()
         new_code = random_code
 
-    item = Item("EQ-1001", "Cordless power drill", DETROIT)
-    console = DeskConsole(LendingDesk(item, clock, new_code))
-    print(console.status())
+    catalog = Catalog(clock, new_code)
+    list_first_items(catalog)
+    console = DeskConsole(catalog, DETROIT)
+    print(console.items())
     print("Type help for the commands.")
     try:
         while console.handle(input("> ")):

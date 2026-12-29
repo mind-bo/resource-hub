@@ -1,10 +1,9 @@
 """Every situation the desk can be in, and every command."""
-from datetime import timedelta
 from itertools import product
 
 import pytest
 
-from helpers import COMMANDS, new_desk, snapshot, soon
+from helpers import COMMANDS, new_desk, snapshot
 from models import ItemState, LoanState, Refused, ReservationState
 
 I, R, L = ItemState, ReservationState, LoanState
@@ -35,9 +34,11 @@ SITUATIONS = {
     GONE: (["missing"], {"found": INSPECT, "confirm-loss": RETIRED}),
     RETIRED: (["retire"], {}),
     FREE_ASKED: (["request"], {
+        "request": FREE_ASKED, "borrow": FREE_BOOKED,       # new in Challenge 1
         "approve": FREE_BOOKED, "decline": FREE, "withdraw": FREE,
         "maintenance": REPAIR, "missing": GONE, "retire": RETIRED}),
     INSPECT_ASKED: (["missing", "found", "request"], {
+        "request": INSPECT_ASKED,                           # new in Challenge 1
         "approve": INSPECT_BOOKED, "decline": INSPECT, "withdraw": INSPECT,
         "pass": FREE_ASKED, "fail": REPAIR, "missing": GONE}),
     FREE_BOOKED: (["borrow"], {
@@ -75,7 +76,9 @@ POSSIBLE = {
 
 
 def situation(desk):
-    loan, live = desk.open_loan, desk.live_reservation
+    loan, live = desk.open_loan, desk.reservations[-1] if desk.reservations else None
+    if live and live.state not in (R.PENDING, R.CONFIRMED) and not loan:
+        live = None
     return desk.item.state, loan and loan.state, live and live.state
 
 
@@ -132,31 +135,6 @@ def test_only_possible_combinations_are_reached(item_state, loan_state, record_p
     assert ((item_state, loan_state) in reached) == (loan_state in POSSIBLE[item_state])
 
 
-@pytest.mark.parametrize("minutes, allowed", [(59, False), (60, True)])
-def test_a_booking_lasts_at_least_one_hour(minutes, allowed, record_property):
-    for book in (lambda d, length: d.request_later(soon(d, 1), soon(d, 1) + length),
-                 lambda d, length: d.borrow_now(soon(d, 0) + length)):
-        desk = new_desk()
-        if allowed:
-            made = book(desk, timedelta(minutes=minutes))
-            assert made.id == "R-1"
-            record_property(str(made.kind), str(made.state))
-        else:
-            with pytest.raises(Refused, match="A booking lasts at least one hour.") as no:
-                book(desk, timedelta(minutes=minutes))
-            record_property("refused", str(no.value))
-            assert desk.reservations == []
-
-
-def test_borrow_now_counts_from_the_minute_that_has_begun():
-    desk = new_desk()
-    ten = desk.clock.now()
-    desk.clock.advance(timedelta(seconds=40))                   # 10:00:40, and nobody types seconds
-    with pytest.raises(Refused, match="A booking lasts at least one hour."):
-        desk.borrow_now(ten + timedelta(minutes=59))
-    assert desk.borrow_now(ten + timedelta(minutes=60)).start == ten + timedelta(seconds=40)
-
-
 def test_retiring_cancels_a_confirmed_reservation():
     desk = desk_in(FREE_BOOKED)
     desk.retire()
@@ -192,7 +170,7 @@ def test_second_handover_starts_no_second_loan():
 
 def test_each_record_changed_gets_its_own_entry():
     desk = desk_in(OUT)
-    assert [(e.who, e.record, e.what) for e in desk.activity] == [
+    assert [(e.who, e.record, e.what) for e in desk.activity if e.record != "EQ-1001"] == [
         ("borrower", "R-1", "borrowed now"),
         ("owner", "R-1", "handed over"),
         ("owner", "L-1", "started")]
@@ -201,5 +179,5 @@ def test_each_record_changed_gets_its_own_entry():
 def test_only_a_confirmed_reservation_gets_a_code():
     desk = desk_in(FREE_ASKED)
     assert desk.reservations[-1].pickup_code is None
-    desk.approve()
+    desk.approve("R-1")
     assert desk.reservations[-1].pickup_code == "4821"

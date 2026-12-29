@@ -50,10 +50,47 @@ class EndReason(StrEnum):
     PICKUP_MISSED = "pickup missed"
 
 
+class Category(StrEnum):
+    POWER_TOOLS = "Power tools"
+    CAMPING = "Camping and outdoor gear"
+    PHOTOGRAPHY = "Photography"
+    TEST_INSTRUMENTS = "Electronic test instruments"
+    GARDENING = "Gardening"
+    SPORTS = "Sports"
+    HOBBY = "Hobby or maker equipment"
+
+
+class PeriodKind(StrEnum):
+    WINDOW = "window"
+    OWNER_BLOCK = "owner block"
+
+
+def overlaps(start: datetime, end: datetime, other_start: datetime, other_end: datetime) -> bool:
+    """True if the two periods share any time. Touching at one end is not sharing."""
+    return start < other_end and other_start < end
+
+
+@dataclass(frozen=True)
+class AvailabilityPeriod:
+    id: str
+    kind: PeriodKind
+    start: datetime
+    end: datetime
+
+    def holds(self, start: datetime, end: datetime) -> bool:
+        return self.start <= start and end <= self.end
+
+
 @dataclass
 class Item:
     display_code: str
     name: str
+    category: Category
+    description: str
+    accessories: list[str]
+    condition_notes: str
+    general_area: str
+    pickup_address: str     # private until a reservation is confirmed
     time_zone: ZoneInfo
     state: ItemState = ItemState.IN_SERVICE
 
@@ -113,11 +150,16 @@ class Reservation:
     kind: ReservationKind
     start: datetime
     end: datetime
+    blocked_until: datetime                     # end plus the inspection buffer, or earlier
     pickup_deadline: datetime
     approval_deadline: datetime | None = None   # book for later only
     pickup_code: str | None = None              # created on confirmation
     state: ReservationState = ReservationState.PENDING
     end_reason: EndReason | None = None
+
+    @property
+    def blocks_calendar(self) -> bool:
+        return self.state in (ReservationState.CONFIRMED, ReservationState.FULFILLED)
 
     def confirm(self, now: datetime) -> None:
         if self.state is not ReservationState.PENDING:
@@ -136,6 +178,12 @@ class Reservation:
         if code != self.pickup_code:
             raise Refused("That is not the pickup code.")
         self.state = ReservationState.FULFILLED
+
+    def free_rest(self, now: datetime) -> None:
+        """An early return passed inspection, so stop blocking from now on."""
+        if self.state is not ReservationState.FULFILLED:
+            raise Refused(f"{self._now_is()}, so its slot cannot be freed early.")
+        self.blocked_until = min(self.blocked_until, now)
 
     def decline(self, reason: EndReason) -> None:
         self._end(ReservationState.DECLINED, reason)
@@ -190,6 +238,9 @@ class Loan:
 
     def is_open(self) -> bool:
         return self.closed_at is None
+
+    def came_back_early(self) -> bool:
+        return self.state is LoanState.RETURNED and self.closed_at < self.due_at
 
     def is_overdue(self, now: datetime) -> bool:
         return self.state is LoanState.ACTIVE and now >= self.due_at

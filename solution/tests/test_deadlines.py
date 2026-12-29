@@ -24,14 +24,14 @@ def move_to(desk, moment):
 def approved():
     desk = requested()
     move_to(desk, at(8, 18))
-    desk.approve()
+    desk.approve("R-1")
     return desk
 
 
 def test_the_loan_on_the_clock():
     desk = approved()
     move_to(desk, at(9, 14, 10))
-    loan = desk.hand_over("4821")
+    loan = desk.hand_over("R-1", "4821")
     move_to(desk, at(9, 17))
     assert loan.is_overdue(desk.clock.now())
     desk.claim_return()
@@ -52,7 +52,7 @@ def test_approval_times_out_at_the_deadline(record_property):
     assert desk.reservations[0].state is ReservationState.PENDING
     move_to(desk, at(9, 10))
     with pytest.raises(Refused, match="approval timed out") as refusal:
-        desk.approve()
+        desk.approve("R-1")
     record_property("at the deadline", desk.reservations[0].state)
     record_property("answer to approve", refusal.value)
     assert desk.reservations[0].state is ReservationState.EXPIRED
@@ -68,7 +68,7 @@ def test_pickup_missed_when_the_item_is_ready(record_property):
     desk = approved()
     move_to(desk, at(9, 14, 30))
     with pytest.raises(Refused, match="pickup missed") as refusal:
-        desk.hand_over("4821")
+        desk.hand_over("R-1", "4821")
     record_property("answer to the code", refusal.value)
     record_property("reason noted", desk.reservations[0].end_reason)
     assert desk.reservations[0].end_reason is EndReason.PICKUP_MISSED
@@ -104,7 +104,7 @@ def test_an_entry_carries_the_time_of_the_deadline():
 def test_no_answer_for_48_hours_disputes_the_return(record_property):
     desk = approved()
     move_to(desk, at(9, 14, 10))
-    desk.hand_over("4821")
+    desk.hand_over("R-1", "4821")
     move_to(desk, at(9, 17))
     desk.claim_return()
     move_to(desk, at(11, 17) - MINUTE)

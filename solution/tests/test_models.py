@@ -4,7 +4,7 @@ from itertools import product
 
 import pytest
 
-from helpers import DETROIT, at
+from helpers import DRILL, at
 from models import (EndReason, Item, ItemState, Loan, LoanState, Refused, Reservation,
                     ReservationKind, ReservationState)
 
@@ -78,6 +78,7 @@ ITEM_ALLOWED = {
 
 def reservation(state):
     return Reservation("R-1", ReservationKind.BOOK_FOR_LATER, start=at(9, 14), end=at(9, 17),
+                       blocked_until=at(9, 17, 30),
                        pickup_deadline=at(9, 14, 30), approval_deadline=at(9, 10),
                        pickup_code="4821", state=state)
 
@@ -87,7 +88,7 @@ def loan(state):
 
 
 def item(state):
-    return Item("EQ-1001", "Cordless power drill", DETROIT, state)
+    return Item(display_code="EQ-1001", state=state, **DRILL)
 
 
 def check(record, act, expected, record_property):

@@ -3,6 +3,8 @@
   "rest": {
    "began": "2026-12-28 20:39 UTC",
    "files": [
+    "test_calendar.py",
+    "test_catalog.py",
     "test_console.py",
     "test_deadlines.py",
     "test_desk.py",
@@ -10,14 +12,14 @@
     "test_session.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "5e4f45624851"
+   "code": "68769888d7ca"
   }
  },
  "runs": [
   [
-   "5e4f45624851",
-   "2026-12-28 20:39 UTC, rest: 857 passed"
+   "68769888d7ca",
+   "2026-12-28 20:39 UTC, rest: 1,318 passed"
   ]
  ],
- "code": "5e4f45624851"
+ "code": "68769888d7ca"
 }

@@ -1,0 +1,61 @@
+title = "Challenge 1, Many Items, One Borrower"
+
+[[checks]]
+name = "The worked example of the PRD"
+test = "test_calendar.py::test_worked_example"
+done = "The drill is open from 9 AM to 6:30 PM and has one Confirmed reservation from 2 to 5 PM. Each of seven requests was made on a new desk of its own, and approved if it was accepted."
+expected = "9 to 12, 9 to 1, 9 to 1:30 and 5:30 to 6:30 are Confirmed. 9 to 1:31, 9 to 3 and 3 to 4 are refused: the slot is taken."
+
+[[checks]]
+name = "Two requests for one slot"
+test = "test_calendar.py::test_pending_requests_do_not_hold_the_slot"
+done = "Four requests waited for one Saturday, two of them for overlapping times. The owner approved the one from 1 to 3 PM."
+expected = "It is Confirmed, the one from 2 to 5 PM is Declined: slot taken, and the other two still wait."
+
+[[checks]]
+name = "Random bookings"
+test = "test_calendar.py::test_random_bookings_never_overlap"
+done = "100 runs of 100 random requests, mixed with approvals, cancellations and owner blocks. A calendar on paper, which counts minutes, answered each request too."
+expected = "Desk and paper always agree, and no minute is blocked twice."
+
+[[checks]]
+name = "Random loans"
+test = "test_calendar.py::test_random_loans_keep_every_calendar_rule"
+done = "200 runs of up to 200 random steps, with the clock running: whole loans, late and early returns, and changes to the calendar."
+expected = "No minute is blocked twice, and every promised period keeps its window."
+
+[[checks]]
+name = "The owner blocks a booked time"
+test = "test_calendar.py::test_a_block_cannot_override_a_confirmed_reservation"
+done = "The owner added a block beside the Confirmed reservation from 2 to 5 PM, or over a part of it. After a refusal the owner cancelled the reservation and added the same block again."
+expected = "A block that only touches the reservation is added. One that covers a minute of it is refused, and added after the cancellation."
+
+[[checks]]
+name = "The clocks change"
+test = "test_calendar.py::test_weekly_repeat_keeps_the_local_time_when_the_clocks_change"
+done = "The owner opened 11 Saturdays from 9 AM to 6 PM, from January 9 to March 20. The clocks change on March 14."
+expected = "All 11 windows are 9 AM to 6 PM in Detroit. In UTC the last one is an hour earlier than the others."
+
+[[checks]]
+name = "Items apart"
+test = "test_catalog.py::test_items_never_affect_each_other"
+done = "100 runs of 300 random commands, mixed for three items. Then each item was given only its own commands again, in a new catalog."
+expected = "The records of each item are identical both times."
+
+[[checks]]
+name = "Every command in every situation"
+test = "test_desk.py::test_every_command_in_every_situation"
+done = "Each of the 21 commands was given in each of the 16 situations."
+expected = "64 allowed, 272 refused, and no refusal changes anything."
+
+[[checks]]
+name = "The session of the page"
+test = "test_session.py::test_the_session_on_the_page"
+done = "The lines that the page shows after > were typed into the real program, started with --demo."
+expected = "Every printed line is as on the page, and no line differs."
+
+[[checks]]
+name = "At least one hour"
+test = "test_calendar.py::test_a_booking_lasts_at_least_one_hour"
+done = "A booking of 59 minutes was asked for, and one of an hour, for later and for now."
+expected = "59 minutes are refused, and an hour is accepted."

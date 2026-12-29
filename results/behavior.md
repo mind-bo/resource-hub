@@ -1,85 +1,85 @@
-# Challenge 0, One Item, One Borrower: what was done and what happened
+# Challenge 1, Many Items, One Borrower: what was done and what happened
 
 Written by `run.py`. Every value under "Happened" was recorded by the test while it ran.
 
-Code 5e4f45624851. First group begun 2026-12-28 20:39 UTC, last group 2026-12-28 20:39 UTC.
+Code 68769888d7ca. First group begun 2026-12-28 20:39 UTC, last group 2026-12-28 20:39 UTC.
 Python 3.13.18, Linux, 4 processors.
 
-## 1. Every command in every situation
+## 1. The worked example of the PRD
+
+- **Done:** The drill is open from 9 AM to 6:30 PM and has one Confirmed reservation from 2 to 5 PM. Each of seven requests was made on a new desk of its own, and approved if it was accepted.
+- **Expected:** 9 to 12, 9 to 1, 9 to 1:30 and 5:30 to 6:30 are Confirmed. 9 to 1:31, 9 to 3 and 3 to 4 are refused: the slot is taken.
+- **Happened, 9:00 to 12:00:** answer: Confirmed
+- **Happened, 9:00 to 13:00:** answer: Confirmed
+- **Happened, 9:00 to 13:30:** answer: Confirmed
+- **Happened, 9:00 to 13:31:** answer: The slot is taken: R-1 blocks part of that time.
+- **Happened, 9:00 to 15:00:** answer: The slot is taken: R-1 blocks part of that time.
+- **Happened, 15:00 to 16:00:** answer: The slot is taken: R-1 blocks part of that time.
+- **Happened, 17:30 to 18:30:** answer: Confirmed
+- **Test:** `test_calendar.py::test_worked_example`, passed
+
+## 2. Two requests for one slot
+
+- **Done:** Four requests waited for one Saturday, two of them for overlapping times. The owner approved the one from 1 to 3 PM.
+- **Expected:** It is Confirmed, the one from 2 to 5 PM is Declined: slot taken, and the other two still wait.
+- **Happened:** 2 to 5 PM: Declined, slot taken; 1 to 3 PM, approved: Confirmed; 5:29 to 6:29 PM: Pending; 9 AM to noon: Pending
+- **Test:** `test_calendar.py::test_pending_requests_do_not_hold_the_slot`, passed
+
+## 3. Random bookings
+
+- **Done:** 100 runs of 100 random requests, mixed with approvals, cancellations and owner blocks. A calendar on paper, which counts minutes, answered each request too.
+- **Expected:** Desk and paper always agree, and no minute is blocked twice.
+- **Happened, in 100 cases:** requests: 10,000; accepted: 1,829; answers that differ from the paper: 0; minutes blocked twice: 0
+- **Test:** `test_calendar.py::test_random_bookings_never_overlap`, passed
+
+## 4. Random loans
+
+- **Done:** 200 runs of up to 200 random steps, with the clock running: whole loans, late and early returns, and changes to the calendar.
+- **Expected:** No minute is blocked twice, and every promised period keeps its window.
+- **Happened, in 200 cases:** steps: 39,677; steps refused: 23,340; minutes blocked twice: 0; promises without a window: 0
+- **Test:** `test_calendar.py::test_random_loans_keep_every_calendar_rule`, passed
+
+## 5. The owner blocks a booked time
+
+- **Done:** The owner added a block beside the Confirmed reservation from 2 to 5 PM, or over a part of it. After a refusal the owner cancelled the reservation and added the same block again.
+- **Expected:** A block that only touches the reservation is added. One that covers a minute of it is refused, and added after the cancellation.
+- **Happened, 13:00 to 14:00:** answer: B-1 added
+- **Happened, 13:00 to 14:01:** answer: R-1 is Confirmed for that time, so the owner cannot block it.; answer after the cancellation: B-1 added
+- **Happened, 16:59 to 18:00:** answer: R-1 is Confirmed for that time, so the owner cannot block it.; answer after the cancellation: B-1 added
+- **Happened, 17:00 to 18:00:** answer: B-1 added
+- **Test:** `test_calendar.py::test_a_block_cannot_override_a_confirmed_reservation`, passed
+
+## 6. The clocks change
+
+- **Done:** The owner opened 11 Saturdays from 9 AM to 6 PM, from January 9 to March 20. The clocks change on March 14.
+- **Expected:** All 11 windows are 9 AM to 6 PM in Detroit. In UTC the last one is an hour earlier than the others.
+- **Happened:** local hours: 09:00 to 18:00; UTC hours: 13:00 to 22:00 and 14:00 to 23:00
+- **Test:** `test_calendar.py::test_weekly_repeat_keeps_the_local_time_when_the_clocks_change`, passed
+
+## 7. Items apart
+
+- **Done:** 100 runs of 300 random commands, mixed for three items. Then each item was given only its own commands again, in a new catalog.
+- **Expected:** The records of each item are identical both times.
+- **Happened, in 100 cases:** commands: 30,000; items whose records differ: 0
+- **Test:** `test_catalog.py::test_items_never_affect_each_other`, passed
+
+## 8. Every command in every situation
 
 - **Done:** Each of the 21 commands was given in each of the 16 situations.
-- **Expected:** 61 allowed, 275 refused, and no refusal changes anything.
-- **Happened, in 336 cases:** allowed: 61; refused: 275; refusals that changed something: 0
+- **Expected:** 64 allowed, 272 refused, and no refusal changes anything.
+- **Happened, in 336 cases:** allowed: 64; refused: 272; refusals that changed something: 0
 - **Test:** `test_desk.py::test_every_command_in_every_situation`, passed
 
-## 2. Every step of a reservation
-
-- **Done:** Each of the 29 actions was tried in each of the 6 states.
-- **Expected:** 12 allowed, 162 refused.
-- **Happened, in 174 cases:** allowed: 12; refused: 162
-- **Test:** `test_models.py::test_reservation`, passed
-
-## 3. Every step of a loan
-
-- **Done:** Each of the 6 actions was tried in each of the 5 states.
-- **Expected:** 7 allowed, 23 refused.
-- **Happened, in 30 cases:** allowed: 7; refused: 23
-- **Test:** `test_models.py::test_loan`, passed
-
-## 4. Every step of an item
-
-- **Done:** Each of the 8 actions was tried in each of the 5 states.
-- **Expected:** 12 allowed, 28 refused.
-- **Happened, in 40 cases:** allowed: 12; refused: 28
-- **Test:** `test_models.py::test_item`, passed
-
-## 5. Item and loan together
-
-- **Done:** Every allowed command was followed from a new desk, and each of the 20 pairs of item state and loan state was looked for.
-- **Expected:** 10 pairs are reached: those marked Yes in the table, and no other.
-- **Happened, in 20 cases:** pairs reached: 10
-- **Test:** `test_desk.py::test_only_possible_combinations_are_reached`, passed
-
-## 6. Nobody approves
-
-- **Done:** The drill was requested. The clock moved to one minute before the approval deadline, then to the deadline, and the owner approved.
-- **Expected:** Pending, then Expired, and the approval is refused: approval timed out.
-- **Happened:** one minute before: Pending; at the deadline: Expired; answer to approve: R-1 is Expired (approval timed out), so it cannot be approved.
-- **Test:** `test_deadlines.py::test_approval_times_out_at_the_deadline`, passed
-
-## 7. Nobody collects
-
-- **Done:** The request was approved. The clock moved to the pickup deadline, then the owner entered the right code.
-- **Expected:** The handover is refused, and the reason noted is: pickup missed.
-- **Happened:** answer to the code: R-1 is Expired (pickup missed), so it cannot be handed over.; reason noted: pickup missed
-- **Test:** `test_deadlines.py::test_pickup_missed_when_the_item_is_ready`, passed
-
-## 8. No answer for 48 hours
-
-- **Done:** The borrower said the drill is back. The clock moved to one minute before 48 hours, then to 48 hours.
-- **Expected:** Return claimed, then Disputed, and the item is Missing.
-- **Happened:** one minute before: loan Return claimed, item In service; at 48 hours: loan Disputed, item Missing
-- **Test:** `test_deadlines.py::test_no_answer_for_48_hours_disputes_the_return`, passed
-
-## 9. Random steps
-
-- **Done:** 200 runs of 200 random commands, with random waits between them.
-- **Expected:** Never two open loans, and never an impossible pair of item and loan.
-- **Happened, in 200 cases:** steps: 40,000; steps refused: 39,174; steps with two open loans: 0; impossible pairs: 0
-- **Test:** `test_deadlines.py::test_random_steps_never_break_a_rule`, passed
-
-## 10. The sessions of the page
+## 9. The session of the page
 
 - **Done:** The lines that the page shows after > were typed into the real program, started with --demo.
 - **Expected:** Every printed line is as on the page, and no line differs.
-- **Happened, session-1:** lines typed: 14; lines printed as on the page: 30; lines that differ: 0
-- **Happened, session-2:** lines typed: 8; lines printed as on the page: 13; lines that differ: 0
+- **Happened, session-1:** lines typed: 19; lines printed as on the page: 40; lines that differ: 0
 - **Test:** `test_session.py::test_the_session_on_the_page`, passed
 
-## 11. At least one hour
+## 10. At least one hour
 
 - **Done:** A booking of 59 minutes was asked for, and one of an hour, for later and for now.
-- **Expected:** 59 minutes are refused and leave nothing behind. An hour is accepted.
-- **Happened, 59-False:** refused: A booking lasts at least one hour., A booking lasts at least one hour.
-- **Happened, 60-True:** Book for later: Pending; Borrow now: Confirmed
-- **Test:** `test_desk.py::test_a_booking_lasts_at_least_one_hour`, passed
+- **Expected:** 59 minutes are refused, and an hour is accepted.
+- **Happened:** 59 minutes, for later and for now: refused; an hour for later: Pending; an hour from now: Confirmed
+- **Test:** `test_calendar.py::test_a_booking_lasts_at_least_one_hour`, passed
