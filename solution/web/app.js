@@ -1,0 +1,1081 @@
+import { el, p, h, link, wall, show, span, ago, zoneName, icon, chip, itemChips, facts, box, strong, list, empty, head, msg,
+  steps, field } from "./parts.js";
+import { month, longDay, plus, dayParts, dayWord, bar, legend } from "./calendar.js";
+
+// --- talking to the server -------------------------------------------------------------
+
+class Refusal extends Error {
+  constructor(answer, status) { super(answer.refused ?? answer.detail); this.nextFree = answer.next_free; this.status = status; }
+}
+
+async function call(method, path, body, key) {
+  const headers = { "Content-Type": "application/json" };
+  if (key) headers["Idempotency-Key"] = key;
+  const response = await fetch(path, {
+    method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+  if (response.status >= 500) throw new Error("The server did not decide.");
+  const answer = response.status === 204 ? null : await response.json();
+  if (response.status === 401 && me) { me = null; go("explore", "You are signed out.", "info", answer.refused); }
+  if (!response.ok) throw new Refusal(answer, response.status);
+  for (const one of [answer].flat()) if (one?.now) one.came = Date.now();      // so that nowAt can add the time since then
+  return answer;
+}
+
+const get = path => call("GET", path);
+
+const unanswered = new Map();       // what was asked -> its request key, until an answer arrives
+
+async function change(method, path, body) {
+  const asked = JSON.stringify([method, path, body]);
+  const key = unanswered.get(asked) ?? crypto.randomUUID();
+  unanswered.set(asked, key);
+  for (let wait = 500; ; wait *= 2) {
+    try {
+      const answer = await call(method, path, body, key);
+      unanswered.delete(asked);                 // yes: this intention is finished
+      return answer;
+    } catch (problem) {
+      if (problem instanceof Refusal) unanswered.delete(asked);         // no is an answer too
+      if (problem instanceof Refusal || wait > 2000) throw problem;
+      await new Promise(done => setTimeout(done, wait));                // no answer: same key again
+    }
+  }
+}
+
+// --- forms, steps and messages ------------------------------------------------------------
+
+const optional = { required: false };
+const when = { type: "datetime-local" };
+
+// What stands in bold above a refusal, by the words of the button. The server's sentence follows, unchanged.
+const NOT = { "Send request": "Not sent.", "Borrow now": "Not borrowed.", "Sign in": "Not signed in.",
+  "Create account": "No account was made.", "Approve": "Not approved.", "Decline": "Not declined.",
+  "Hand over": "Not handed over.", "Search": "Not searched.", "Available now": "Not searched.",
+  "Withdraw request": "Not withdrawn.", "Cancel reservation": "Not cancelled.", "Add window": "Not added.",
+  "Block period": "Not blocked.", "Send to maintenance": "Not sent to maintenance.", "Mark as repaired": "Not saved.",
+  "Retire item": "Not retired.", "Beyond repair: retire": "Not retired.", "List item": "Not listed.", "Save changes": "Not saved.",
+  "It is back": "Not saved.", "I found it: it is back": "Not saved.", "Acknowledge the return": "Not acknowledged.",
+  "Mark as found": "Not saved.", "Confirm the loss": "Not confirmed.", "Pass: release it": "Not saved.",
+  "Fail: send to maintenance": "Not saved.", "Send damage report": "Not sent.", "Report it missing": "Not sent.",
+  "Send": "Not sent.", "Sign out": "Not signed out." };
+
+// buttons: a text, or several [text, class, value, type]. The value of the pressed one is the third thing that send gets.
+// Enter in a field presses the first one, but never one of the type "button". A link such as "Discard" can stand among them.
+function form(buttons, send, ...fields) {
+  const made = (typeof buttons === "string" ? [[buttons]] : buttons).map(one => {
+    if (one instanceof Element) return one;
+    const [text, cls = "btn", value, type = "submit"] = one;
+    return el("button", { class: cls, value, type, onclick: type === "button" ? event => at.reportValidity() && press(event.currentTarget) : null }, text);
+  });
+  const press = async pressed => {
+    const values = Object.fromEntries(new FormData(at));
+    for (const wrong of at.querySelectorAll(".invalid")) mark(wrong);
+    for (const button of made) button.disabled = true;
+    await attempt(() => send(values, at, pressed.value).catch(problem => {
+      if (problem.status === 422) mark(fieldOf(at, problem.message), problem.message);
+      throw problem;
+    }), NOT[pressed.textContent]);
+    for (const button of made) button.disabled = false;
+  };
+  const at = el("form", { class: "stack", onsubmit: event => {
+    event.preventDefault();
+    const pressed = event.submitter ?? made[0];
+    if (pressed.type === "submit") press(pressed);
+  } }, ...fields, el("div", { class: "actions" }, ...made));
+  return at;
+}
+
+// A 422 begins with the name of the field: "time_zone: There is no such zone." A line of a list has its number there.
+function fieldOf(form, sentence) {
+  const name = sentence.split(":")[0];
+  return form.elements.namedItem(/^\d+$/.test(name) ? "accessories" : name)?.closest("label.f");
+}
+
+// Marks a field as wrong, with the words of the server behind its name. Without a sentence it is good again.
+function mark(label, sentence) {
+  if (!label) return;
+  label.classList.toggle("invalid", !!sentence);
+  label.querySelector(".fieldmsg")?.remove();
+  label.querySelector("input, select, textarea").setAttribute("aria-invalid", !!sentence);
+  if (sentence) label.append(el("small", { class: "fieldmsg" }, sentence.replace(/^\w+: /, "")));
+}
+
+// A button for one step that needs nothing more than a press.
+// question: what ask() asks first. Its red button has the words of this one, if the question gives no others.
+// done(answer): what say() says then.
+const step = (text, path, { method = "POST", cls = "sec", question, done = stands } = {}) =>
+  el("button", { type: "button", class: `btn ${cls}`, onclick: async event => {
+    const button = event.currentTarget;
+    if (question && !await ask(...question, text)) return;
+    button.disabled = true;
+    await attempt(async () => {
+      const now = await change(method, path);
+      await draw();
+      say(...done(now));
+    }, NOT[text]);
+    button.disabled = false;
+  } }, text);
+
+const stands = now => [now.id ? `${now.id} is ${now.state}${now.reason ? `: ${now.reason}` : ""}.` : `${now.code} is ${standing(now)}.`];
+
+// Asks before something that cannot be undone. The focus is on the harmless button, and Escape presses it too.
+// The browser keeps the keyboard inside, and gives the focus back at the end.
+function ask(title, text, keep, go) {
+  const answer = (words, value, cls) => el("button", { type: "button", class: `btn ${cls}`, onclick: () => dialog.close(value) }, words);
+  const dialog = el("dialog", { role: "alertdialog", "aria-labelledby": "asked", "aria-describedby": "asked-more" },
+    el("h2", { id: "asked" }, title), el("p", { id: "asked-more" }, text),
+    el("div", { class: "actions" }, answer(keep, "", "sec"), answer(go, "yes", "danger solid")));
+  document.body.append(dialog);
+  dialog.showModal();                           // the focus goes to the first button
+  return new Promise(done => dialog.addEventListener("close", () => {
+    dialog.remove();
+    done(dialog.returnValue === "yes");
+  }));
+}
+
+// A checkbox that is sent at once. After an answer the screen is drawn again, so it shows what the server says.
+const toggle = (text, hint, on, pathOn, pathOff) => el("div", {}, field("", text, { type: "checkbox", checked: on, onchange: async event => {
+  const place = event.currentTarget, wanted = place.checked;
+  place.disabled = true;
+  await attempt(async () => {
+    await change("POST", wanted ? pathOn : pathOff);
+    await draw();
+    say("Saved.", "ok", `${text}: ${wanted ? "on" : "off"}.`);
+  }, "Not saved.");
+  place.checked = on;                           // only seen after a failure: else this checkbox is gone
+  place.disabled = false;
+} }), el("p", { class: "small" }, hint));
+
+// The one message of the page. kind is ok, info, warn or bad. Without a title there is none.
+function say(title = "", kind = "ok", ...more) {
+  const place = document.getElementById("message"), message = title && msg(kind, title, ...more);
+  place.replaceChildren(...(title ? [message] : []));
+  if (title) place.scrollIntoView({ block: "nearest" });        // on a phone the press was far below it
+  return message;
+}
+
+// Does one thing that can be refused, and says how it ended. no is the bold line of a refusal.
+// A problem with a no of its own comes after a first part that was done, such as a new account.
+async function attempt(work, no = "Not done.") {
+  say();
+  let waiting;
+  const slow = setTimeout(() => waiting = say("Still waiting for an answer.", "info"), 3000);
+  try { await work(); }
+  catch (problem) {
+    if (problem instanceof Refusal) say(problem.no ?? no, "bad", problem.message);
+    else if (problem.no) say(problem.no, "warn", "No answer came. Sign in with your email and your password.");
+    else say("No answer.", "warn", "Your request may have arrived. Press again: it will not be done twice.");
+  } finally { clearTimeout(slow); }
+  if (waiting?.isConnected) say();
+  const place = document.getElementById("message");
+  if (place.hasChildNodes()) place.focus({ preventScroll: true });       // the pressed button may be gone
+}
+
+// The moment that is valid for an item now. The page may have been open for a while, except in the demo, whose clock stands still.
+const nowAt = item => demo ? Date.parse(item.now ?? demo.now)
+  : item.now ? Date.parse(item.now) + Date.now() - item.came : Date.now();
+
+// A moment as the clock beside the item shows it: 2027-01-08T10:00
+const clock = (moment, item) => new Date(moment).toLocaleString("sv-SE", { timeZone: item.time_zone }).replace(" ", "T").slice(0, 16);
+
+// --- the ten screens -------------------------------------------------------------------------
+
+const CATEGORIES = ["Power tools", "Camping and outdoor gear", "Photography", "Electronic test instruments",
+  "Gardening", "Sports", "Hobby or maker equipment"];
+
+function standing(item) {
+  if (item.state !== "In service") return item.state;
+  return (item.on_loan ? "On loan" : "In service and ready") + (item.paused ? ", paused" : "");
+}
+
+// One line of Explore.
+// "Borrow now" stands only in the list of "Available now". In any other list nobody asked if the item is free.
+const itemRow = (item, free) => el("li", {}, el("div", { class: "title" }, h(2, link(`item/${item.code}`, item.name)), ...itemChips(item)),
+  el("p", { class: "muted small" }, `${item.category} · ${item.general_area} · `, el("span", { class: "code" }, item.code)),
+  free && item.borrow_now && item.ready && item.open_to_requests && !item.mine
+    && el("div", { class: "actions" }, forItem(`reserve/${item.code}/now`, "Borrow now", item, "sec")));
+
+// The same words stand in every row, so a screen reader also hears which item is meant.
+const forItem = (to, text, item, cls) => link(to, [text, el("span", { class: "sr" }, ` ${item.name}`)], `btn ${cls}`);
+
+async function explore() {
+  const results = el("div"), words = el("span", {}), narrow = matchMedia("(max-width: 900px)").matches;
+  let asked = {};                               // what the list on the screen was asked for
+  const time = ({ available_now, start, end }) => available_now ? `ready now and free ${end ? `until ${show(end)}` : "for the next hour"}`
+    : start && `free ${span(start, end)}`;
+
+  async function find(values) {
+    const items = await get("/api/items?" + new URLSearchParams(Object.entries(values).filter(([, v]) => v)));
+    const { name, category, area } = asked = values, times = time(asked);
+    results.replaceChildren(
+      head("Explore", times ? `Items that are ${times}. Times are on the clock of each item.` : "The items near you come first.",
+        ...(values.available_now ? [again("Show all items", "sec", "available_now", "end")] : [])),
+      items.length ? list(items.map(item => itemRow(item, values.available_now))) : empty("Nothing fits", ["No item", name && `named "${name}"`, category && `in ${category}`,
+        area && `in ${area}`, times ? `is ${times}.` : "is listed."].filter(Boolean).join(" "),
+        el("div", { class: "actions" }, area && again("Search all areas", "", "area"),
+          times && again("Search at any time", area ? "sec" : "", "available_now", "start", "end"),
+          !area && !times && again("Show all items", "", "name", "category"))));
+    words.replaceChildren(el("b", {}, times ? times[0].toUpperCase() + times.slice(1) : "Any time"),
+      el("span", { class: "small" }, [name, category, area].filter(Boolean).join(", ") || "All items"));
+  }
+
+  // A search that somebody asked for. Without an answer the list stays, and the form keeps what was typed.
+  async function search(values) {
+    try { await find(values); }
+    catch (problem) {
+      if (problem instanceof Refusal) throw problem;
+      return say("The search did not finish.", "warn", "Your search is kept. The list below is from before. ",
+        el("button", { type: "button", class: "btn sec", onclick: () => attempt(() => search(values)) }, "Try again"));
+    }
+    if (matchMedia("(max-width: 900px)").matches) box.open = false;
+    results.querySelector("h1").focus();        // the pressed button may be folded away
+  }
+
+  // The same search without some of its fields.
+  const again = (text, cls, ...without) => el("button", { type: "button", class: `btn ${cls}`, onclick: () => {
+    const rest = { ...asked };
+    for (const name of without) {
+      delete rest[name];
+      if (fields.elements[name]) fields.elements[name].value = "";
+    }
+    return attempt(() => search(rest), "Not searched.");
+  } }, text);
+
+  const fields = form([["Search"], ["Available now", "btn sec", "true"]], (values, at, now) => {
+    if (now) { delete values.start; at.elements.start.value = ""; }     // the pickup is now
+    return search({ ...values, available_now: now });
+  }, field("name", "Name", optional), field("category", "Category", { options: ["", ...CATEGORIES] }),
+  field("area", "Area", optional), field("start", "Pickup", { ...when, ...optional }), field("end", "Return", { ...when, ...optional }));
+  const box = el("details", { class: "search", open: !narrow },
+    el("summary", {}, words, el("span", { class: "btn sec" }, "Change")), fields);
+  await find({});
+  return [box, results];
+}
+
+// --- one item, and booking it ---
+
+const under = (item, ...first) => [...first, " · ", item.general_area, " · ", el("span", { class: "code" }, item.code)];
+
+const closed = item => item.paused ? "The owner paused this item. It takes no new requests."
+  : item.state === "Maintenance" ? "It is in maintenance. It takes no new requests until it is repaired."
+  : item.state === "Missing" ? "It is missing. It takes no new requests until it is found."
+  : item.state === "Retired" ? "It is retired, so nobody can borrow it any more."
+  : "It has an open damage report. It takes no new requests until that is settled.";
+
+const neverOpen = item => !item.calendar.some(row => row.what === "open")
+  && "The owner has not opened any time yet, so nobody can borrow it.";
+
+// The box beside the calendar where nothing can be asked for: for the owner, or for everybody while no requests are taken.
+const itemBox = (item, ...more) => item.mine
+  ? strong("This is your item", p("You can't borrow your own equipment."), link(`manage/${item.code}`, "Manage", "btn wide"),
+      link(`pickup/${item.code}`, "Pickup and return", "btn sec wide"), ...more)
+  : strong("Borrow it", p(closed(item)), link("explore", "Find another item", "btn sec wide"), ...more);
+
+async function itemDetails(code) {
+  const item = await get(`/api/items/${code}`);
+  const reserve = link(`reserve/${code}`, "Reserve", "btn wide"), history = link(`activity/${code}`, "History", "btn sec wide");
+  const own = (item.loan || item.reservations.length > 0) && !item.mine && link(`pickup/${code}`, "Pickup and return", "btn sec wide");
+  const calendar = month(item, day => { calendar.show(day); reserve.href = `#/reserve/${code}/${day}`; });
+  const confirmed = item.reservations.find(r => r.pickup_address);
+  return [head(item.name, under(item, item.category), ...itemChips(item)),
+    el("div", { class: "cols" }, calendar.element, el("aside", { class: "stack" },
+      item.mine || !item.open_to_requests ? itemBox(item, own, history)
+        : strong("Borrow it", p(neverOpen(item) || "Pick a day in the calendar, then choose your times."), reserve, own, history),
+      facts([["Accessories", item.accessories.join(", ")], ["Condition", item.condition_notes], ["Area", item.general_area],
+        ["Owner", item.mine ? "You" : item.owner.name], ["About the owner", !item.mine && item.owner.profile],
+        ["Pickup address", item.pickup_address ?? confirmed?.pickup_address
+          ?? item.loan?.pickup_address ?? (item.state !== "Retired" && "Shown after your reservation is confirmed")],
+        ["Borrow now", item.state !== "Retired" && (item.borrow_now ? "On" : item.mine && "Off")],
+        ["Next free hour", item.next_free && span(item.next_free.start, item.next_free.end)]]))),
+    el("section", {}, h(2, "About this item"), p(item.description))];
+}
+
+// The place in a form that says whether a chosen time is free. period() gives [start, end], or nothing while a time is missing. No start means now.
+// It only informs: the desk decides when the request arrives (BR-14).
+function freeOrNot(code, period, use) {
+  const place = el("div", { class: "stack", role: "status" });
+  let timer, asked = 0;
+  const next = free => el("button", { type: "button", class: "btn sec wide", onclick: () => use(free) }, `Use ${span(free.start, free.end)}`);
+  const tell = free => place.replaceChildren(msg("bad", "That time is not free.", free
+    ? `The next free time is ${span(free.start, free.end)}.` : "No later time of that length is free."), ...(free ? [next(free)] : []));
+  const ask = async () => {
+    const [start, end] = period() ?? [], turn = ++asked;
+    if (!end) return;
+    let show;
+    try {
+      const { free, next_free } = await get(`/api/items/${code}/free?` + new URLSearchParams(start ? { start, end } : { end }));
+      show = () => free ? place.replaceChildren(msg("ok", "Free for this whole time.")) : tell(next_free);
+    } catch (problem) {
+      show = () => place.replaceChildren(p(problem instanceof Refusal ? problem.message
+        : "We could not check this time. You can send the request all the same."));
+    }
+    if (turn === asked) show();                 // not if a newer time was chosen in the meantime
+  };
+  const clear = () => { clearTimeout(timer); asked++; place.replaceChildren(); };
+  return { place, tell, clear,
+    soon() { clear(); timer = setTimeout(ask, 400); } };        // a held arrow key changes the time 30 times a second
+}
+
+// which is "now" (Borrow now stands first), a day that was chosen on the item's page, or nothing.
+async function reserve(code, which = "") {
+  const item = await get(`/api/items/${code}`), today = wall(item.now).slice(0, 10);
+  const top = head(`Reserve: ${item.name}`, under(item, `Owner: ${item.owner.name}`), ...itemChips(item));
+  if (item.mine || !item.open_to_requests) {
+    const calendar = month(item, day => calendar.show(day));
+    return [top, el("div", { class: "cols" }, calendar.element, el("aside", {}, itemBox(item)))];
+  }
+  const calendar = month(item, pick), chosen = /^\d{4}-\d\d-\d\d$/.test(which) && Date.parse(which) >= Date.parse(today);
+  let first = chosen ? which : calendar.first, last = first;
+
+  const title = h(2, ""), time = { type: "time" };
+  const several = field("several", "Borrow for several days", { type: "checkbox", onchange: () => days(first, first) });
+  const returnDay = field("last", "Return day", { type: "date", onchange: event => days(first, event.target.value || first, false) });
+  const [tick, back] = [several, returnDay].map(label => label.querySelector("input"));
+
+  // Shows the chosen days everywhere: in the calendar, in the heading and in the field, unless they were typed there.
+  function days(from, to, write = true) {
+    [first, last] = [from, to];
+    returnDay.hidden = back.disabled = !tick.checked;           // a disabled field is neither checked nor sent
+    if (write) [back.min, back.value] = [first, last];
+    calendar.show(first, last < first ? first : last);
+    title.textContent = last > first ? `${longDay(first)} to ${longDay(last)}` : longDay(first);
+    laterFree.soon();
+  }
+  function pick(day) {
+    if (tick.checked && first === last && day > first) days(first, day); else days(day, day);
+  }
+  // Takes over a free time that the server offered.
+  function use({ start, end }) {
+    [start, end] = [wall(start), wall(end)];
+    tick.checked = start.slice(0, 10) < end.slice(0, 10);
+    later.elements.start.value = start.slice(11);
+    later.elements.end.value = end.slice(11);
+    days(start.slice(0, 10), end.slice(0, 10));
+    later.elements.start.focus();
+  }
+
+  const send = (kind, period, answer, sent) => async () => {
+    const [start, end] = period();
+    answer.clear();
+    try {
+      const r = await change("POST", `/api/items/${code}/reservations`, kind === "Borrow now" ? { kind, end } : { kind, start, end });
+      go("borrowing", ...sent(r));
+    } catch (refusal) {
+      if (refusal.nextFree) answer.tell(refusal.nextFree);
+      throw refusal;
+    }
+  };
+
+  const laterPeriod = () => {
+    const { start, end } = later.elements;
+    return start.value && end.value && [`${first}T${start.value}`, `${last}T${end.value}`];
+  };
+  const laterFree = freeOrNot(code, laterPeriod, use);
+  const later = form([["Send request", "btn wide"]], send("Book for later", laterPeriod, laterFree, r => ["Request sent.", "ok",
+      `${r.id} is ${r.state}. ${item.owner.name} has until ${show(r.approval_deadline)} to answer. The time is not held until then.`]),
+    several, returnDay, el("div", { class: "fields pair", onchange: () => laterFree.soon() },
+      field("start", "Pickup time", time), field("end", "Return time", time)), laterFree.place);
+
+  const nowPeriod = () => {
+    const { day, end } = now.elements;
+    return day.value && end.value && [null, `${day.value}T${end.value}`];
+  };
+  const nowFree = freeOrNot(code, nowPeriod, use);
+  const now = form([["Borrow now", "btn wide"]], send("Borrow now", nowPeriod, nowFree, r => ["Confirmed. The item is held for you.", "ok",
+      `${r.id} is ${r.state}. Collect it by ${show(r.pickup_deadline)}.`]),
+    el("div", { class: "fields pair", onchange: () => nowFree.soon() },
+      field("day", "Return day", { type: "date", value: today, min: today }), field("end", "Return time", time)), nowFree.place);
+
+  const nowFirst = which === "now" && item.borrow_now;
+  const closedYet = neverOpen(item);
+  const boxes = [(nowFirst ? box : strong)(null, title, closedYet && p(closedYet), later,
+    el("p", { class: "small" }, "The owner answers within 24 hours, and before the start. The time is not held until then."))];
+  if (item.borrow_now) boxes[nowFirst ? "unshift" : "push"]((nowFirst ? strong : box)("Borrow now", ...(item.ready
+    ? [facts([["Starts", "Now"], ["Collect it", "Within 30 minutes"]]), p("It is confirmed at once. The owner does not have to answer."), now]
+    : [p(`It is not ready now: it is ${item.on_loan ? "on loan" : item.state}. You can still send a request for a later time.`)])));
+  days(first, first);
+  return [top, el("div", { class: "cols" }, calendar.element, el("aside", { class: "stack" }, ...boxes))];
+}
+
+// --- what I borrow, and who asks for my things ---
+
+const CLOCKS = "Times are on the clock of each item.";
+const clockOf = time => show(time).split(", ").pop();           // "5:00 PM", where the day is known already
+const until = (time, item) => `${show(time)} (in ${ago(nowAt(item), time)})`;
+
+// Either side may cancel a confirmed reservation. Both are told by the desk.
+const cancel = r => step("Cancel reservation", `/api/items/${r.item}/reservations/${r.id}/cancel`, { cls: "danger",
+  question: r.mine
+    ? ["Cancel this reservation?", `${r.item_name}, ${span(r.start, r.end)}. The time opens to others at once. You can't undo this.`, "Keep reservation"]
+    : [`Cancel ${r.borrower}'s reservation?`, `${span(r.start, r.end)}. ${r.borrower} is told at once. You can't undo this.`, "Keep reservation"],
+  done: () => ["Cancelled.", "ok", `${r.id} is Cancelled. ${r.mine ? "The owner" : r.borrower} is told.`] });
+
+// The first line of a row under My borrowing.
+const rowTitle = (record, ...chips) => el("div", { class: "title" }, h(3, link(`item/${record.item}`, record.item_name)),
+  el("span", { class: "code" }, `${record.item} · ${record.id}`), ...chips);
+
+const withdraw = r => step("Withdraw request", `/api/items/${r.item}/reservations/${r.id}/withdraw`, { cls: "danger",
+  done: () => ["Withdrawn.", "ok", `${r.id} is Cancelled. The owner is told.`] });
+
+// The warning of an item names the reservation that it is about.
+const atRisk = (item, r) => item.warning?.startsWith(`${r.id} `)
+  && `${item.warning} If it is not ready by ${show(r.pickup_deadline)}, the reservation is cancelled.`;
+
+// One reservation of my own.
+function reservationRow(r, item) {
+  if (r.state === "Pending") return el("li", {}, rowTitle(r, chip(r.state)),
+    facts([["For", span(r.start, r.end)], ["Owner answers by", until(r.approval_deadline, item)],
+      ["Held", "No. The time is not held until it is confirmed"]]),
+    el("div", { class: "actions" }, withdraw(r)));
+  const risk = atRisk(item, r);
+  return el("li", {}, rowTitle(r, chip(r.state)),
+    risk && msg("warn", "This pickup is at risk.", risk),
+    facts([["Pickup", `${show(r.start)}. Collect it by ${clockOf(r.pickup_deadline)}`], ["Return", show(r.end)],
+      ["Pickup code", r.pickup_code && el("span", { class: "bigcode" }, r.pickup_code)], ["Address", r.pickup_address]]),
+    el("div", { class: "actions" }, risk && link("explore", "Find another item", "btn"),
+      link(`pickup/${r.item}`, "Pickup and return", risk ? "btn sec" : "btn"), cancel(r)));
+}
+
+function loanRow(loan, item) {
+  return el("li", {}, rowTitle(loan, chip(loan.overdue ? "Overdue" : loan.state), loan.overdue && loan.state !== "Active" && chip(loan.state),
+      item.state === "Missing" && loan.state !== "Disputed" && chip("Missing")),
+    loan.overdue && loan.state === "Active" && msg("bad", "Return it now.", "It stays your responsibility until the owner confirms the return."),
+    facts([loan.overdue ? ["Was due", show(loan.due_at)] : ["Due back", loan.state === "Active" ? until(loan.due_at, item) : show(loan.due_at)],
+      ["Late by", loan.overdue && ago(loan.due_at, nowAt(item))],
+      ["Owner answers by", loan.state === "Return claimed" && until(loan.answer_by, item)],
+      ["Bring it to", loan.state === "Active" && loan.pickup_address],
+      ["Next", loan.state === "Disputed" && "An operator settles the return"]]),
+    el("div", { class: "actions" }, link(`pickup/${loan.item}`, "Pickup and return", "btn")));
+}
+
+async function borrowing() {
+  const items = await get("/api/borrowing");
+  const booked = state => items.flatMap(item => item.reservations.filter(r => r.state === state).map(r => [r, item]))
+    .sort(([a], [b]) => Date.parse(a.start) - Date.parse(b.start)).map(([r, item]) => reservationRow(r, item));
+  const next = [...items.filter(item => item.loan).map(item => loanRow(item.loan, item)), ...booked("Confirmed")], waiting = booked("Pending");
+  return [head("My borrowing", items.length > 0 && CLOCKS, link("explore", "Explore", "btn sec")),
+    !items.length && empty("Nothing is open", "Find a drill, tent or camera that is free when you need it.", link("explore", "Explore equipment", "btn")),
+    next.length > 0 && el("section", {}, h(2, "Next up"), list(next)),
+    waiting.length > 0 && el("section", {}, h(2, "Waiting for an answer"), list(waiting))];
+}
+
+let waiting = [];                               // the requests that the owner read last
+
+// Confirming one request declines every other one that is less than 30 minutes away: the time that the inspection needs.
+const HALF_HOUR = 30 * 60_000;
+const tooClose = (a, b) => a.id !== b.id && a.item === b.item
+  && Date.parse(a.start) < Date.parse(b.end) + HALF_HOUR && Date.parse(b.start) < Date.parse(a.end) + HALF_HOUR;
+
+const names = requests => new Intl.ListFormat("en-US").format(requests.map(r => r.borrower));
+
+function requestRow(r, all) {
+  const at = `/api/items/${r.item}/reservations/${r.id}`, near = all.filter(other => tooClose(r, other));
+  // The desk answers a request whose time has gone with "Declined". For the owner that is a no.
+  const approved = now => {
+    if (now.state !== "Confirmed") return ["Not approved.", "bad", `That time is no longer free. ${stands(now)}`];
+    const declined = near.filter(other => !waiting.some(left => left.id === other.id && left.item === other.item));
+    return ["Approved.", "ok", `${r.id} is Confirmed. ${r.borrower} has it from ${span(r.start, r.end)}.${
+      declined.length ? ` Too close to it, so declined: ${names(declined)}.` : ""}`];
+  };
+  return el("li", {}, el("div", { class: "row" }, el("div", { class: "title" }, h(2, r.borrower), chip(r.state)),
+      el("p", { class: "small muted" }, "Answer by ", el("b", {}, until(r.approval_deadline, {})))),
+    el("p", {}, link(`item/${r.item}`, r.item_name), " ", el("span", { class: "code" }, `${r.item} · ${r.id}`), el("br"), span(r.start, r.end)),
+    near.length > 0 && el("p", { class: "small" }, `Is close to the request of ${names(near)}. Approving one may decline the other.`),
+    el("div", { class: "actions" }, step("Approve", `${at}/approve`, { cls: "", done: approved }),
+      step("Decline", `${at}/decline`, { done: () => ["Declined.", "info", `${r.id} is Declined. ${r.borrower} is told.`] })));
+}
+
+async function requests() {
+  waiting = await get("/api/requests");
+  return [head("Incoming requests", `A request holds no time until you approve it. ${CLOCKS}`),
+    waiting.length ? list(waiting.map(r => requestRow(r, waiting)))
+      : empty("Nobody is waiting for an answer", "New requests for your items appear here and in Notifications.",
+          link("equipment", "My equipment", "btn sec"))];
+}
+
+const warning = item => item.warning && msg("warn", item.warning);
+
+// --- my own things ---
+
+const OUT = ["Maintenance", "Missing", "Retired"];              // in these states nobody can have it, whatever its windows say
+
+// Seven days from today, one bar for each.
+function strip(item) {
+  const now = clock(nowAt(item), item), today = now.slice(0, 10), rows = OUT.includes(item.state) ? [] : item.calendar;
+  return el("ul", { class: "strip" }, [0, 1, 2, 3, 4, 5, 6].map(n => {
+    const day = plus(today, n), parts = dayParts(rows, day, now);
+    return el("li", {}, el("span", { class: "wd" }, longDay(day).slice(0, 3)), el("span", { class: "wd" }, String(+day.slice(8))),
+      bar(parts), el("span", { class: "sr" }, dayWord(parts)));
+  }));
+}
+
+function equipmentRow(item) {
+  const [to, text, cls] = item.state === "Retired" ? ["activity", "History", "sec"] : item.state === "Awaiting inspection" ? ["pickup", "Inspect", ""]
+    : item.on_loan || item.state === "Missing" ? ["pickup", "Pickup and return", ""] : ["manage", "Manage", "sec"];
+  const note = [item.paused && "Takes no new requests. Confirmed ones are kept.", item.borrow_now && item.open_to_requests && "Borrow now is on.",
+    !item.calendar.some(row => row.what === "open") && !OUT.includes(item.state) && "No time is open, so nobody can borrow it."];
+  return el("li", { class: "result" },
+    el("div", { class: "stack" }, el("div", { class: "title" }, h(2, link(`manage/${item.code}`, item.name)), ...itemChips({ ...item, mine: false }),
+        item.on_loan && item.state === "Missing" && chip("Missing"), el("span", { class: "code" }, item.code)),
+      note.some(Boolean) && el("p", { class: "small" }, note.filter(Boolean).join(" ")), warning(item),
+      el("div", { class: "actions" }, forItem(`${to}/${item.code}`, text, item, cls))),
+    strip(item));
+}
+
+async function equipment() {
+  const items = await get("/api/equipment");
+  return [head("My equipment", items.length > 0 && "The bars show seven days, from today.", items.length > 0 && link("new", "List an item", "btn")),
+    ...(items.length ? [legend(), list(items.map(equipmentRow))]
+      : [empty("No items listed", "List one physical unit at a time. Three drills are three items.", link("new", "List an item", "btn"))])];
+}
+
+const notMine = item => [head(item.name), msg("info", "Only the owner can manage this item."), link(`item/${item.code}`, "Look at the item", "btn sec")];
+
+async function manage(code) {
+  const item = await get(`/api/items/${code}`), at = `/api/items/${code}`;
+  if (!item.mine) return notMine(item);
+  const top = head(`Manage: ${item.name}`, [item.category, " · ", el("span", { class: "code" }, code), ` · Pickup at ${item.pickup_address}`],
+    ...itemChips({ ...item, mine: false }), item.on_loan && item.state === "Missing" && chip("Missing"));
+  if (item.state === "Retired") return [top, el("div", { class: "narrow" },
+    box("Retired", p("Nobody can borrow it any more. Its history is kept."), link(`activity/${code}`, "History", "btn sec")))];
+
+  const calendar = month(item, day => calendar.show(day)), booked = item.reservations.filter(r => r.state === "Confirmed")
+    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  const free = !item.on_loan && ["In service", "Maintenance"].includes(item.state);      // only then can it be retired
+  const theirs = r => `${r.borrower}'s reservation of ${show(r.start)}`;
+
+  const retire = (text, keep) => step(text, `${at}/steps/retire`, { cls: "danger wide", question: [`Retire ${item.name}?`,
+    ["Retiring is permanent. It can never be lent again.", ...booked.map(r => `${theirs(r)} is cancelled.`),
+      "Pending requests are declined. The history is kept."].join(" "), keep, "Retire item"],
+    done: () => ["Retired.", "ok", `${code} is Retired. Its history is kept.`] });
+
+  const repair = item.state === "Maintenance" && strong("Repair", p("It takes no new requests now. After the repair you inspect it before it can be lent again."),
+    el("div", { class: "actions" }, step("Mark as repaired", `${at}/steps/repaired`, { cls: "",
+      done: now => ["Repaired.", "ok", `${stands(now)} `, link(`pickup/${code}`, "Inspect it"), " before it can be lent again."] })));
+
+  // What the state forbids is not offered. The reason stands in its place.
+  const why = item.on_loan ? "It is on loan. Get it back before you send it to maintenance or retire it."
+    : item.state === "Awaiting inspection" ? "It waits for your inspection. Inspect it before you send it to maintenance or retire it."
+    : item.state === "Missing" ? "It is missing. Mark it as found, or confirm the loss." : null;
+  const settings = strong("Settings",
+    toggle("Borrow now", "Members can take it at once when it is ready.", item.borrow_now, `${at}/steps/borrow-now-on`, `${at}/steps/borrow-now-off`),
+    toggle("Paused", "Stops new requests. Confirmed reservations stay.", item.paused, `${at}/steps/pause`, `${at}/steps/resume`),
+    link(`edit/${code}`, "Edit details", "btn sec wide"),
+    free && item.state === "In service" && step("Send to maintenance", `${at}/steps/maintenance`, { cls: "sec wide",
+      question: [`Send ${item.name} to maintenance?`, ["It takes no new requests, and pending requests are declined.",
+        ...booked.slice(0, 1).map(r => `${theirs(r)} stays, but is at risk.`)].join(" "), "Keep in service"],
+      done: now => ["Sent to maintenance.", "ok", ...stands(now)] }),
+    why && p(why),
+    link(`pickup/${code}`, why || booked.length ? "Pickup and return" : "Report damage or loss", "btn sec wide"),
+    free && (item.state === "Maintenance" ? retire("Beyond repair: retire", "Keep in maintenance") : retire("Retire item", "Keep item")));
+
+  return [top, warning(item), item.paused && msg("info", "This item is paused.", "It takes no new requests. Confirmed reservations stay."), repair,
+    el("div", { class: "cols" }, el("div", { class: "parts" }, calendar.element,
+      el("section", {}, h(2, "Booked"), booked.length ? list(booked.map(bookedRow)) : p("Nothing is confirmed.")),
+      availability(item)), el("aside", {}, settings))];
+}
+
+const bookedRow = r => el("li", { class: "row" }, el("div", { class: "title" }, el("b", {}, span(r.start, r.end)), r.borrower, chip(r.state),
+  el("span", { class: "code" }, r.id)), cancel(r));
+
+// The windows and blocks that are not over, and the two forms that add one.
+function availability(item) {
+  const at = `/api/items/${item.code}`;
+  const rows = item.calendar.filter(row => row.what !== "taken").map(row => el("li", { class: "row" },
+    el("div", {}, el("b", {}, row.what === "open" ? "Open" : "Owner keeps it"), el("br"), span(row.start, row.end)),
+    step(`Remove ${row.id}`, `${at}/calendar/${row.id}`, { method: "DELETE", done: () => ["Removed.", "ok", `${row.id} is gone.`] })));
+  const send = (path, done) => async values => {
+    await change("POST", at + path, values);
+    await draw();
+    say(...done(values));
+  };
+  const period = () => el("div", { class: "fields" }, field("start", "From", when), field("end", "To", when));
+
+  const lastDay = field("until", "Repeat until", { type: "date" }), last = lastDay.querySelector("input");
+  const weekly = on => lastDay.hidden = last.disabled = !on;            // a disabled field is neither checked nor sent
+  const repeat = field("repeat", "Repeat every week", { type: "checkbox", onchange: event => weekly(event.target.checked) });
+  weekly(false);
+  // The server takes a number of weeks: the first one, and one more for every full week until the last day.
+  const add = send("/windows", ({ weeks }) => ["Added.", "ok", weeks > 1 ? `${weeks} windows are open, one each week.` : "The window is open."]);
+  const open = form("Add window", ({ start, end, until }) => add({ start, end,
+    weeks: until ? 1 + Math.floor((Date.parse(until) - Date.parse(start.slice(0, 10))) / (7 * 864e5)) : 1 }), period(), repeat, lastDay);
+  open.elements.start.addEventListener("change", event => last.min = event.target.value.slice(0, 10));
+
+  return el("section", { class: "stack" }, h(2, "Availability"),
+    rows.length ? list(rows.slice(0, 5)) : p("No time is open, so nobody can borrow it."),
+    rows.length > 5 && el("details", {}, el("summary", {}, `Show ${rows.length - 5} more`), list(rows.slice(5))),
+    el("section", { class: "box stack" }, h(3, "Add an availability window"), p("The item can only be borrowed inside a window."), open),
+    el("section", { class: "box stack" }, h(3, "Block a period for yourself"),
+      form([["Block period", "btn sec"]], send("/blocks", () => ["Blocked.", "ok", "That time is yours."]), period())));
+}
+
+const lines = text => text.split("\n").map(line => line.trim()).filter(Boolean);
+
+// A new item, or with a code the details of one that is listed.
+async function listing(code) {
+  const item = code ? await get(`/api/items/${code}`) : { general_area: me.general_area };
+  if (code && !item.mine) return notMine(item);
+  const long = { maxlength: 2000 }, zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const save = async values => {
+    const { code: saved } = await change(code ? "PATCH" : "POST", code ? `/api/items/${code}` : "/api/items",
+      { ...values, accessories: lines(values.accessories) });
+    go(`manage/${saved}`, code ? "Saved." : "Listed.", "ok",
+      `${saved} is saved.${code ? "" : " Now add a window, so that others can borrow it."}`);
+  };
+  return [code ? head(`Edit: ${item.name}`, `${code}. The code never changes.`)
+      : head("List an item", "Each physical unit is listed on its own and gets its own code."),
+    el("div", { class: "form" }, form([[code ? "Save changes" : "List item"], link(code ? `manage/${code}` : "equipment", "Discard", "btn sec")], save,
+      field("name", "Name", { value: item.name, hint: "What a neighbor would search for" }),
+      el("div", { class: "fields" }, field("category", "Category", { options: CATEGORIES, value: item.category }),
+        field("general_area", "General area", { value: item.general_area, hint: "Shown in search" }),
+        code ? el("div", {}, facts([["Time zone", zoneName(item.time_zone)]]), el("p", { class: "small muted" }, "It stays, because the calendar was made in it."))
+          : field("time_zone", "Time zone", { value: zone, hint: "Where the item is, for example America/Detroit" }),
+        field("condition_notes", "Condition", { value: item.condition_notes, ...long })),
+      field("description", "Description", { value: item.description, area: true }),
+      field("accessories", "Accessories", { value: item.accessories?.join("\n"), area: true, ...optional, hint: "One part per line" }),
+      field("pickup_address", "Pickup address", { value: item.pickup_address,
+        hint: "Private. Shown only to a borrower, from the confirmation until the loan is closed." })))];
+}
+
+// --- pickup and return ---
+
+// An ending in words: "Expired: pickup missed", "Cancelled by owner", "Declined".
+const ending = ({ state, reason }) => !reason ? state
+  : reason.startsWith(state.toLowerCase()) ? reason[0].toUpperCase() + reason.slice(1) : `${state}: ${reason}`;
+
+// What ended last on this item for this person, as the past list has it. The history of the item knows the order.
+// The past list opens every item, so it is only asked for if there is something to find.
+async function lastEnded(code) {
+  const log = await get(`/api/items/${code}/activity`);
+  const last = log.find(e => /^[RL]-/.test(e.record) && e.what !== "freed the rest of its slot");      // said after its loan has ended
+  return last && (await get("/api/activity")).past.find(x => x.item === code && x.id === last.record);
+}
+
+// What is looked at when the item changes hands. A cleared box is sent as missing.
+const look = item => [item.accessories.length > 0 && el("fieldset", {}, el("legend", {}, "Accessories present (clear the box if missing)"),
+    item.accessories.map(name => field("present", name, { type: "checkbox", value: name, checked: true }))),
+  field("condition", "Condition", { area: true })];
+const looked = form => ({ condition: form.elements.condition.value,
+  without: [...form.querySelectorAll("[name=present]:not(:checked)")].map(box => box.value) });
+
+// Sends a form to a part of this item, draws the screen again and says what done(answer) says.
+const send = (path, make, done) => async (values, form, pressed) => {
+  const now = await change("POST", path, make(values, form, pressed));
+  await draw();
+  say(...done(now));
+};
+
+// The owner types the borrower's code. The item tells how often a wrong one was typed.
+function handover(item, r) {
+  const path = `/api/items/${item.code}/reservations/${r.id}/handover`;
+  const make = ({ code }, form) => ({ code: code.trim(), ...looked(form) });
+  const start = send(path, make, now => ["Handed over.", "ok", `${r.borrower} has it now. ${stands(now)}`]);
+  let tries = r.wrong_tries;
+  return form([["Hand over", "btn wide"]], (...pressed) => start(...pressed).catch(async refusal => {
+    const now = refusal instanceof Refusal && (await get(`/api/items/${item.code}`).catch(() => item)).reservations.find(one => one.id === r.id);
+    if (!now || now.wrong_tries === tries) throw refusal;       // it was refused for another reason
+    tries = now.wrong_tries;
+    const place = pressed[1].elements.code;
+    if (!tries) {
+      place.value = "";
+      return say("Five wrong tries. A new code was made.", "warn", `Ask ${r.borrower} to open this reservation again and show the new code.`);
+    }
+    mark(place.closest("label"), `${refusal.message} ${5 - tries} ${tries === 4 ? "try" : "tries"} left before a new code is made.`);
+    throw refusal;
+  }), field("code", "Pickup code", { class: "codein", inputmode: "numeric", autocomplete: "off", hint: `Ask ${r.borrower} to show it.` }),
+  el("p", { class: "small" }, "After five wrong codes the borrower gets a new one."), look(item));
+}
+
+// Only a press on a button decides. Enter would pass an item that nobody looked at.
+const inspection = item => form([["Pass: release it", "btn", "yes", "button"], ["Fail: send to maintenance", "btn danger", "", "button"]],
+  send(`/api/items/${item.code}/inspection`, (values, form, passed) => ({ ...looked(form), passed: !!passed }),
+    now => [now.state === "In service" ? "Passed." : "Sent to maintenance.", "ok", ...stands(now)]),
+  look(item), el("p", { class: "small" }, "Passing releases the item. Failing sends it to maintenance."));
+
+// A button that opens a form with one text, for a report or an account.
+const telling = (text, path, { hint, button = text, cls = "sec", done }) => el("details", {}, el("summary", { class: `btn ${cls}` }, text),
+  form([[button, cls === "danger" ? "btn danger solid" : "btn"]], send(path, values => values, done),
+    field("account", "Your account", { area: true, hint })));
+
+const nothingSaid = "Nothing yet.";
+
+// What both sides said about each open report, and how the settled ones ended.
+function accounts(item) {
+  const owner = item.mine ? "You" : item.owner.name, borrower = item.mine ? item.loan?.borrower ?? "The borrower" : "You";
+  const both = i => [[`${owner} said`, i.owner_account ?? nothingSaid],
+    [`${borrower} said`, i.borrower_account ?? ((item.loan || !item.mine) && nothingSaid)]];         // without a loan there is no borrower
+  return [...item.issues.map(i => box(item.mine && !item.loan && !i.borrower_account ? "Your report" : "Both accounts", facts([["Report", `${i.id}, ${i.type}`], ...both(i)]),
+      !(item.mine ? i.owner_account : i.borrower_account) && form("Send",
+        send(`/api/items/${item.code}/issues/${i.id}/account`, values => values, () => ["Saved.", "ok", "Your account cannot be changed any more."]),
+        field("account", "Your account", { area: true, hint: "Say what you saw and when. The other side can read it." })))),
+    item.settled_issues.length > 0 && el("details", { class: "box" }, el("summary", {}, `Settled reports (${item.settled_issues.length})`),
+      item.settled_issues.map(i => facts([["Report", `${i.id}, ${i.type}`], ...both(i), ["Outcome", `${i.outcome}, by ${doer(i.settled_by)}`]])))];
+}
+
+// The records beside the main box.
+const bookingFacts = (r, item) => facts([r.mine ? ["Owner", item.owner.name] : ["Borrower", r.borrower], ["Pickup", show(r.start)],
+  ["Collect by", clockOf(r.pickup_deadline)], ["Return", show(r.end)], ["Address", r.pickup_address]]);
+const loanFacts = (loan, item) => facts([loan.mine ? ["Owner", item.owner.name] : ["Borrower", loan.borrower],
+  ["Picked up", show(loan.picked_up_at)], ["Due back", show(loan.due_at)], ["Closed", loan.closed_at && show(loan.closed_at)],
+  ["Address", loan.pickup_address]]);
+const recorded = (check, item) => box(`Recorded ${check.moment}`, facts([["Condition", check.notes],
+  ["Accessories", check.accessories.join(", ") || "None"],
+  ["Not recorded", item.accessories.filter(name => !check.accessories.includes(name)).join(", ")]]));
+
+const actions = (...buttons) => el("div", { class: "actions reports" }, ...buttons);
+const notInTime = r => ["Expired", "Cancelled"].includes(r?.state);
+
+// The two functions below say what one side of a lending reads and can do now. Each returns
+// at: what steps() gets, or nothing. notes: the messages above. main: the box with the one next thing, and what follows it.
+// next is the first reservation if nothing is on loan. last is what ended last, if nothing is open at all.
+
+function forBorrower(item, next, last, now) {
+  const { loan, code } = item, owner = item.owner.name, lost = item.state === "Missing";
+  const claim = text => step(text, `/api/items/${code}/steps/claim`, { cls: "wide",
+    done: now => [`${owner} is asked to confirm it.`, "ok", ...stands(now)] });
+  const explore = (text, cls) => link("explore", text, cls), mine = cls => link("borrowing", "My borrowing", cls);
+
+  if (loan?.state === "Return claimed") return { at: [3, lost], notes: [msg("info", "Your part is done.")],
+    main: [strong("Waiting for the owner", p(`${owner} confirms the return or disagrees.`),
+      p("No answer by ", el("b", {}, show(loan.answer_by)), " sends it to an operator."))] };
+  if (loan) return { at: [2, loan.overdue || lost], main: [lost
+    ? strong("Marked Missing", p("The loan stays open until it is back or the loss is confirmed."), claim("I found it: it is back"))
+    : strong(loan.overdue ? "Return it now" : `Due ${show(loan.due_at)}`, p(loan.overdue
+      ? "It stays your responsibility until the owner confirms the return."
+      : `Take it back to ${owner} in person, then press the button.`), claim("It is back"))] };
+
+  if (next?.state === "Pending") return { at: [1], main: [strong("Waiting for an answer",
+    p(`${owner} has until ${show(next.approval_deadline)} to answer. The time is not held until then.`)), actions(withdraw(next))] };
+  if (next) {
+    const risk = atRisk(item, next), open = now >= Date.parse(next.start);
+    return { at: [1], notes: [risk ? msg("warn", "This pickup is at risk.", risk)
+        : open && msg("ok", "Pickup is open.", `Collect it before ${clockOf(next.pickup_deadline)}.`)],
+      main: [strong("Your pickup code", el("p", { class: "bigcode" }, next.pickup_code), p(risk
+          ? "Keep this code. You can use it if the item is ready in time."
+          : open ? `Show this code to ${owner}, who types it in. It works once.`
+          : `You can collect it from ${show(next.start)}. Show this code to ${owner} then.`)),
+        actions(risk && explore("Find another item", "btn"), cancel(next))] };
+  }
+
+  if (last.state === "Returned") return { at: [item.checks.some(c => c.loan === last.id && c.moment === "at return") ? 5 : 4],
+    main: [strong("Return acknowledged", p(`It is back with ${owner}. The loan is closed.`), actions(mine("btn"), explore("Explore", "btn sec")))] };
+  if (last.state === "Lost") return { at: [3, true],
+    main: [strong("This loan is closed as lost", p("The item is retired. The history is kept."), mine("btn"))] };
+  if (last.reason === "item not ready") return { at: [1, true], main: [strong(ending(last),
+    p(`It was not ready by ${show(last.pickup_deadline)}. This does not count as a missed pickup.`),
+    actions(link(`item/${code}`, "Book again", "btn"), explore("Find another item", "btn sec")))] };
+  return { at: [1, true], main: [strong(ending(last),
+    last.reason === "pickup missed" && p(`It was not collected by ${show(last.pickup_deadline)}. The time is free again.`),
+    actions(item.open_to_requests ? link(`reserve/${code}`, "Reserve again", "btn") : explore("Find another item", "btn"), mine("btn sec")))] };
+}
+
+function forOwner(item, next, last, now) {
+  const { loan, code, state } = item, at = `/api/items/${code}`, borrower = (loan ?? next)?.borrower, lost = state === "Missing";
+  const inspectNext = now => `${stands(now)} Inspect it before it can be lent again.`;
+  const back = cls => step("Acknowledge the return", `${at}/steps/acknowledge`, { cls, done: now => ["Return acknowledged.", "ok", inspectNext(now)] });
+  const found = () => step("Mark as found", `${at}/steps/found`, { cls: "", done: now => ["Marked as found.", "ok", inspectNext(now)] });
+  const loss = () => step("Confirm the loss", `${at}/steps/confirm-loss`, { cls: "danger", question: ["Confirm the loss?",
+    [loan ? `${borrower}'s loan closes as lost, and ${item.name} is retired.` : `${item.name} is retired.`,
+      ...item.reservations.filter(r => r.state === "Confirmed").map(r => `${r.borrower}'s reservation of ${show(r.start)} is cancelled.`),
+      "This is permanent. The history is kept."].join(" "), "Keep it as missing"],
+    done: () => ["Loss confirmed.", "ok", `${code} is Retired. Its history is kept.`] });
+
+  if (loan?.state === "Return claimed") return { at: [3, lost], main: [strong("Is it back?", p(`${borrower} says that it is.`),
+    actions(lost ? found() : back(""), telling("It is not back", `${at}/reports/dispute`, { cls: "danger", button: "Send",
+      hint: `Say what you checked and when. ${borrower} can read it. This marks the item Missing and sends the loan to an operator.`,
+      done: () => ["Sent.", "ok", "An operator will settle the return."] })),
+    // The desk confirms no loss while the borrower says that it is back.
+    p("Answer by ", el("b", {}, show(loan.answer_by)), ". After that an operator settles it."))] };
+  if (loan) return { at: [2, loan.overdue || lost], main: [lost
+    ? strong("Found, or lost for good?", p("The loan stays open. Finding it closes the loan as returned. Confirming the loss closes it as lost and retires the item."),
+        actions(found(), loss()))
+    : strong(loan.overdue ? "Not back yet" : `With ${borrower} until ${show(loan.due_at)}`, p(loan.overdue
+      ? `${borrower} stays responsible until you acknowledge the return or confirm a loss.`
+      : "When you have it in your hands, acknowledge the return."), back("wide"))] };
+
+  const open = next && now >= Date.parse(next.start), afterLoan = state === "Awaiting inspection" && toInspect(item);
+  const first = state === "Awaiting inspection" ? strong(open ? "Inspect it first" : "Inspect", inspection(item))
+    : state === "Maintenance" ? strong("In maintenance", p("It takes no new requests until it is repaired and has passed your inspection."),
+        link(`manage/${code}`, "Manage repair", "btn"))
+    : lost ? strong("Found, or lost for good?", p("It takes no requests until it is found."), actions(found(), loss()))
+    : state === "Retired" ? strong("Retired", p("Nobody can borrow it any more. Its history is kept."),
+        actions(link("equipment", "My equipment", "btn"), link(`activity/${code}`, "History", "btn sec")))
+    : next ? strong(`Hand over to ${borrower}`, handover(item, next))
+    : strong("Nothing is out", p("It is with you, in service."), link(`manage/${code}`, "Manage", "btn"));
+  return { at: afterLoan && !open ? [4] : next ? [1, !item.ready] : state === "In service" && notInTime(last) && [1, true],
+    notes: [next && item.ready && !open && msg("info", `Handover opens ${show(next.start)}.`, `The code works from then until ${clockOf(next.pickup_deadline)}.`)],
+    main: [first, next && actions(cancel(next)),
+      notInTime(last) && box(ending(last), p(`${last.id}: ${last.borrower}, ${span(last.start, last.end)}.`))] };
+}
+
+// The loan that the next inspection belongs to. After a repair, or if it was found in between, there is none.
+function toInspect(item) {
+  const newest = item.checks.findLast(check => check.loan);
+  return newest?.moment === "at pickup" && newest.loan;
+}
+
+async function pickup(code) {
+  const item = await get(`/api/items/${code}`), at = `/api/items/${code}`, { loan, mine, state } = item, now = nowAt(item);
+  PART_OF.pickup = mine ? "equipment" : "borrowing";
+  const booked = item.reservations.filter(r => !mine || r.state === "Confirmed").sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  const next = loan ? null : booked[0], last = loan || item.reservations.length ? null : await lastEnded(code);
+  if (!mine && !loan && !next && !last) return [head(item.name, el("span", { class: "code" }, code)),
+    msg("info", "You have no reservation or loan of this item."), link(`item/${code}`, "Look at the item", "btn sec")];
+
+  const side = loan?.state === "Disputed" ? { at: [3, true], notes: [disputed(item)], main: [strong("An operator will settle this",
+      p("The loan stays open until the operator can say whether it came back. Only the operator can settle it."))] }
+    : (mine ? forOwner : forBorrower)(item, next, last, now);
+
+  // A report that the state forbids is not offered. For the borrower it ends with the loan.
+  const justBack = mine && state === "Awaiting inspection" && toInspect(item);        // damage belongs to that loan
+  const told = () => ["Report sent.", "ok", loan ? `${mine ? loan.borrower : item.owner.name} is told.`
+    : justBack ? "The last borrower is told." : "It is written down."];
+  const damage = state !== "Retired" && (mine || loan) && telling("Report damage", `${at}/reports/damage`, { button: "Send damage report", done: told,
+    hint: loan ? "Say what you saw and when. The other side can read it. The inspection after the return decides what happens next."
+      : justBack ? "Say what you found and when. The last borrower can read it and answer."
+      : state === "In service" ? "Say what you found and when. This sends it to maintenance." : "Say what you found and when." });
+  const missing = !["Missing", "Retired"].includes(state) && (mine || loan?.state === "Active")
+    && telling("Report it missing", `${at}/reports/missing`, { cls: "danger", done: told,
+      hint: "Say where and when you last saw it. This marks the item Missing. It takes no new requests until it is found." });
+
+  const ended = mine && !notInTime(last) && last?.state !== "Lost" ? null : last;          // for the owner a returned loan is no news
+  const record = loan ?? next ?? ended, shown = loan ?? (last?.due_at ? last : null), booking = next ?? (last?.due_at ? null : last);
+  return [head(item.name, [el("span", { class: "role" }, mine ? "You are lending" : "You are borrowing"), " ", el("span", { class: "code" }, code),
+        ` · Times are ${zoneName(item.time_zone)}`],
+      record && chip(record.overdue ? "Overdue" : record.state), (!record || state !== "In service") && (mine || loan) && chip(state)),
+    side.at && steps(...side.at),
+    loan?.overdue && msg("bad", `Overdue by ${ago(loan.due_at, now)}.`, `It was due ${show(loan.due_at)}.`),
+    ...side.notes ?? [], mine && item.reservations.map(r => atRisk(item, r)).filter(Boolean).map(risk => msg("warn", "", risk))[0],
+    el("div", { class: "cols" },
+      el("div", { class: "stack" }, ...side.main, ...accounts(item), (damage || missing) && box("Something wrong?", actions(damage, missing)),
+        ...booked.filter(r => r !== next).map(r => box(`${r.state === "Pending" ? "Also asked for" : "Also reserved"}: ${r.id}`, bookingFacts(r, item),
+          actions(r.state === "Pending" ? withdraw(r) : cancel(r))))),
+      el("aside", { class: "stack" }, shown && box(`${loan ? "Loan" : "Last loan"} ${shown.id}`, loanFacts(shown, item)),
+        booking && box(`Reservation ${booking.id}`, bookingFacts(booking, item)),
+        ...item.checks.filter(check => shown && check.loan === shown.id).map(check => recorded(check, item))))];
+}
+
+// An unanswered return is disputed too. So the page never says that the owner disagrees: the accounts below tell.
+const disputed = item => msg("bad", "The return is disputed.", !item.issues.find(i => i.type === "dispute")?.owner_account
+  && `${item.mine ? "You" : "The owner"} did not answer within 48 hours.`);
+
+// --- what happened ---
+
+// Where a notification leads: to the place where something can be done about it.
+const leads = n => n.type === "Reservation requested" ? "requests" : /^(Reminder|Loan|Return|Issue|Pickup)/.test(n.type) ? `pickup/${n.item}` : `item/${n.item}`;
+
+const noticeRow = n => el("li", { "data-unread": !n.read }, el("div", { class: "title" }, h(2, link(leads(n), n.type)), !n.read && chip("Unread")),
+  p(n.text), el("p", { class: "small muted" }, show(n.sent_at)));
+
+async function notifications() {
+  const { unread: count, notifications: lines } = await get("/api/notifications"), more = el("div", { role: "status" });
+  unread = count;                               // the menu shows it as soon as this screen is drawn
+  // The list never changes by itself under the reader. In a list over several items a number alone is not enough.
+  const known = new Set(lines.map(n => `${n.item} ${n.id}`));
+  news = newest => {
+    if (more.firstChild || newest.every(n => n.read || known.has(`${n.item} ${n.id}`))) return;
+    more.append(msg("info", "More notifications have arrived.", el("button", { type: "button", class: "btn sec", onclick: () => draw(true) }, "Show them")));
+  };
+  return [head("Notifications", CLOCKS, count > 0 && el("button", { type: "button", class: "btn sec", onclick: () => attempt(async () => {
+      await call("POST", "/api/notifications/read", { up_to: lines[0].id });
+      await draw();
+      say("All marked as read.");
+    }) }, "Mark all as read")), more,
+    lines.length ? list(lines.map(noticeRow)) : empty("No notifications yet", "Requests, reminders and changes to your loans appear here.",
+      link("explore", "Explore equipment", "btn sec"))];
+}
+
+// One closed loan, or one reservation that ended without a loan.
+const pastRow = x => el("li", {}, el("div", { class: "row" }, el("div", { class: "title" }, h(3, link(`item/${x.item}`, x.item_name)), chip(x.state),
+    el("span", { class: "code" }, `${x.item} · ${x.id}`)), x.closed_at && el("p", { class: "small muted" }, `Closed ${show(x.closed_at)}`)),
+  p(x.due_at ? (x.mine ? "You borrowed it" : `You lent it to ${x.borrower}`)
+    : `${x.mine ? "You asked for it" : `${x.borrower} asked for it`}, ${span(x.start, x.end)}. ${ending(x)}`, "."));
+
+// Whoever acted. Deadlines pass by themselves, and the operator has no name here.
+const doer = who => who === "product" ? "ResourceHub" : who === "operator" ? "The operator" : who;
+
+const logRow = e => el("li", {}, el("time", {}, show(e.at)), el("p", {}, `${doer(e.who)} ${e.what} `,
+  el("span", { class: "code" }, e.record === e.item ? e.item : `${e.item} · ${e.record}`)));
+
+async function activity(code) {
+  const log = entries => el("ul", { class: "list log" }, entries.map(logRow));
+  if (code) {
+    const [item, entries] = await Promise.all([get(`/api/items/${code}`), get(`/api/items/${code}/activity`)]);
+    return [head(`History: ${item.name}`, `${code}. ${item.mine ? "Who did what, and when." : "Only the entries that you are part of."}`,
+        item.mine ? link(`manage/${code}`, "Manage", "btn sec") : link(`item/${code}`, "Item details", "btn sec")),
+      entries.length ? log(entries) : empty(item.mine ? "Nothing has happened yet" : "You have no part in the history of this item.")];
+  }
+  const { past, entries } = await get("/api/activity");
+  if (!entries.length) return [head("Activity"), empty("Nothing has happened yet", "Your lending and borrowing appears here.")];
+  return [head("Activity", `Entries are never edited or removed. ${CLOCKS}`),
+    past.length > 0 && el("section", {}, h(2, "Past lending and borrowing"), list(past.map(pastRow))),
+    el("section", {}, h(2, "Log"), log(entries))];
+}
+
+async function profile() {
+  const leave = el("button", { type: "button", class: "btn sec", onclick: () => attempt(async () => {
+    await call("DELETE", "/api/session");
+    me = null;
+    await draw(true);
+  }, NOT["Sign out"]) }, "Sign out");
+  return [head("Profile", "Others see your name, your area and your text, never your email."), el("div", { class: "form stack" },
+    facts([["Email", me.email]]), form([["Save changes"], leave], async values => {
+      me = await call("PATCH", "/api/me", values);
+      say("Changes saved.");
+    }, field("name", "Name", { value: me.name }), field("general_area", "General area", { value: me.general_area, hint: "Shown to others" }),
+    field("profile", "About you", { value: me.profile, area: true, ...optional })))];
+}
+
+function signIn() {
+  const enter = async values => {
+    me = await call("POST", "/api/session", { email: values.email, password: values.password });
+    unread = 0;
+    await draw(true);
+    bell();
+  };
+  const password = { type: "password", minlength: 8 };
+  return [el("div", { class: "narrow" }, head("Borrow equipment from neighbors", "Lend what you own, and find what you need, at no cost."),
+    demo && msg("info", "Demo accounts:", `${demo.accounts.join(", ")}. The password is demo-password.`),
+    el("div", { class: "two" },
+      strong("Sign in", form([["Sign in", "btn wide"]], enter,
+        field("email", "Email", { type: "email", autocomplete: "email" }),
+        field("password", "Password", { ...password, autocomplete: "current-password" }))),
+      box("New here?", form([["Create account", "btn sec wide"]],
+        async values => {
+          await call("POST", "/api/members", values);
+          await enter(values).catch(problem => { throw Object.assign(problem, { no: "Your account is made, but you are not signed in." }); });
+        },
+        field("name", "Name", { autocomplete: "name" }), field("email", "Email", { type: "email" }),
+        field("password", "Password", { ...password, hint: "At least 8 characters", autocomplete: "new-password" }),
+        field("general_area", "General area", { hint: "Shown to others, for example Ann Arbor, MI" })))))];
+}
+
+// --- which screen is on -----------------------------------------------------------------------
+
+const OF_ONE_ITEM = new Set(["item", "reserve", "manage", "edit", "pickup"]);       // they need a code after their name
+const SCREENS = { explore, item: itemDetails, reserve, borrowing, equipment, manage, new: listing, edit: listing, requests, pickup, notifications, activity, profile };
+const MENU = { explore: "Explore", borrowing: "My borrowing", equipment: "My equipment", requests: "Incoming requests",
+  notifications: "Notifications", activity: "Activity", profile: "Profile" };
+// Screens that the menu does not name. pickup is added when it is known on which side of the loan this person is.
+const PART_OF = { item: "explore", reserve: "explore", manage: "equipment", new: "equipment", edit: "equipment" };
+
+let me = null, demo = null, drawing = 0, unread = 0;
+let news = null;                                // while Notifications is open: looks whether a newer line has arrived
+
+let unknown = false;                            // did the first question of all, who this is, stay without an answer?
+let arriving = [];                              // what to say on the next screen
+
+function go(to, ...saying) {
+  arriving = saying;
+  if (location.hash === `#/${to}`) arrive(); else location.hash = `/${to}`;
+}
+
+function arrive() {
+  if (unknown) return start();                  // ask first who it is. Else a press on "ResourceHub" would open the sign-in form
+  document.querySelector("dialog[open]")?.close();     // its question belongs to the screen before. A closed one may still be there
+  say(...arriving);
+  arriving = [];
+  draw(true);
+}
+
+// A screen that did not come. After a refusal such as "There is no item EQ-9999." trying again does not help.
+const failed = (problem, again) => problem instanceof Refusal
+  ? [head("This page did not load."), msg("bad", "", p(problem.message)), link("explore", "Explore", "btn")]
+  : [head("This page did not load."), msg("warn", "", p("No answer. Try again.")), el("button", { class: "btn", onclick: again }, "Try again")];
+
+// moved: this is another screen, and not a step on the same one. asked: the clock of the demo was read a moment ago.
+async function draw(moved = false, asked = false) {
+  const [name, ...parts] = location.hash.slice(2).split("/"), turn = ++drawing;
+  const here = Object.hasOwn(SCREENS, name) && (parts[0] || !OF_ONE_ITEM.has(name)) ? name : "explore", main = document.getElementById("screen");
+  if (moved) openMenu(false);
+  let screen;
+  news = null;
+  // Two grey lines, but only if it takes a while: a fast page would only flicker. After a step the old screen stays.
+  const late = (moved || !main.hasChildNodes()) && setTimeout(() => {
+    if (turn !== drawing) return;
+    main.setAttribute("aria-busy", "true");
+    main.replaceChildren(head("Loading"), el("div", { class: "stack" }, el("div", { class: "skel" }), el("div", { class: "skel" })));
+  }, 300);
+  try {
+    if (demo && !asked) demo = await get("/api/demo");          // first, because "in 11 hours" needs the time that is valid now
+    screen = me ? await SCREENS[here](...parts) : signIn();
+  } catch (problem) { screen = failed(problem, () => draw(true)); }
+  clearTimeout(late);
+  if (turn !== drawing) return;                 // a newer screen was asked for in the meantime
+  main.removeAttribute("aria-busy");
+  main.replaceChildren(...screen.filter(Boolean));
+  const nav = document.getElementById("nav");
+  nav.hidden = document.getElementById("menu").hidden = !me;
+  // The links are made once and stay: somebody may have opened the menu while this screen was on its way.
+  if (!nav.hasChildNodes()) nav.append(...Object.entries(MENU).map(([to, text]) => el("a", { href: `#/${to}`, id: `to-${to}` }, text)));
+  for (const link of nav.children) {
+    const to = link.id.slice(3), current = to === here ? "page" : to === PART_OF[here] && "true";
+    if (current) link.setAttribute("aria-current", current); else link.removeAttribute("aria-current");
+  }
+  ring();
+  showDemo();
+  if (moved) {
+    scrollTo(0, 0);
+    if (document.getElementById("menu").getAttribute("aria-expanded") !== "true") document.querySelector("h1")?.focus({ preventScroll: true });
+  }
+}
+
+// On a phone the navigation is folded behind this button.
+function openMenu(open) {
+  document.querySelector("header").classList.toggle("open", open);
+  document.getElementById("menu").setAttribute("aria-expanded", open);
+}
+
+// Writes the number of unread notifications into the navigation. It asks nobody.
+function ring() {
+  const place = document.getElementById("to-notifications");
+  if (!place) return;                           // the first screen is still on its way, and draw calls this again
+  const count = () => unread > 0 && [" ", el("span", { class: "count" }, String(unread)), el("span", { class: "sr" }, " unread")];
+  place.replaceChildren(...["Notifications", count()].flat().filter(Boolean));
+  document.getElementById("menu").replaceChildren(...[icon("menu"), "Menu", count()].flat().filter(Boolean));
+}
+
+async function bell() {                         // reads this member's own list and opens no item
+  if (!me || document.hidden) return;
+  const answer = await get("/api/notifications").catch(() => null);
+  if (!answer || !me) return;                   // the next one will come
+  unread = answer.unread;
+  ring();
+  news?.(answer.notifications);
+}
+
+let bellSoon;
+
+function showDemo() {
+  const bar = document.getElementById("demo");
+  bar.hidden = !demo;
+  if (!demo) return;
+  const wait = (text, minutes) => el("button", { type: "button", onclick: () => attempt(async () => {
+    demo = await call("POST", "/api/demo/wait", { minutes });   // the answer holds the new time, so draw need not ask
+    await draw(false, true);
+    clearTimeout(bellSoon);
+    bellSoon = setTimeout(bell, 2000);
+  }) }, text);
+  // The buttons stay the same ones, so that the focus stays on them.
+  if (!bar.firstChild) bar.append(el("span"), wait("+10 minutes", 10), wait("+1 hour", 60), wait("+1 day", 1440));
+  bar.firstChild.replaceChildren(el("b", {}, "Demo."), ` Sample data. It is ${show(demo.now)}`);
+}
+
+// Nobody is signed in only if the server says so (401). Any other failure says nothing about that.
+async function start() {
+  unknown = false;
+  const unless = (status, path) => get(path).catch(problem => { if (problem.status === status) return null; throw problem; });
+  try { [demo, me] = [await unless(404, "/api/demo"), await unless(401, "/api/me")]; }
+  catch (problem) { unknown = true; return document.getElementById("screen").replaceChildren(...failed(problem, start)); }
+  bell();
+  await draw(false, true);
+}
+
+document.getElementById("menu").addEventListener("click", event =>
+  openMenu(event.currentTarget.getAttribute("aria-expanded") === "false"));
+// A press anywhere else folds it again, also one on the screen that is on already. Else it would cover the answer to that press.
+document.addEventListener("click", event => event.target.closest("#menu") || openMenu(false));
+document.getElementById("skip").addEventListener("click", () => document.querySelector("h1")?.focus());
+window.addEventListener("hashchange", arrive);
+setInterval(bell, 10_000);
+start();

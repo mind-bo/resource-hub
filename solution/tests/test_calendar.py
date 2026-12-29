@@ -177,19 +177,14 @@ def test_a_past_window_can_go():
 
 # --- the shortest booking --------------------------------------------------------
 
-def test_a_booking_lasts_at_least_one_hour(record_property):
+def test_a_booking_lasts_at_least_one_hour():
     desk = bare_desk()
     desk.add_window(OWNER, at(8, 9), at(9, 18))
     refused(desk, "at least one hour", lambda: desk.request_later(BORROWER, at(9, 14), at(9, 14, 59)))
     refused(desk, "after the start", lambda: desk.request_later(BORROWER, at(9, 14), at(9, 14)))
-    later = desk.request_later(BORROWER, at(9, 14), at(9, 15))
-    assert later.state is R.PENDING
+    assert desk.request_later(BORROWER, at(9, 14), at(9, 15)).state is R.PENDING
     refused(desk, "at least one hour", lambda: desk.borrow_now(BORROWER, at(8, 10, 59)))
-    now = desk.borrow_now(BORROWER, at(8, 11))
-    assert now.state is R.CONFIRMED
-    record_property("59 minutes, for later and for now", "refused")
-    record_property("an hour for later", str(later.state))
-    record_property("an hour from now", str(now.state))
+    assert desk.borrow_now(BORROWER, at(8, 11)).state is R.CONFIRMED
 
 
 def test_borrow_now_counts_from_the_minute_that_has_begun():

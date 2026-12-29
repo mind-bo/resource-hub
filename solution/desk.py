@@ -2,12 +2,13 @@ import itertools
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 from clock import Clock, to_utc
 from models import (MOST_WRONG_CODES, OPERATOR, PRODUCT, ActivityEntry, AvailabilityPeriod, CheckMoment,
-                    ConditionCheck, EndReason, Issue, IssueType, Item, ItemState, Loan, LoanState,
-                    NotFree, PeriodKind, Refused, Reservation, ReservationKind, ReservationState, WrongCode,
-                    overlaps)
+                    ConditionCheck, EndReason, FirstResult, Issue, IssueType, Item, ItemState, Loan,
+                    LoanState, NotAllowed, NotFound, NotFree, NotUnderstood, PeriodKind, Refused,
+                    Reservation, ReservationKind, ReservationState, WrongCode, overlaps)
 
 MOST_WEEKS = 52
 SHORTEST = timedelta(hours=1)
@@ -20,6 +21,8 @@ class TimeRules:
     pickup_window: timedelta = timedelta(minutes=30)
     inspection_buffer: timedelta = timedelta(minutes=30)
     return_answer: timedelta = timedelta(hours=48)
+    reminder: timedelta = timedelta(hours=1)            # before a pickup and before a due time
+    return_reminder: timedelta = timedelta(hours=24)    # without an answer to "it is back"
 
 
 class LendingDesk:
@@ -34,12 +37,26 @@ class LendingDesk:
         self.checks: list[ConditionCheck] = []
         self.issues: list[Issue] = []
         self.activity: list[ActivityEntry] = []
+        self.first_results: dict[tuple[str, str], FirstResult] = {}     # by member and request key
+        self.told = 0                               # how many activity entries people were told about
+        self.reminded: set[tuple[str, str]] = set() # which reminders were sent, about which record
         self.clock = clock
         self.new_code = new_code
         self.rules = rules
         self._window_numbers = itertools.count(1)
         self._block_numbers = itertools.count(1)
         self._note(clock.now(), item.owner_id, "listed", item.display_code)
+
+    # --- request keys ------------------------------------------------------
+
+    def once(self, actor: str, key: str, asked: str, act: Callable[[], Any]) -> Any:
+        """Run act and keep its answer. If this member used this key before, give that answer again."""
+        first = self.first_results.get((actor, key))
+        if first is None:
+            first = self.first_results[actor, key] = FirstResult(asked, act())
+        elif first.asked != asked:
+            raise NotUnderstood("That request key already belongs to a different request.")
+        return first.answer
 
     # --- questions -------------------------------------------------------
 
@@ -63,7 +80,7 @@ class LendingDesk:
         for reservation in self.reservations:
             if reservation.id == reservation_id:
                 return reservation
-        raise Refused(f"{self.item.display_code} has no reservation {reservation_id}.")
+        raise NotFound(f"{self.item.display_code} has no reservation {reservation_id}.")
 
     def at_risk(self) -> tuple[Reservation, str] | None:
         """The next Confirmed reservation and why its item may be late. Worked out, never stored."""
@@ -81,6 +98,9 @@ class LendingDesk:
         if next_up.start <= now and not self.is_ready:
             return next_up, "is not ready yet"
         return None
+
+    def is_available(self, start: datetime, end: datetime) -> bool:
+        return self._why_not_available(start, end) is None
 
     def next_free(self, start: datetime, end: datetime) -> tuple[datetime, datetime] | None:
         """The first period as long as this one, starting at start or later, that is available."""
@@ -100,7 +120,7 @@ class LendingDesk:
         """The owner sees every record of the item, others only those they are part of."""
         if actor == self.item.owner_id:
             return True
-        reservation = self._reservation_behind(record_id)
+        reservation = self.reservation_behind(record_id)
         if reservation is None:
             return False
         if actor == OPERATOR:
@@ -109,7 +129,7 @@ class LendingDesk:
                     and loan.reservation_id == reservation.id)
         return reservation.borrower_id == actor
 
-    def _reservation_behind(self, record_id: str) -> Reservation | None:
+    def reservation_behind(self, record_id: str) -> Reservation | None:
         """R-1 for R-1, for its loan, and for the checks and issues of that loan."""
         for record in [*self.checks, *self.issues]:
             if record.id == record_id:
@@ -126,9 +146,13 @@ class LendingDesk:
         self._check_owner(actor, "edit it")
         if "time_zone" in changes:
             raise Refused(f"{self.item.display_code} keeps its time zone, because its calendar was made in it.")
+        moved = changes.get("pickup_address", self.item.pickup_address) != self.item.pickup_address
         for field, value in changes.items():
             setattr(self.item, field, value)
         self._note(now, actor, "edited", self.item.display_code)
+        for r in self.reservations if moved else []:                # whoever will collect it, or has to bring it back
+            if r.state is ReservationState.CONFIRMED or self.open_loan and self.open_loan.reservation_id == r.id:
+                self._note(now, actor, "changed the pickup address", r.id)
 
     def set_paused(self, actor: str, paused: bool) -> None:
         now = self.apply_deadlines()
@@ -183,7 +207,7 @@ class LendingDesk:
         self._check_owner(actor, "change its calendar")
         rest = [p for p in self.availability if p.id != period_id]
         if len(rest) == len(self.availability):
-            raise Refused(f"{self.item.display_code} has no window or block {period_id}.")
+            raise NotFound(f"{self.item.display_code} has no window or block {period_id}.")
         for r in self._promised(now):
             if not in_one_window(rest, r.start, r.end):
                 raise Refused(f"{r.id} is {r.state} and needs {period_id}, so it cannot be removed.")
@@ -330,7 +354,7 @@ class LendingDesk:
     def settle(self, actor: str, came_back: bool) -> None:
         now = self.apply_deadlines()
         if actor != OPERATOR:
-            raise Refused("Only an operator can settle a return.")
+            raise NotAllowed("Only an operator can settle a return.")
         loan = self._last_loan()
         loan.settle(came_back, now)
         outcome = "it came back" if came_back else "it did not come back"
@@ -397,7 +421,7 @@ class LendingDesk:
         now = self.apply_deadlines()
         issue = next((i for i in self.issues if i.id == issue_id), None)
         if actor == OPERATOR or issue is None or not self.sees(actor, issue_id):
-            raise Refused(f"You have no issue {issue_id} on {self.item.display_code}.")
+            raise NotFound(f"You have no issue {issue_id} on {self.item.display_code}.")
         issue.add_account(account, from_owner=actor == self.item.owner_id)
         self._note(now, actor, "gave their account", issue.id)
         return issue
@@ -565,34 +589,34 @@ class LendingDesk:
 
     def _check_owner(self, actor: str, action: str) -> None:
         if actor != self.item.owner_id:
-            raise Refused(f"Only the owner of {self.item.display_code} can {action}.")
+            raise NotAllowed(f"Only the owner of {self.item.display_code} can {action}.")
 
     def _check_can_borrow(self, actor: str) -> None:
         if actor == OPERATOR:
-            raise Refused("Only a member can borrow.")
+            raise NotAllowed("Only a member can borrow.")
         if actor == self.item.owner_id:
-            raise Refused(f"{self.item.display_code} is yours, so you cannot borrow it.")
+            raise NotAllowed(f"{self.item.display_code} is yours, so you cannot borrow it.")
 
     def _check_side_of_loan(self, actor: str, action: str) -> None:
         """The owner at any time, or the borrower during a loan."""
         loan = self.open_loan
         borrower = self.find_reservation(loan.reservation_id).borrower_id if loan else None
         if actor not in (self.item.owner_id, borrower):
-            raise Refused(f"Only the owner of {self.item.display_code}, or its borrower during a loan, can {action}.")
+            raise NotAllowed(f"Only the owner of {self.item.display_code}, or its borrower during a loan, can {action}.")
 
     def _own_reservation(self, actor: str, reservation_id: str) -> Reservation:
         """The same answer whether the reservation is someone else's or does not exist."""
         for r in self.reservations:
             if r.id == reservation_id and r.borrower_id == actor:
                 return r
-        raise Refused(f"You have no reservation {reservation_id} on {self.item.display_code}.")
+        raise NotFound(f"You have no reservation {reservation_id} on {self.item.display_code}.")
 
     def _own_loan(self, actor: str) -> Loan:
         if self.loans:
             loan = self.loans[-1]
             if self.find_reservation(loan.reservation_id).borrower_id == actor:
                 return loan
-        raise Refused(f"You have no loan of {self.item.display_code}.")
+        raise NotFound(f"You have no loan of {self.item.display_code}.")
 
     # --- checks on the records -------------------------------------------------
 

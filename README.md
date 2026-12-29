@@ -1,78 +1,86 @@
-# Challenge 3 — Multiple Clients, Concurrent Access
+# Challenge 4 — HTTP
 
-**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 1,739 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md)
+**In this branch:** [our program and its tests](solution/) · [what happened when we ran it](results/behavior.md) · [test report, 1,880 tests passed](results/test-report.md) · [how to test it yourself](TESTING.md)
 
-**Other branches:** Before this: `challenge-02-many-items-many-people`. Next: `challenge-04-http`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
+**Other branches:** Before this: `challenge-03-concurrent-access`. Next: `challenge-05-sqlite`. The product requirements, domain model, architecture and UI/UX are in `product-foundation`.
 
 Run every command on this page in the folder `solution`.
 
 ## Problem
 
-Challenge 2 knows Ana, Ben and Cal, but they share one keyboard. While Ben types, Cal has to wait for his turn. Real neighbors each sit at their own screen, and they do not take turns.
+Challenge 3 keeps every rule with a hundred people at once, but nobody would use it. You need Python, a terminal, the file `client.py`, and a page of commands in your head. `client.py Ana` lets anyone be Ana. And when a connection breaks after you typed `borrow`, you cannot tell whether you have the drill.
 
-Giving each of them a terminal is easy. What it does to the rules is not. Every rule so far works in two steps: **check** that the slot is free, then **change** the records. With one keyboard, nothing could happen between those two steps. With several, Cal's command can slip in after Ben's check and before Ben's change. Both see a free slot, both are told "Confirmed", and there is one drill.
+Neighbors have a browser. So this challenge replaces the terminal with web pages, and that raises three questions the terminal let us avoid. **How does the desk know who is asking? What does a request look like when the program on the other side is a browser? And what happens when the same request arrives twice?**
 
-The question for this challenge is: **what happens when two people act at the same moment?** The PRD's answer is short. For one item, two blocked periods never overlap (BR-04), however many people are using the product.
+The desk itself has nothing to learn. Its rules, its locks and its deadlines are the same tomorrow as today. **The desk stays, and only the way in changes.** Keep that sentence in mind, because this challenge has more new parts than any before it, and all of them stand in front of the desk.
 
 ## Product
 
-One program now runs the lending desk, and any number of terminals connect to it. Start the program once, then open a terminal per person:
-
 ```bash
-python main.py --demo      # the lending desk, runs until Ctrl+C
-python client.py Ana       # in a second terminal
-python client.py Ben       # in a third
+pip install fastapi uvicorn
+python main.py --demo      # then open http://127.0.0.1:8000
 ```
 
-All commands are typed as in Challenge 2. These things are different:
+A visitor creates an account and signs in. From there, everything that was a command is a screen:
 
-| What | Challenge 2 | Challenge 3 |
-|---|---|---|
-| Starting | the program is also the keyboard | the program listens; `client.py <name>` joins it |
-| `as <name>` | changes who types, for the whole program | changes it for this terminal only |
-| Before `as` | you are Ana | you are nobody, and everything but `quit` is refused |
-| `quit` | ends the program, and everything is forgotten | ends this terminal; the desk and the others go on |
-| `*` lines | what others did since you last typed | the same, and the others may really be typing at that moment |
-| `wait 24h` (demo) | moves the clock | moves the clock **for every terminal**, because there is one clock |
+| Screen | What you do there | Reads | Serves |
+|---|---|---|---|
+| Explore | search by name, category, area, time, or "available now"; items in that last list have a "Borrow now" button | `GET /api/items` | FR-09 |
+| Item details | description, condition, the calendar; press a day to read what is free on it | `GET /api/items/{code}` | FR-05 |
+| Reserve | choose one day or several; the page says at once whether the time is free, and offers the next free time in one press; send a request, or borrow now | the item, `.../free` | FR-10, FR-12, FR-13, FR-16, FR-17 |
+| My borrowing | pickup code, where to collect it and bring it back, withdraw, cancel, due times | `GET /api/borrowing` | FR-14, FR-15, FR-19, FR-21 |
+| My equipment | your items with the next seven days. Each has a page to manage it: windows, blocks, pause, borrow now, maintenance, retire, and cancel a confirmed reservation. Two forms list an item and edit it | `GET /api/equipment`, the item | FR-04, FR-06, FR-07, FR-08, FR-14 |
+| Incoming requests | approve or decline, the most urgent first | `GET /api/requests` | FR-13 |
+| Pickup and return | where the loan stands, and the one thing to do next: enter the code, "it is back", acknowledge, dispute, inspect, report. In a dispute, both accounts | the item, `.../activity` | FR-19 to FR-24 |
+| Notifications | read what happened to you, and reminders | `GET /api/notifications` | FR-25 |
+| Activity | past loans and reservations; the history of one item | `GET /api/activity`, `.../activity` | FR-27 |
+| Profile | name, area, a text about you; sign out | `GET /api/me` | FR-01, FR-02 |
 
-`client.py Ben` sends `as Ben` as its first line, so you do not have to. There is still no password.
+The address in the browser names the screen: `#/item/EQ-1001`, `#/reserve/EQ-1001`, `#/pickup/EQ-1001`. The three pages behind My equipment are `#/manage/EQ-1001`, `#/new` and `#/edit/EQ-1001`. A link can also say what was chosen before: `#/reserve/EQ-1001/2027-01-09` opens that day, and `#/reserve/EQ-1001/now` begins with Borrow now.
 
-A terminal shows news only when it gets an answer. Press Enter on an empty line to look. Each terminal remembers for itself what it has shown, so a second terminal for Ben starts with all of Ben's news again (a choice made here).
+One account lends and borrows (FR-03), so everybody has all ten. The sign-in form is not a screen of its own in the PRD. It appears in place of any screen until you are signed in.
+
+![Three browsers with the real pages. Ana, on a desktop, sees two Pending requests under Incoming requests, from Ben and from Cal, each with the time until which she can answer, and with Approve and Decline. Ben, on a phone, sees under My borrowing that R-1 is Confirmed, with the pickup code 4821, the time by which to collect the drill, and the address. Cal, on a phone, chose 4:00 to 5:00 PM on the Saturday and reads "That time is not free", that the next free time is 5:30 PM to 6:30 PM, and a button that fills in that time.](./screens.png)
+
+What happened to the old parts:
+
+| In Challenge 3 | Now |
+|---|---|
+| `client.py` and the line protocol | gone; the browser is the client, and HTTP is the protocol |
+| `as Ben` | sign in with an email and a password |
+| `*` news lines | notifications, kept per member |
+| `wait 24h` | buttons in a yellow bar, only with `--demo`; still one clock for everybody |
+| `as operator`, `settle` | `python settle.py`, see below |
+| `race.py` | unchanged; it never used the terminal |
+| Ana, Ben and Cal | only with `--demo`: `ana@example.com` and so on, password `demo-password`. Without it, the program starts with no members and no items |
+
+**The operator** has no screen, because the PRD has no administrator screen. But disputes must end. The smallest honest way is a tool for the person who runs the program: `settle.py` lists disputed returns with both accounts, and settles one. It proves who it is with a key that `main.py` prints at the start, or takes from `OPERATOR_KEY`. In the demo it is `demo-operator`. The operator is still not a member.
 
 ### The strict rules
 
-Nothing in the tables of Challenges 0 to 2 changes. This challenge makes them hold when people act together.
+**The same request counts once (FR-17, BR-11).** Every request that changes an item carries a **request key**, a random text that names one intention. The first result is kept with the item. If the key comes again, the first answer is given again, word for word, and nothing changes.
 
-**One item, one command at a time.** Two commands on the same item are always decided one after the other, in some order. Which of two people is first is luck. What the second one gets is not: exactly the answer that they would have got by typing a second later.
-
-That gives the PRD's three exception rows marked 3:
-
-| At the same moment | Whoever is first | The other |
-|---|---|---|
-| Two people confirm the same slot | is Confirmed | is told that the slot is taken, and the next free time |
-| The owner blocks a date while someone books it | gets the date | the booking is refused (an approval ends as Declined: slot taken), or the block is refused because of the reservation |
-| A pickup is confirmed as its deadline passes | if the handover: the loan starts, and nothing expires | if the deadline: the reservation expires, and the handover is refused |
-
-**The loser is shown the next free time (FR-16).** The documents do not say how to find it, so here is the rule we use: the **next free time** is the earliest period of the *same length* that starts at the time you asked for, or later, and that the calendar allows. It never suggests an earlier time. It appears in two places:
-
-| How you lost | What you read |
+| Case | What happens |
 |---|---|
-| `request` or `borrow` is refused because of the calendar | `Refused: The slot is taken for part of that time. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.` |
-| Your Pending request is declined because someone else was approved | `* ...: EQ-1001 R-2 declined: slot taken. The next free time is ...` |
+| Same key, same request | the first answer, also if R-1 has moved on since |
+| Same key, different request | refused: `That request key already belongs to a different request.` |
+| Same key, another member | a different key: keys count per member, or Cal could read Ben's pickup code by sending Ben's key |
+| The first answer was a refusal | the same refusal again, even if the slot is free by now |
+| New key | a new request, decided afresh |
 
-A few details:
+The fourth row is a choice, because BR-11 speaks of "a completed action". We say that an action is completed when the desk has decided, yes or no. The domain model points the same way ("a repeated request always gets the same answer"), and there is a practical reason: a wrong pickup code is a refusal that counts. Without this rule, one wrong code repeated by a bad connection would use up all five tries. Requests refused *before* they reach the desk, such as an unreadable time, decided nothing and are not kept.
 
-- If nothing fits, the text is `No later time of that length is free.`
-- It says *when*, never *who*. Everyone could already see when an item is taken, so no new fact gets out (Challenge 2).
-- It is a hint and holds nothing. Someone else may take that time while you read.
-- `borrow` on an item that is on loan or awaiting inspection names it too, if the calendar has a later time. If the item is late, the calendar may say "free now" while the item is still away. Then no time is named, since nobody knows when it will be back.
-- An item that is not open to requests names no time.
+**Who you are comes from signing in, never from the request (BR-18).** A body that contains `"borrower": "M-102"` is refused as not understood, so nobody can wonder whether it was believed.
 
-One more refusal is new: `Say who you are first, such as: as Ben.`
+**Wrong sign-ins are limited.** After five for one email from one place (the address that the visitor's computer comes from), every sign-in with that email from there is refused for 15 minutes, also with the right password: `Too many wrong sign-ins. Try again in 15 minutes.` The PRD asks for a limit; the numbers are ours. Why also the place? If only the email counted, a stranger could type five wrong passwords for Ana every 15 minutes, and she could never sign in. Now the stranger is refused, and Ana is not. A header called `X-Forwarded-For` can also say where a visitor comes from, and uvicorn would believe it. Anybody can write it, so `main.py` turns that off with `proxy_headers=False`. A wrong email and a wrong password get the same sentence, so guessing here does not show who has an account. Creating an account still does, because an email can be used only once.
+
+**Times are shown and typed in the item's time zone (BR-16)**, not the browser's. Ben may be in Tokyo when he books: 2 PM is 2 PM beside the drill.
+
+**A search never decides (BR-14).** It opens each item in turn, so its result may be out of date when you read it. Reserving asks the desk again. "Available now" means available and ready: free from now until the return time you typed, or for the next hour if you typed none. A search with a time shows only items that are open to requests. Items in your own area come first. The hour and the order are choices made here.
 
 ### What this delivers
 
-FR-16, QR-01 (no double booking in any test) for one program, and BR-04 under load. The three exception rows also lean on BR-06, BR-07, BR-08 and BR-15.
+FR-01, FR-02, FR-09, FR-10, FR-17, FR-25, FR-27, QR-07 (every screen usable on phone and desktop) and all of BR-11. With it comes milestone **M1**: owners and borrowers use the product at the same time from a browser.
 
 ## Programming
 
@@ -80,402 +88,483 @@ The thinking order stays the same: **run-time first** (data, process, infrastruc
 
 ### Run-time — What's Actually Happening
 
-![Ben, Cal and Ana each sit at a client.py process, and each process has a TCP connection to the LendingDesk process on 127.0.0.1 port 8000. Inside that process, a main thread waits at the port and starts one thread per terminal. Thread 1 (Ben) and thread 2 (Cal) both got "borrow EQ-1001 17:00". Thread 1 holds the lock beside the EQ-1001 desk and answers Confirmed; thread 2 waits for that lock and will answer "Refused: the slot is taken, the next free time is". Thread 3 (Ana) borrows EQ-1002 and holds the other lock, so she waits for nobody. Members need no lock because they never change; the clock and the pickup codes each have a small lock of their own. The desks themselves are carried over from Challenge 2.](./diagram.png)
+![Ben's browser on a phone, Ana's browser on a desktop and the operator's settle.py each send HTTP requests to 127.0.0.1 port 8000. Inside the ResourceHub process, uvicorn and FastAPI read each request and give it to a free thread from a pool. Ben's thread posts a reservation for EQ-1001 and answers 200, R-1 Pending. Ana's thread approves it and answers 200, Confirmed. The operator's thread tries to settle EQ-1002 and answers 409, there is no loan yet. The Catalog with one desk and one lock per item is carried over; each desk now also keeps first results by member and request key. Members gained an email, a password hash and a lock. New are the Sessions, the Notifications, and the folder web with index.html, app.js, parts.js, calendar.js, style.css and a font.](./diagram.png)
 
 #### Data
 
-Lines of text used to come from the keyboard. Now they arrive over **TCP**, the network's way to carry bytes between two programs in order and without loss. TCP does not know what a line is. It may deliver half a command now and the rest later. So both sides follow one small rule, a **protocol**: a command is one line, and an answer is any number of lines followed by an empty one. The last line of the answer is the next prompt.
+In Challenge 3 we invented a protocol: one line in, some lines out, then an empty line. **HTTP** is the same idea, agreed on by everyone. A client sends one request, the server sends one answer. Both are text with a fixed shape. This is what Ben's browser sends when he presses "Send request" (shortened):
 
 ```
-client → desk:   approve EQ-1001 R-1\n
-desk → client:   R-1 is Confirmed for Ben, ...\n
-                 * ...: EQ-1001 R-2 declined: slot taken\n
-                 Ana> \n
-                 \n
+POST /api/items/EQ-1001/reservations HTTP/1.1          method and path
+Host: 127.0.0.1:8000                                   headers: facts about the request
+Cookie: session=HGgPncTHw7o98M4vlR475r7k0IXJLJjJ5CvlQMgP7TE
+Idempotency-Key: 7f3a5c1e-0b52-4a0e-9c57-2f6f1f0d9a44
+Content-Type: application/json
+                                                       an empty line, then the body
+{"kind": "Book for later", "start": "2027-01-09T14:00", "end": "2027-01-09T17:00"}
 ```
 
-The records in memory are the same as in Challenge 2. What is new is that several people reach them at once, so for each thing we ask: who changes it, and what protects it?
+And the answer:
 
-| In memory | Changed by | Protected by |
+```
+HTTP/1.1 200 OK                                        status code
+content-type: application/json
+
+{"id": "R-1", "state": "Pending", "start": "2027-01-09T14:00:00-05:00", ...}
+```
+
+- The **method** says what kind of request it is. `GET` only looks, so a browser may repeat it freely. `POST`, `PATCH` and `DELETE` change something.
+- The **path** names the thing. The item code still comes second, as in every command since Challenge 1.
+- **Headers** carry what is not part of the content: the cookie says who, the key says which intention. `Idempotency-Key` is the web's usual name for our request key. **Idempotent** means that doing it twice is the same as doing it once.
+- The **body** is **JSON**, a way to write values as text that both Python and the browser read.
+
+The **status code** is a number for programs. Our mapping is fixed by the kind of refusal:
+
+| Code | Means here | Example |
 |---|---|---|
-| Everything about one item | commands, and deadlines that pass | that item's lock |
-| The list of items | `list` | one lock for the list, held only while adding or finding |
-| The demo clock | `wait` | a lock inside `TestClock` |
-| The demo's pickup codes, 4821, 4822, ... | every confirmation, on any item | a lock around the counter |
-| Members | `main.py`, before the first terminal joins | nothing: what never changes can be read by anyone |
-| Who is typing, and what they have read | one terminal | nothing: each terminal has its own |
+| 200, 204 | done; 204 has no body | `R-1` is Pending |
+| 401 | we do not know who you are | `Sign in first.` |
+| 403 | we know, and it is not yours to do | `Only the owner of EQ-1001 can approve a request.` |
+| 404 | no such thing, or none that you may know about | `You have no reservation R-1 on EQ-1001.` |
+| 409 | the request is fine, and does not fit how things stand now | `The slot is taken for part of that time. ...` |
+| 422 | the request itself makes no sense | `start: Input should be a valid datetime ...` |
+| 429 | too many tries | `Too many wrong sign-ins. ...` |
 
-The last two rows are worth as much as the first four. **The cheapest protection is not to share, and the next cheapest is not to change.**
+**Why does a refusal still carry its sentence?** Because 409 covers dozens of reasons. The number lets `app.js` tell "no" from "broken"; the sentence, written by the desk since Challenge 0, tells Cal what to do next. So a refusal is always `{"refused": "..."}`, plus `next_free` with two times when the calendar knows one.
+
+This is the whole API. Every line marked K needs a request key.
+
+| Request | Body or query | Does |
+|---|---|---|
+| `POST /api/members` | name, email, password, general_area | create an account |
+| `POST /api/session`, `DELETE /api/session` | email, password | sign in, sign out |
+| `GET /api/me`, `PATCH /api/me` | name, general_area, profile | see and edit the profile |
+| `GET /api/items` | ?name, category, area, start, end, available_now | search |
+| `GET /api/items/{code}` | | the item as you may see it |
+| `GET /api/items/{code}/free` | ?end, start (without it: from now) | is it free, and the next free time |
+| `GET /api/items/{code}/activity` | | its history, as far as you are part of it |
+| `POST /api/items` K, `PATCH /api/items/{code}` K | the listing | list, edit |
+| `POST .../{code}/windows` K, `.../blocks` K | start, end, (weeks) | open or block a period |
+| `DELETE .../{code}/calendar/{W-1}` K | | remove a window or block |
+| `POST .../{code}/reservations` K | kind, start, end | request, or borrow now (no start) |
+| `POST .../reservations/{R-1}/{step}` K | | `approve`, `decline`, `withdraw`, `cancel` |
+| `POST .../reservations/{R-1}/handover` K | code, condition, without | hand over |
+| `POST .../{code}/steps/{step}` K | | `claim`, `acknowledge`, `pause`, `resume`, `borrow-now-on`, `borrow-now-off`, `maintenance`, `repaired`, `found`, `confirm-loss`, `retire` |
+| `POST .../{code}/inspection` K | passed, condition, without | inspect |
+| `POST .../{code}/reports/{kind}` K | account | `damage`, `missing`, `dispute` |
+| `POST .../{code}/issues/{I-1}/account` K | account | give your side |
+| `GET /api/borrowing`, `/equipment`, `/requests`, `/activity` | | one per screen, over all items |
+| `GET /api/notifications`, `POST /api/notifications/read` | up_to | read, and mark as read |
+| `GET /api/disputes`, `POST .../{code}/settlement` K | came_back | operator only |
+| `GET /api/demo`, `POST /api/demo/wait` | minutes | only with `--demo` |
+
+Times go in without a zone (`2027-01-09T14:00`), because that is what a person typed on the item's clock. They come out with the item's offset (`2027-01-09T14:00:00-05:00`).
 
 #### Process
 
-Until now the program did one thing at a time. A **thread** is a second (third, hundredth) line of work inside the same process. All threads see the same memory, and each has its own place in the code. This process has:
+Now follow Ben's one press all the way.
 
-- **The main thread.** It waits at the port for a new terminal, starts a thread for it, and waits again. It never touches a desk.
-- **One thread per terminal.** It answers that terminal until it leaves. Nearly all the time it sleeps, waiting for a line.
+1. **Click.** The page reads the form and makes a request key.
+2. **Browser.** It sends the request above and adds the cookie by itself.
+3. **Server.** The server reads the request, checks that the body has the right fields and types, and gives it to a free thread.
+4. **Session.** The cookie is looked up: this is M-102, Ben. That ID is the `actor` the desk has wanted since Challenge 2.
+5. **Lock.** `with catalog.desk("EQ-1001")` takes the drill's lock, reads the clock and applies deadlines. This is Challenge 3, unchanged.
+6. **Key.** Has Ben used this key on this item? If so, jump to 9 with the kept answer.
+7. **Desk.** `request_later("M-102", start, end)` decides, as it did in Challenge 2.
+8. **Keep.** The answer is made as JSON text and stored under Ben's key. Ana's notification is written.
+9. **Give the lock back, then send.** Never wait for a network with a lock held.
+10. **Screen.** The page reads `R-1` and `Pending` and draws My borrowing.
 
-There is no thread for deadlines. A deadline is still applied by whoever opens the item next, as before.
+Steps 5 and 7 are old. Everything else is the way in.
 
-The loop from Challenge 2 now runs once per terminal thread:
+![A time line with three columns: Ben's browser, a route running in one thread, and the desk of EQ-1001. The browser makes key 7f3a and posts the request. The route finds Ben from the cookie. In one hold of the item's lock, the desk reads the clock, finds that 7f3a is not known, decides that R-1 is Pending, keeps the key with the answer, and writes Ana's notification. The answer is lost on its way back. The browser does not know whether it was done, and sends the same request with the same key. In a second hold of the lock, the desk finds the key and gives the first answer without deciding anything. The browser gets R-1 Pending and forgets the key. Two requests, one reservation.](./concept.png)
 
-1. Wait for a whole line.
-2. Collect the news: open every item in turn and copy the entries this person has not read.
-3. Split the line and find the item.
-4. **Take the item's lock.** If another thread has it, sleep until it is given back.
-5. **Read the clock**, and apply the deadlines that have passed.
-6. Check the actor and everything else, or refuse.
-7. Change the records together, add the activity entries, and make the text of the answer.
-8. **Give the lock back.**
-9. Collect the news again, send everything, and loop back.
+**Why the key is needed at all.** A lost answer looks exactly like a lost request. The browser cannot tell "it never arrived" from "it was done and you did not hear". Sending again could make two reservations. A Pending request holds nothing, so ten copies of Ben's request would all be accepted. Not sending again could leave Ben without one. With a key, sending again is always safe, so the page just does it.
 
-A **lock** is an object that one thread can hold at a time. Steps 4 to 8 are what it protects.
+**Who makes the key, and when.** The page does, once per *intention*, not per click. If the server made it, it would be in the answer, and the answer is what got lost. A double click is one intention, so both clicks send one key. When an answer arrives, yes or no, the intention is over. Pressing again after that is a new one.
 
-![Two time lines with time running down. Left, without a lock: Ben's thread checks that 2 to 5 PM is free, and gets yes. In the gap before Ben's change, Cal's thread checks too, and also gets yes. Then Ben is Confirmed, and then Cal is Confirmed: two people were told Confirmed and there is one drill. Right, with one lock per item: Ben's thread takes the lock, reads the clock, checks, changes, and gives the lock back. Cal's thread sleeps until then. Then it takes the lock, reads the clock, checks, finds the slot taken, and refuses with the next free time, 5:30 PM.](./concept.png)
+**Why check the key inside the lock.** Two copies may arrive at the same moment. "Is this key known?" followed by "remember it" is check and change again, with the same gap as in Challenge 3. Inside the lock, the second copy waits, and then finds the key.
 
-**What goes wrong without it.** The left side is called a **race**: the result depends on who happens to run first. Neither thread did anything wrong. Cal's check was true when he made it, and no longer true when he used it. The bug lives in the gap between check and change, and the lock closes the gap by making both one step for everybody else.
+**Requests that belong to no item.** Listing makes the item, so no item can hold its key yet. The catalog keeps it, under the lock of the list. The rest is safe without a key: editing a profile or marking as read gives the same result twice, and a second sign-up meets its own email (`There is already an account with that email. Sign in instead.`). That answer differs from the first, and signing in is the right next step after either.
 
-**Why not one lock for everything?** It would also be correct. But the domain model says that changes to different items do not affect each other, so there is no reason why Ana, who wants the tent, should wait for two people who want the drill. Today the difference is small, because a command takes far less than a millisecond. It matters once a command waits for a database while it holds its item. (SQLite in Challenge 5 allows only one writer for the whole file, so the locks per item leave for a while. Challenge 10 brings them back.) The other reason is the roadmap: "one item is decided by one thing at a time" is the rule that later becomes a transaction, and then a shard. It is easier to keep than to add.
+**Threads.** Python web servers run two kinds of functions. An `async def` route runs in the one thread that serves all connections. If it waited for a lock, the whole server would wait with it. A plain `def` route is given to a **thread pool**, a fixed set of threads (40 by default) that take turns with requests. We write only `def` routes. Two requests really are inside the code at once, and Challenge 3's locks do the same job. If all 40 are busy, the next request waits.
 
-**Why the clock is read inside the lock.** Say Ana types the handover at 2:29:59, and her thread has to wait until 2:30:01. If it had read the clock *before* waiting, it would still believe it was 2:29:59. It would hand over a drill after the pickup deadline, and the history would jump back in time. Time spent waiting counts. So the first thing that happens with the lock in hand is to read the clock, and one reading is used for the deadlines, the checks and the records.
+**Notifications belong to a member, not to an item.** Writing "Ben asks for your drill" touches Ana's list while the drill's lock is held. That sounds like two locks at once, which Challenge 3 forbids. But the rule is about two *item* locks. The list has a small lock of its own, like the clock: held for a moment, and nothing else is ever taken with it. So no deadlock is possible. The sentence is made in full at that moment, so reading notifications opens no item. That is what ends Challenge 3's habit of visiting every item for news.
 
-**Why reading needs the lock too.** `status` looks harmless. But a deadline takes effect when someone opens the item, so even looking can change it. A reader without the lock could also see a half-made change: R-1 Confirmed, and R-2 not yet declined.
+Who is told follows the PRD's Notifications table and the domain model's Events table: a request tells the owner, an approval the borrower, a started loan both, a cancellation the other side.
 
-**Why nobody waits forever.** If one thread held the drill and wanted the tent, while another held the tent and wanted the drill, both would sleep for good. That is a **deadlock**. It cannot happen here, because **no command ever holds two item locks**. Commands that look at many items, such as `mine`, `items`, `wait` and the news, open one, copy what they need, close it, and only then open the next. The small locks for the clock and the codes are taken while an item is held, but nothing else is ever taken while holding those.
+**Reminders** are different, because nothing happened: a time was reached. There are five:
 
-This has a price. `mine` is not a photograph of all items at one instant. The drill may change while the tent is being read. That is fine, because no rule spans two items yet.
+| Reminder | When | Who |
+|---|---|---|
+| Pickup is near | 1 hour before the start (requests for later only) | both |
+| Return is due soon | 1 hour before the due time | borrower |
+| Loan is overdue | at the due time | both |
+| Return not answered | 24 hours after "it is back" | owner |
+| Reservation at risk | when the item may not be ready in time | next borrower |
 
-**When a terminal disappears.** Say Ben's laptop loses its connection in the middle of a command. For the desk, nothing has happened. A command is a whole line, and the end of the line never came. That rule matters: `approve EQ-1001 R-1` may be the first half of `approve EQ-1001 R-12`. If the whole line did arrive, the command runs to its end, whether or not anybody is there to read the answer. Ben then does not know whether he has the drill, and must look when he is back. Making it safe to send the command again is Challenge 4.
+Each is sent once per record, and only while it is still true. **But who notices the time?** Like deadlines, reminders are found by whoever opens the item next. If nobody looks at the drill between 1 and 2:30 PM, Ben gets no reminder, and that is exactly the borrower who needed one. In use this is less bad than it sounds, since every visit to Explore opens every item. It is still a gap. A late *deadline* never changes an answer, a late *reminder* is useless. Challenge 5 adds a sweep that opens the items on its own.
 
 #### Infrastructure
 
-Still one machine, and one process that knows everything. New are the client processes and the connections between them. The address `127.0.0.1` means "this machine", so nobody else can reach the program.
+Still one machine and one process. The clients are now browsers, and the server also hands out the web pages they run.
 
 ```
-                    ┌───────────────────────────────────────────────────────┐
-                    │                   Your Machine + OS                   │
-   Ana              │  ┌───────────┐                                        │
-    O   ◄─────────► │  │ client.py │◄──────┐       ┌─────────────────────┐  │
-   /|\              │  └───────────┘       │       │                     │  │
-   Ben              │  ┌───────────┐       │ TCP   │ LendingDesk process │  │
-    O   ◄─────────► │  │ client.py │◄──────┼──────►│  (python main.py)   │  │
-   /|\              │  └───────────┘       │ :8000 │ one thread for each │  │
-   Cal              │  ┌───────────┐       │       │      terminal       │  │
-    O   ◄─────────► │  │ client.py │◄──────┘       └──────────▲──────────┘  │
-   /|\              │  └───────────┘                          │ time        │
-                    │                                  OS system clock      │
-                    └───────────────────────────────────────────────────────┘
+                 ┌──────────────────────────────────────────────────────────┐
+                 │                    Your Machine + OS                     │
+   Ana           │  ┌─────────────┐          ┌───────────────────────────┐  │
+    O  ◄───────► │  │ browser     │◄──┐      │ ResourceHub process       │  │
+   /|\           │  │ app.js      │   │      │ (python main.py)          │  │
+   Ben           │  └─────────────┘   │ HTTP │                           │  │
+    O  ◄───────► │  ┌─────────────┐   ├─────►│ uvicorn: the port         │  │
+   /|\           │  │ browser     │◄──┤:8000 │ FastAPI: routes, threads  │  │
+                 │  │ app.js      │   │      │ Catalog, desks, locks     │  │
+   Operator      │  └─────────────┘   │      │ web/: the pages           │  │
+    O  ◄───────► │  ┌─────────────┐   │      └─────────────▲─────────────┘  │
+   /|\           │  │ settle.py   │◄──┘                    │ time           │
+                 │  └─────────────┘                 OS system clock         │
+                 └──────────────────────────────────────────────────────────┘
 ```
 
-This challenge grows **process** (threads and locks) and **infrastructure** (clients and a connection). **Data** gains only its protocol.
+This challenge grows all three: **data** (accounts, sessions, keys, notifications, HTTP), **process** (a thread per request, not per person) and **infrastructure** (a browser, and a web server). The part that decides grows in none of them.
 
 ### Compile-Time — How to Implement It
 
-The run-time asks five new things of the code:
+The run-time asks these things of the code:
 
-1. Accept many terminals, and give each its own thread and its own console.
-2. Let one thread at a time use a desk, from reading the clock to the finished answer.
-3. Protect the few other things that are shared.
-4. Find the next free time.
-5. Prove it: make the bug happen, then show that it no longer does.
+1. Turn an HTTP request into a call on the right desk, and the result into JSON.
+2. Know who is asking.
+3. Give a repeated request its first answer.
+4. Tell the right people, once.
+5. Draw the screens, and show what people wrote without trusting it.
 
-There are three new files, `server.py`, `client.py` and `race.py`, all with the standard library only. `Reservation`, `Loan`, `Item`, `Members` and every rule about states and deadlines stay as they are.
+#### What changes in `LendingDesk`
 
-#### The library: `Catalog`
-
-The lock goes here, beside the desk. There is one way to get a desk, and it is a `with` block:
+Very little, and no rule. It keeps three more things with the item, `first_results`, `told` and `reminded`. `is_available` becomes a public question, and `TimeRules` gains the two reminder times. Some refusals say which kind they are: `NotAllowed`, `NotFound` and `NotUnderstood` are kinds of `Refused`, so all earlier code still catches them. And there is one new method:
 
 ```python
-    @contextmanager
-    def desk(self, display_code: str) -> Iterator[LendingDesk]:
-        """The desk of one item, for this thread alone until the with block ends."""
-        with self.list_lock:
-            if display_code not in self.desks:
-                raise Refused(f"There is no item {display_code}.")
-            desk, lock = self.desks[display_code], self.locks[display_code]
+    def once(self, actor: str, key: str, asked: str, act: Callable[[], Any]) -> Any:
+        """Run act and keep its answer. If this member used this key before, give that answer again."""
+        first = self.first_results.get((actor, key))
+        if first is None:
+            first = self.first_results[actor, key] = FirstResult(asked, act())
+        elif first.asked != asked:
+            raise NotUnderstood("That request key already belongs to a different request.")
+        return first.answer
+```
+
+`asked` is the method, the path and the body as one text. It is there to notice a key used for something else. If `act` fails with an unexpected error, nothing is kept, so a program error does not become a first result.
+
+#### The library: `api.py`
+
+**FastAPI** matches a path to a function, reads the body into the type you name, and refuses what does not fit. **uvicorn** is the server that holds the port and speaks HTTP. A route is short:
+
+```python
+    @app.post("/api/items/{code}/reservations")
+    def reserve(change: MemberChange, code: str, body: NewReservation) -> Response:
+        def act(desk: LendingDesk) -> Reservation:
+            start, end = read_period(desk, body.start, body.end)
+            if body.kind is ReservationKind.BORROW_NOW:
+                return desk.borrow_now(change.who, end)
+            return desk.request_later(change.who, start, end)
+        return decide(change, code, body, act)
+```
+
+Every change to an item goes through `decide`. It is steps 5 to 9 of the walk:
+
+```python
+    def decide(change: Change, code: str, body: Body | None, act: Callable[[LendingDesk], Any]) -> Response:
+        """One change to one item. The key, the decision and its answer share one hold of the lock."""
+        asked = f"{change.what} {body.model_dump_json() if body else ''}"
+
+        def answer() -> Answer:
+            try:
+                result = act(desk)
+            except Refused as refusal:
+                return refused(refusal, desk)               # no is an answer too, so it is kept as well
+            if isinstance(result, Reservation):
+                return Answer(200, json.dumps(show.reservation(desk, result, change.who)))
+            return Answer(200, json.dumps(show.details(desk, change.who)))
+
+        with catalog.desk(code) as desk:
+            first = desk.once(change.who, change.key, asked, answer)
+        return first.response()
+```
+
+Things worth noticing:
+
+1. **`change.who` is filled in by a dependency**, a function that FastAPI runs before the route. It reads the cookie and asks `Sessions`. A route cannot forget to check, because without it there is no `who` to pass on.
+2. **The answer is text before the lock is given back.** A dictionary could still change while it waits to be sent.
+3. **`Body` forbids unknown fields** (`extra="forbid"`). That is what refuses `"borrower": "M-102"`.
+4. **`read_period` puts the item's zone on the typed times.** Same `to_utc` as before.
+
+FastAPI's own errors are turned into the same `{"refused": ...}` shape, so the page knows one kind of "no". Bodies over 64 KB are refused unread (`max_body_size`). FastAPI also writes a page at `/docs` that lists the API and lets you try it.
+
+#### The library: `Views`
+
+The console's rules about who sees what now live here, and return plain values instead of lines. `details(desk, who)` gives the calendar to everyone, records only if `desk.sees(who, ...)`, and the pickup code only to the borrower of a Confirmed reservation. That borrower also gets the pickup address, and keeps it until the loan is closed, because the drill has to go back there. The owner reads how many wrong codes were tried (`wrong_tries`), so that Ana knows how many are left. A stranger's calendar row says `"what": "taken", "id": null`. The browser never receives what it should hide, since anyone can read what a browser received.
+
+#### The model and library: `Member`, `Members`
+
+`Member` gains `email`, `password` and `profile`. The password field never holds the password:
+
+```python
+def hash_password(password: str, salt: bytes) -> str:
+    """Slow on purpose: about 0.2 seconds and 16 MB of memory for one guess."""
+    hashed = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=5)
+    return f"{salt.hex()}:{hashed.hex()}"
+```
+
+A **hash** goes one way: from the password you get the text, from the text you do not get the password. To check a sign-in, hash what was typed and compare. The **salt** is random and different per member. Without it, two members with the same password would have the same text, and one prepared list would break everybody. **scrypt** is slow and needs memory, so whoever steals the list can try few guesses per second.
+
+Members can now change while the program runs, so `Members` gets a lock. Hashing happens outside it, or one sign-in would stop all others for 0.2 seconds. That opens the old gap once more: forty guesses sent at once could all pass "fewer than five wrong tries" before one is counted. So a try is counted *before* the password is checked, and the count is removed on success.
+
+#### The library: `Sessions`
+
+After sign-in the server makes a random token of 43 characters, notes "this token is M-102, for 14 days", and sends it as a **cookie**, a value the browser stores and returns with every request to this site:
+
+```
+set-cookie: session=HGgPncTH...; HttpOnly; Max-Age=1209600; Path=/; SameSite=lax
+```
+
+The cookie holds no name and no ID, only something nobody can guess. The server does the knowing, so signing out can really end a session. `HttpOnly` hides the cookie from scripts on the page. The product will be public later; from then on the cookie also needs `Secure`, which allows it over encrypted connections only.
+
+**A request from another site.** The browser adds the cookie by itself. So a page on another site could make Ana's browser send "retire my drill", with Ana's cookie on it. `SameSite=lax` tells the browser not to add the cookie to such requests. Another program on your own machine counts as the same site, though, so we also look at `Origin`, the header in which the browser names the page that sent the request:
+
+```python
+def from_our_pages(request: Request) -> None:
+    """A browser names the site that a request comes from. Refuse changes asked for by another one."""
+    origin = request.headers.get("origin")
+    if request.method != "GET" and origin and urlsplit(origin).netloc != request.headers.get("host"):
+        raise NotAllowed("This request comes from another site.")
+```
+
+This is safe only because no `GET` changes anything a member asked for.
+
+#### The library: `Notifier`, and `Notifications`
+
+The desk already writes an activity entry for every change (BR-17). So nobody has to add "and tell Ana" to twenty methods. The `Notifier` reads the entries it has not read yet, and looks each up in one table:
+
+```python
+NOTICES = [
+    ("R", "requested", "Reservation requested", OWNER, "{borrower} asks for {item}, {period}."),
+    ("R", "approved", "Reservation confirmed", BORROWER,
+     "Confirmed: {item}, {period}. The pickup code is under My borrowing."),
+    ...
+```
+
+It is called in one place, the door that everybody uses:
+
+```python
         with lock:
             desk.apply_deadlines()
-            yield desk
-```
-
-`@contextmanager` turns a function into something that `with` can use. The code before `yield` runs at the start of the block, and the code after it at the end. Things worth noticing:
-
-1. **You cannot forget the lock**, because `catalog.desk(code)` is how everyone reaches a desk. Challenge 4 replaces the console with a web app, and that will come through the same door.
-2. **The lock is given back however the block ends**, also when a command is refused. That is what `with lock` does.
-3. **The desk does not know about threads.** Its rules were proven for one command at a time, and the lock makes that true again. So they need no new proof.
-4. **Opening the desk applies its deadlines**, inside the lock. The desk's own methods still do it first as well. Doing it twice changes nothing.
-
-The list of items has the same kind of gap. `list_item` counts the items and then adds one, so two owners at once could both get EQ-1003. It now does both while holding `list_lock`. It also returns the new code rather than the desk, because a desk outside a `with` block is a desk without a lock. A new method, `codes()`, returns a copy of the list, so that a loop over all items holds no lock between them.
-
-The constructor takes `new_lock=threading.Lock`. You need that for one reason only: to take the lock out in a test.
-
-#### The library: `Clock`, and the pickup codes
-
-`self._now += duration` is a small check-then-change too: read the time, add, write it back. Two `wait` commands at once could lose one of the two. `TestClock` therefore gets a lock of its own. `SystemClock` keeps nothing, so it needs none. The demo's code counter in `main.py` gets the same treatment, since desks of different items may ask it at the same moment.
-
-#### The library: `LendingDesk`
-
-The desk gains one public question, and no rule changes:
-
-```python
-    def next_free(self, start: datetime, end: datetime) -> tuple[datetime, datetime] | None:
-        """The first period as long as this one, starting at start or later, that is available."""
-        length = minute(end) - minute(start)
-        starts = [start]                    # the only moments at which a taken time can become free
-        for p in self.availability:
-            starts.append(p.start if p.kind is PeriodKind.WINDOW else p.end)
-        starts += [r.blocked_until for r in self.reservations if r.blocks_calendar]
-        for begin in sorted(whole_minute(s) for s in starts if s >= start):
-            if self._why_not_available(begin, begin + length) is None:
-                return begin, begin + length
-        return None
-```
-
-Why not try every minute? A time that does not fit can only begin to fit when something in the calendar lets go: a window opens, an owner block ends, or a blocked period ends. Those are few, so we try only those, with the same `_why_not_available` that decides a booking. The suggestion and the decision therefore can never use different rules. `whole_minute` rounds up and `minute` rounds down, because nobody can type seconds.
-
-It is called with the lock held, right after the check that failed. The answer therefore belongs to the same moment as the refusal.
-
-#### The model: `NotFree`
-
-The refusal has to carry the time. `NotFree` is a kind of `Refused` with one more field, `next_free`. `_check_available` raises it, and the console turns the two times into words in the item's time zone. All other code still sees a `Refused`.
-
-#### The library: `DeskConsole`
-
-There is now one console per terminal, so `actor` and `seen` belong to one thread and need no protection. Its method `handle`, which printed, becomes `answer`, which **returns** the text:
-
-```python
-            case [command, code, *rest]:
-                with self.catalog.desk(code) as desk:       # the lock is held until the text is made
-                    try:
-                        return self._run_on(desk, [command, *rest])
-                    except NotFree as refusal:
-                        raise Refused(f"{refusal} {show_next(refusal.next_free, desk.item.time_zone)}") from None
-```
-
-This is more than tidiness. The text is made from the desk's records, so it must be made with the lock. Sending it goes over a network, and a network can be slow or stuck. If the console printed straight to Ben's connection while holding the drill, a frozen laptop could lock the drill for everybody. **Never wait for a person or a network while holding a lock.**
-
-For a request that lost its slot, the news line works out the next free time at the moment you read it. A time stored when the request was declined could be hours old.
-
-#### The library: `DeskServer`
-
-```python
-    def run(self) -> None:
-        while True:
-            connection, _ = self.listener.accept()          # waits for the next terminal
-            threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
-
-    def _serve(self, connection: socket.socket) -> None:
-        """Answer one terminal, line by line, until it says quit or goes away."""
-        console = self.new_console()
-        try:
-            with connection, connection.makefile("rw", encoding="utf-8", errors="replace",
-                                                 newline="\n") as stream:
-                while (line := stream.readline(LONGEST_LINE)).endswith("\n"):
-                    answer = console.answer(line)           # locks are taken and given back in here
-                    if answer is None:
-                        return
-                    stream.write(answer + "\n\n")           # an empty line ends every answer
-                    stream.flush()
-        except ConnectionError:
-            pass                                            # the terminal is gone; nothing to undo
-```
-
-A **socket** is a program's end of a connection. `socket.create_server(("127.0.0.1", port))` makes the listening one, and `accept` returns a new one for each terminal. `makefile` lets us read and write it like a file.
-
-`endswith("\n")` is the rule "a command is a whole line". When a connection ends halfway, `readline` returns what it has, without the line end, and the loop stops. The limit of 4,096 characters closes the connection of someone who sends an endless line. `daemon=True` means that these threads do not keep the program alive after Ctrl+C.
-
-**Why threads and not `asyncio`?** Python has another way to serve many connections, in which one thread switches between them only at marked places. It handles more idle connections. But with threads, two commands really can be inside the desk at once, so the race can be seen and must be solved. Challenge 4 also runs its requests in threads, and these same locks go on doing the same job there.
-
-#### The program: `client.py`
-
-About 35 lines. It connects, sends `as <name>`, and then repeats: read an answer up to the empty line, show it, use its last line as the prompt, send what you type. It knows the address and the protocol, and imports nothing from the desk. A client never decides anything, so a changed client cannot break a rule.
-
-#### The program: `race.py`
-
-This is how you see the bug. In each round, 100 threads wait at a `threading.Barrier`, a gate that opens when all have arrived. Then all borrow the same slot of a fresh drill:
-
-```python
-    def borrow(who: str) -> None:
-        for catalog, code in slots:
-            gate.wait()                     # nobody starts until everybody is here
             try:
-                with catalog.desk(code) as desk:
-                    desk.borrow_now(who, END)
-            except Refused:
-                pass
+                yield desk
+            finally:
+                self.tell(desk)             # still inside the lock, also after a refusal
 ```
 
-`race(people, rounds, new_lock, new_code)` runs this and returns the number of Confirmed reservations in each round. To take the lock out, pass `nullcontext` as `new_lock`. It is a standard class that fits wherever a `with` does, and stops nobody.
+`desk.told` counts the entries already told, so nothing is told twice. `desk.reminded` holds the reminders already sent. An entry that matches no row tells nobody, as with a changed window. A changed pickup address does tell somebody: whoever has a Confirmed reservation or an open loan, because that person will go there. The notification never contains the pickup code or address. `Notification` has the fields of the domain model, plus the finished sentence (`text`), which is an addition here. "Mark all as read" sends the newest ID on the screen, so one that arrived a second ago stays unread.
 
-You may be surprised by the first result: without the lock, nothing goes wrong. Standard Python runs one thread at a time and lets the others in after about 5 milliseconds, or when a thread waits. (This is the **GIL**, the global interpreter lock. It protects Python itself, not your rules.) A whole `borrow_now` takes a few microseconds, so a switch almost never lands in the gap. **This is what makes races dangerous.** The bug is there, and the test says that all is well. So we help it along in two ways:
+#### The frontend: `web/`
 
-- **Eager switching.** `sys.setswitchinterval(0.000001)` asks Python to change threads far more often. The code is untouched, and the double booking appears. It was there all along.
-- **A slow pickup code.** `borrow_now` asks for a code after the check and before the change. A code source that takes 1 ms makes the gap that long:
+Five files and one font, no build step and no framework:
 
-```python
-def slow_code() -> str:
-    """A pickup code that takes 1 ms. The desk asks for it after the check and before the change."""
-    time.sleep(0.001)
-    return "4821"
+| File | Holds |
+|---|---|
+| `index.html` | an almost empty page: the navigation, one place for messages, one for the screen |
+| `style.css` | the looks: colors, sizes, and what changes on a phone |
+| `parts.js` | small pieces that every screen uses: `el` makes an element, `chip` shows a state, `field` makes a labeled field, `show` writes a time |
+| `calendar.js` | the calendar of one item |
+| `app.js` | the way to the server, the forms, and one function for each screen |
+| `fonts/` | Source Sans 3, one file of 170 KB, with its license |
+
+The font is served from here too, so no other company learns who visits. `api.py` sends every file with `Cache-Control: no-cache`. The browser may keep a file, but asks each time whether it is still the newest, so nobody runs an old page against a new server.
+
+The address after `#` names the screen, so the Back button works. The page decides nothing. **What the state of a record forbids is not offered:** an item on loan has no "Retire item", and a sentence says why. **What only the time forbids stays:** Ana can press "Hand over" one minute too early, because her page may be older than she thinks. The desk answers both.
+
+The part that matters most is the one that sends a change:
+
+```js
+const unanswered = new Map();       // what was asked -> its request key, until an answer arrives
+
+async function change(method, path, body) {
+  const asked = JSON.stringify([method, path, body]);
+  const key = unanswered.get(asked) ?? crypto.randomUUID();
+  unanswered.set(asked, key);
+  for (let wait = 500; ; wait *= 2) {
+    try {
+      const answer = await call(method, path, body, key);
+      unanswered.delete(asked);                 // yes: this intention is finished
+      return answer;
+    } catch (problem) {
+      if (problem instanceof Refusal) unanswered.delete(asked);         // no is an answer too
+      if (problem instanceof Refusal || wait > 2000) throw problem;
+      await new Promise(done => setTimeout(done, wait));                // no answer: same key again
+    }
+  }
+}
 ```
 
-The pause makes a rare bug visible. It does not create it. A correct program must survive a pause anywhere, and with the lock it does.
+The same request without an answer *is* the same intention, so the map finds the key again: on a double click, on a retry, and when Ben presses again after the page gave up. If he changes the time first, it is a different request and gets a new key. A status of 500 or more counts as no answer too, because it says that something broke, and not what was decided.
+
+The calendar shows the difference between drawing and deciding. The server sends periods: a window, a block of the owner, a reservation with its 30 minutes for the inspection. `dayParts` cuts them into the parts of one day:
+
+```js
+// What one day holds: [{ what, from, to }] in minutes, in order and without overlap. Free time that is over is left out.
+export function dayParts(rows, day, now) {
+  const next = plus(day, 1), today = [];
+  for (const { what, start, end } of rows) {
+    const from = what === "open" && wall(start) < now ? now : wall(start), to = wall(end);
+    if (from < to && from.slice(0, 10) < next && to > day + "T00:00")
+      today.push({ what, from: from < day ? 0 : minutes(from), to: to.slice(0, 10) > day ? 1440 : minutes(to) });
+  }
+  const cuts = [...new Set(today.flatMap(part => [part.from, part.to]))].sort((a, b) => a - b), parts = [];
+  cuts.slice(1).forEach((to, n) => {
+    const what = today.filter(part => part.from <= cuts[n] && to <= part.to)
+      .map(part => part.what).sort((a, b) => RANK[b] - RANK[a])[0];
+    const last = parts.at(-1);
+    if (what && last?.what === what && last.to === cuts[n]) last.to = to;
+    else if (what) parts.push({ what, from: cuts[n], to });
+  });
+  return parts;
+}
+```
+
+Where two periods overlap, the stronger one wins (`RANK`): taken before owner's block, and that before open. So a window from 9 AM to 6 PM with a reservation from 2 to 5 PM reads: free 9:00 AM to 2:00 PM, taken 2:00 PM to 5:30 PM, free 5:30 PM to 6:00 PM. `dayParts` knows nothing about shortest and longest loans or who may borrow. Before Cal sends anything, Reserve asks `.../free`, and even that is only information. The desk decides when the request arrives.
+
+Two small functions keep times honest. `wall(time)` takes the first 16 characters, the clock beside the item, and `show(time)` writes them as words. The browser's own zone never takes part.
+
+**What people write is shown as text.** Ana may name her drill `<img src=x onerror=...>`. If the page put that into its HTML, the browser would run it for everyone who looks, signed in as they are. So every element is made by `el` in `parts.js`, which gives it text, and nothing ever assigns `innerHTML`. A second wall stands in `index.html`: a Content-Security-Policy line tells the browser to use scripts, styles and fonts from this server only. It also blocks a `style` attribute in the HTML. The bars of the calendar need widths that no stylesheet can know, so `calendar.js` sets `piece.style.width` from a script, which the policy allows.
 
 ### Build order
 
-1. Copy `challenge-2-lending-desk` to `challenge-3-lending-desk` and run its tests.
-2. Write `race.py` against the code as it is, with plain calls to one desk. See 0 double bookings, then add the slow code and see them.
-3. Give `Catalog` its locks, `codes()` and the `with` form of `desk()`. Change the calls in the console, `main.py` and the tests. The race now has one winner.
-4. Let `DeskConsole.answer` return text, and start as nobody. The console tests now read the returned text.
-5. Write `server.py`, and let `main.py` start it. Try it with two copies of `client.py`.
-6. Put the lock into `TestClock` and into the code counter. Test 100 `list_item` calls, waits and codes at once.
-7. Add `next_free`, `NotFree` and the two places that show it.
-8. Write the race tests under Done When, also through real connections.
+1. Copy `challenge-3-lending-desk` to `challenge-4-lending-desk` and run its tests. Delete `client.py`, `server.py` and later `console.py`; keep its time functions in `text.py`.
+2. Add `Members` with accounts and `Sessions`. Test both without HTTP.
+3. Write `Views` and the `GET` routes, with sign-in. Read an item with a browser at `/docs`.
+4. Add `once`, `decide` and the routes that change things. Send one request ten times.
+5. Add `Notifications` and the `Notifier`, and hook it into `Catalog.desk`. Test every row of the table against a desk, then the reminders with the clock.
+6. Build `parts.js` first, then `calendar.js`, and try `dayParts` with a few periods. Then build `app.js` in the order of one loan: sign-in, My equipment, Explore, Item, Reserve, Incoming requests, My borrowing, Pickup and return. Then the other two.
+7. Add `settle.py`, `--demo` and the demo bar.
+8. Write the browser tests under Done When.
 
 ## Run It
 
-First the bug, and then the bug gone:
-
 ```bash
 cd solution
-python race.py             # 100 people, 1000 rounds; takes a minute or two
+python main.py --demo
 ```
 
 ```
-100 people, one slot
-no lock                    double booked in    0 of 1000 rounds, most winners: 1
-no lock, eager switching   double booked in   91 of 1000 rounds, most winners: 3
-no lock, slow code         double booked in 1000 of 1000 rounds, most winners: 44
-one lock per item          double booked in    0 of 1000 rounds, most winners: 1
-one lock, eager switching  double booked in    0 of 1000 rounds, most winners: 1
-one lock, slow code        double booked in    0 of 1000 rounds, most winners: 1
+Demo. Sign in as ana@example.com, ben@example.com or cal@example.com with demo-password
+ResourceHub is open on http://127.0.0.1:8000. Ctrl+C closes it, and everything is forgotten.
 ```
 
-Your numbers will differ in the second and third row. The first row is honest: we also ran it for 40,000 rounds and saw no double booking. The second row shows what that zero is worth. Look at the third row's reservations and you find a second bug: all the winners are called `R-1`, because each counted the reservations before anyone had added one. The lock fixes that too.
+Open the address twice: as Ana in a normal window, as Ben in a private one. (Two tabs of one window share a cookie, so they are one person.)
 
-Now the product. Start `python main.py --demo`:
+| Who | Does this | Reads |
+|---|---|---|
+| Ana | My equipment, Manage, "Add an availability window": Jan 9, 2027, 9 AM to 6 PM, Add window | `Added. The window is open.` |
+| Ben | Explore, the drill, Reserve. January 9, 2 PM to 5 PM | `Free for this whole time.` |
+| Ben | Send request | `Request sent. R-1 is Pending. Ana has until Sat, Jan 9, 2027, 10:00 AM to answer. The time is not held until then.` |
+| Ana | Incoming requests, Approve | `Approved. R-1 is Confirmed. Ben has it from Sat, Jan 9, 2027, 2:00 PM to 5:00 PM.` |
+| Ben | reload My borrowing | the code `4821` and the address |
+| Ana | the yellow bar: +1 day, four times +1 hour | `It is Sat, Jan 9, 2027, 2:00 PM` |
+| Ana | My equipment, Manage, Pickup and return: `4821`, "Good", Hand over | `Handed over. Ben has it now. EQ-1001 is On loan.` |
+| Ben | Pickup and return, It is back | `Ana is asked to confirm it. EQ-1001 is On loan.` |
+| Ana | reload, Acknowledge the return | `Return acknowledged. EQ-1001 is Awaiting inspection. Inspect it before it can be lent again.` |
+| Ana | Condition "Clean", Pass: release it | `Passed. EQ-1001 is In service and ready.` |
 
-```
-The lending desk is open on 127.0.0.1:8000. Join it with: python client.py Ana
-Ctrl+C closes it, and everything is forgotten.
-```
-
-Then open three terminals. The numbers in brackets give the order in which to type. Ana's terminal:
-
-```
-You are Ana.
-Ana> window EQ-1001 2027-01-09 09:00 18:30                      [1]
-W-1 is open Sat, Jan 9, 2027, 9:00 AM to 6:30 PM.
-Ana> approve EQ-1001 R-1                                        [4]
-* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-1 requested (Ben)
-* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 requested (Cal)
-R-1 is Confirmed for Ben, Sat, Jan 9, 2027, 2:00 PM to 5:00 PM. Ask Ben for the pickup code.
-* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 declined: slot taken
-Ana> approve EQ-1001 R-3                                        [8]
-* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-3 requested (Cal)
-R-3 is Confirmed for Cal, Sat, Jan 9, 2027, 5:30 PM to 6:30 PM. Ask Cal for the pickup code.
-Ana> handover EQ-1001 R-1 4821 "Good"                           [11]
-R-1 is Fulfilled.
-L-1 is Active, due Sat, Jan 9, 2027, 5:00 PM. Ben has it.
-```
-
-Ben's terminal:
+Then the second half of the challenge. `repeat.py` (about 45 lines, standard library) signs in as Ben and sends one request ten times, in three ways. Restart the demo first, then run `python repeat.py` in another terminal:
 
 ```
-You are Ben.
-Ben> request EQ-1001 2027-01-09 14:00 17:00                     [2]
-R-1 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
-Ben> mine                                                       [9]
-* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-1 approved (Ana)
-EQ-1001 Cordless power drill is In service and ready.
-  R-1 is Confirmed. Pickup code 4821 works from Sat, Jan 9, 2027, 2:00 PM until Sat, Jan 9, 2027, 2:30 PM.
-  Pick it up at 12 Example Street, Ann Arbor.
-EQ-1002 Four-person tent is In service and ready.
-Ben> quit                                                       [12]
-The lending desk has closed this terminal.
+one key, one after another    10 answers, 1 reservation: R-1
+one key, at the same moment   10 answers, 1 reservation: R-2
+a new key every time          10 answers, 10 reservations: R-3, R-4, R-5, R-6, R-7, R-8, R-9, R-10, R-11, R-12
 ```
 
-Cal's terminal, where [5] is an empty line:
+The third line is what a nervous finger would do without keys. And if Ana had answered "It is not back", the operator would see this:
 
 ```
-You are Cal.
-Cal> request EQ-1001 2027-01-09 16:00 17:00                     [3]
-R-2 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
-Cal>                                                            [5]
-* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 declined: slot taken. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.
-Cal> request EQ-1001 2027-01-09 17:30 18:30                     [6]
-R-3 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
-Cal> request EQ-1001 2027-01-09 14:30 15:30                     [7]
-Refused: The slot is taken for part of that time. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.
-Cal> wait 28h10m                                                [10]
-* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-3 approved (Ana)
-It is Sat, Jan 9, 2027, 2:10 PM.
-Cal> borrow EQ-1001 15:20                                       [13]
-Refused: EQ-1001 is not ready: it is on loan.
+$ export OPERATOR_KEY=demo-operator
+$ python settle.py
+EQ-1001 Cordless power drill: L-1 is Disputed.
+  Ana (owner): The porch was empty
+  Ben (borrower): I left it on the porch
+$ python settle.py EQ-1001 back
+Settled. EQ-1001 is Awaiting inspection.
 ```
-
-Three things to see. Cal lost his slot in Ana's terminal and was told in his own, without a name. The time suggested at [7] was still free, because Cal's own request for it holds nothing until Ana approves it at [8]. And Cal moved the clock at [10], after which Ana could hand over at [11]. In step 13, no time is named: after R-3 the calendar has no free period of that length left.
 
 ## Done When
 
-The PRD's check is: **100 people race for one slot 1,000 times, with exactly one winner each time.**
+The PRD's check is: **an owner and a borrower complete a loan in two browsers, and sending one request 10 times creates one reservation.**
 
-A race test needs a partner. A test that also passes without the lock proves nothing, so run each one with the lock taken out and see it fail. Use eager switching in the tests with the lock as well, or they mostly test luck.
+For the first half, use **Playwright** (`pip install playwright`, then `playwright install chromium`), a library that drives a real browser from Python. Each person gets a browser context, which has its own cookies.
 
-| Test | Size | With the lock | Without it |
-|---|---|---|---|
-| Borrow now, one slot | 100 people, 1,000 rounds, eager switching | exactly one Confirmed, every round | in 20 rounds with the slow code: at least two, every round |
-| Approve competing requests | 100 requests for one slot, all approved at once, 50 rounds | 1 Confirmed, 99 Declined | two Confirmed in about 1 round in 20 with eager switching |
-| Through real connections | 100 terminals, 20 slots | one Confirmed; 99 read "slot is taken" | not run |
-
-Approvals fail less often because confirming one request declines the others at once, which closes most of the gap. Most is not all.
-
-The three exception rows:
-
-| PRD exception | The test does this, and expects this |
+| Test | Expects |
 |---|---|
-| Two people confirm the same slot at once | the tests above; the loser's next free time is one they can really request |
-| Owner blocks a date while someone is booking it | 300 rounds against `approve` and 300 against `borrow`: always exactly one of the two, and each side is first at least once |
-| Pickup is confirmed just as the deadline passes | 500 rounds of a handover against the last minute: Fulfilled with one loan, or Expired with none, and both happen |
+| Ana on a desktop and Ben on a phone screen go through a whole loan, through the pages only (the test itself moves the clock) | the loan ends as Returned; Ben's browser is set to Tokyo and still reads 2 PM; no script errors |
+| One request 10 times, one after another, and 10 times at once (20 rounds, eager switching from Challenge 3) | one reservation, and ten equal answers |
+| The same without a shared key | ten reservations; this shows that the test can fail |
+| `borrow` 10 times at once; a handover twice | one reservation, one pickup code; one loan |
+| The network drops the first two answers | the page asks again by itself, three times one key, one reservation |
+| A form submitted 10 times in a row by the page | one reservation |
 
-The last row needs one more test, which leaves nothing to chance. Hold the drill's lock at 2:29, start the handover in another thread, move the clock to 2:30, and give the lock back. The handover must be refused with `R-1 is Expired (pickup missed), so it cannot be handed over.` If you read the clock before the lock, this test fails.
+The PRD's exception rows:
+
+| PRD exception | Test |
+|---|---|
+| Same request is sent twice (marked 4) | the rows above, with the same answer both times |
+| Owner never answers "it is back" (marked 2; the reminder was left for now) | after 24 hours Ana has one reminder, after 48 hours the return is Disputed |
 
 And the rest:
 
-| Test | Checks |
+| Area | Test |
 |---|---|
-| Next free time | 200 random calendars: the same answer as trying every minute of a day; none for an item that takes no requests |
-| Shared things | 100 `list_item` at once give 100 codes in order; 100 waits of a minute move the clock 100 minutes; no pickup code is given twice |
-| Waiting | while one thread holds the drill, looking at the drill waits, and looking at the tent does not |
-| Terminals | half a line runs nothing; a whole line runs even if nobody reads the answer; a terminal that stops reading holds up nobody; `quit` ends one terminal |
-| Everything at once | 20 terminals type 300 random commands each, 10 times: no thread gets stuck, no blocked periods overlap, at most one open loan per item, at most one loan per reservation, and no history goes back in time |
+| Keys | a refusal is repeated after the slot became free; one wrong code sent 10 times counts once; a changed body is refused; Cal gets nothing with Ben's key; listing 10 times at once lists one item |
+| Accounts | the stored password is unreadable; 40 wrong sign-ins at once are five tries; a stranger who uses up the five tries does not lock Ana out; a cookie copied before signing out is worthless after; two sign-ups with one email at once make one account; nobody can take the name of the operator or of the product, which the history shows for whoever is no member |
+| Access | every route except signing up, in and out, and the demo's, answers 401 without a session; a request from another origin answers 403; the code reaches only Ben, and only while R-1 is Confirmed; the address reaches Ben until the loan is closed, and Cal never; only Ana reads how many wrong codes were tried |
+| Notifications | every kind of activity entry either has a row in the table or is on a list of those that tell nobody; the five reminders come once each, at the right minute; a new pickup address is told to the borrower who needs it, and to nobody else; none comes if nobody opens the item |
+| Search | each filter; "available now"; a result that has gone out of date is refused by the desk (BR-14) |
+| Screens | all ten and the three pages behind My equipment, 390 and 1280 pixels wide: nothing sticks out, every button and field is at least 40 pixels high; text stands out from its ground by at least 4.5 to 1, borders of fields by 3 to 1; an item named `<img ...>` appears as those characters; the policy blocks nothing of ours |
+| Calendar | what a day holds, in ten cases, and its bar; another month, across the change of clocks; a booking over several days with the keyboard only |
+| Pickup and return | in twelve states, Ana and Ben are each offered what is possible, and nothing that is always refused; Enter in a field decides nothing in the inspection |
+| Questions and focus | before "Retire item" the page asks; the keyboard stays inside the question, and Escape changes nothing; a new screen begins at its heading |
+| Load | 100 borrow requests at once through HTTP: one 200, 99 times 409 (QR-01); 20 clients with 100 random requests each: no error, no broken rule |
 
-**Every earlier test still passes.** Two things changed openly in them: a desk from the catalog is opened with `with`, and console tests read what `answer` returns.
+**Every earlier test still passes.** Those of the console and the line protocol went away with them, and what they checked is now checked through HTTP: who sees what, the next free time, input that makes no sense.
 
 What happened when we ran this: [behavior record](results/behavior.md), [test report](results/test-report.md).
 
 ## What's Missing
 
-- **Proof of who you are.** `python client.py Ana` works for anyone, and only on this machine. Accounts, sign-in and a browser are Challenge 4.
-- **Repeating a command safely.** If the connection breaks after you send `borrow`, you cannot tell whether it ran. Sending it again is refused as "slot taken", by your own reservation. Request keys give the first answer again: Challenge 4 (FR-17, BR-11).
-- **News that finds you.** You see what others did only when you press Enter, and the program visits every item to find out. Notifications kept per member are Challenge 4 (FR-25).
-- **Memory after closing.** Ctrl+C now makes everybody lose everything. Saving is Challenge 5.
-- **More than one program.** A lock lives in the memory of one process. Start a second copy of this program and it has its own drill with its own lock, and both can say Confirmed. Challenge 9 makes that happen on purpose, and Challenge 10 fixes it.
+- **Memory after closing.** Ctrl+C now loses accounts too. Saving is Challenge 5.
+- **Reminders on time.** They wait until someone opens the item. Challenge 5 adds a background sweep.
+- **A reload forgets unanswered keys.** They live in the page. After a reload, look at My borrowing before you ask again.
+- **Fast search.** Every search opens every item in turn, one lock after another. Fine for a hundred, not for 100,000. Challenges 6 and 7 begin on that, and 17 gives search a view of its own.
+- **Which request failed, and why.** A 500 leaves only a line in the terminal. Challenge 8.
+- **Limits on the number of requests.** Only sign-ins and pickup codes are limited, and somebody with many addresses gets five tries from each of them. General limits come in Challenge 11.
+- **Email.** Nobody checks that an address is real, and a forgotten password stays forgotten. Sending email starts in Challenge 14. The PRD does not mention resetting a password or closing an account.
+- **More than one machine.** The server listens on `127.0.0.1` only, without encryption. The product goes public after Challenge 10.
 
 ## Notes
 
-- **A check is only true while nobody else can change the answer.** Whenever you see "if it is free, take it", ask what could happen between the two halves. The same gap waits in files, databases and web forms.
-- **Lock what is decided together, no more and no less.** Smaller than an item would split a check from its change. Larger would make strangers wait for each other. The size came from the domain model, not from the code.
-- **Tests do not prove the absence of a race.** 40,000 clean rounds without a lock looked perfect. What convinces is the reasoning about the gap. The test is there to catch you when the reasoning, or a later change, is wrong.
-- **The layers paid off.** Three challenges of rules went from one user to a hundred without a new rule. The lock restored the one thing they silently relied on.
+- **A good core does not know who is calling.** The desk went from a keyboard to a socket to a browser, and its rules did not notice. If a new way in makes you change a rule, the rule was in the wrong place.
+- **No answer is not the same as no.** Over a network there are three results: yes, no, and silence. Every program that sends requests must decide what to do with silence. "Ask again, with the same key" works from here to the last challenge, where queues and shards repeat requests all the time.
+- **The browser belongs to the visitor.** Anyone can change `app.js` in their own browser, or send requests without it. So the page makes things pleasant and the server makes them true. Never send what someone may not see, and never believe who they say they are.
+- **Count first, check after.** The key, the sign-in tries and the booking are one lesson in three places: whatever limits something must be claimed before the slow part, not after.
+- **The activity list turned out to be a list of events.** The notifier reads it in order, remembers how far it got, and never touches the desk's rules. Challenge 15 does exactly this with other machinery.
 
 ### Toward the final architecture
 
 | Today | Becomes | In challenge |
 |---|---|---|
-| `client.py` | the web app | 4 |
-| `DeskServer` and its line protocol | an HTTP API over the same catalog, then several identical app copies | 4, 9 |
-| One thread per terminal | one thread per request, from a pool | 4 |
-| `with catalog.desk(code)`: the item's lock | the same block, now one transaction instead of a lock; then a database that refuses overlaps itself; then one shard that decides about the item | 5, 10, 13 |
-| "No command holds two items" | no transaction spans two items, so items can live in different shards | 13 |
-| `next_free`, worked out on the spot | shown on the item page, then also a read view that may be seconds old | 4, 17 |
-| `race.py` | the test for two copies that fails, and then passes with three | 9, 10 |
+| `web/` | Web app: the same screens with the same look; later challenges add only what they need | stays |
+| `settle.py` and its key | Operator, still without a screen | stays |
+| `decide` and the routes that change things | Booking commands, in several identical app copies | 9, 10 |
+| The `GET` routes over every desk | Read queries, from a shared cache, read replicas and ready-made read views | 11, 12, 17 |
+| `first_results`, kept with the item | rows in the item's shard, saved in the same transaction as the change | 5, 10, 13 |
+| `Members`, `Sessions` | Member data; the count of open borrowings joins it | 5, 18 |
+| `Notifications` | Notifications, kept and never rebuilt | 5 |
+| `Notifier` reading the activity list | Event consumers reading the event log | 15 |
+| Reminders found when an item is opened | a sweep, then background jobs, then the reservation workflow | 5, 14, 18 |

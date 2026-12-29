@@ -1,0 +1,255 @@
+title = "Challenge 4, HTTP"
+
+[groups.browser]
+files = ["test_browser.py"]
+needs = ["chrome"]
+
+[groups.races]
+files = ["test_races.py"]
+
+[groups.api]
+files = ["test_api.py", "test_same_request.py"]
+
+[[checks]]
+name = "A loan in two browsers"
+test = "test_browser.py::test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers"
+done = "Ana on a desktop and Ben on a phone went through one loan, through the pages only. The test moved the clock. Ben's browser was set to Tokyo."
+expected = "Ben reads the times beside the drill, the loan ends as Returned, and no script fails."
+pictures = ["loan-1-request-sent-phone", "loan-2-request-waits-desktop", "loan-3-code-phone", "loan-4-hand-over-desktop",
+  "loan-5-on-loan-phone", "loan-6-is-it-back-desktop", "loan-7-inspect-desktop", "loan-8-returned-phone"]
+
+[[checks]]
+name = "One request 10 times, one after another"
+test = "test_same_request.py::test_one_request_sent_10_times_one_after_another"
+done = "Ben's request was sent 10 times with the same key."
+expected = "One reservation, and the same answer each time."
+
+[[checks]]
+name = "One request 10 times at the same moment"
+test = "test_same_request.py::test_one_request_sent_10_times_at_the_same_moment"
+done = "The same, but all 10 at once, in 20 rounds. Each round used a new key."
+expected = "One reservation for each of the 20 rounds, and one answer in each round."
+
+[[checks]]
+name = "The same without a shared key"
+test = "test_same_request.py::test_without_a_shared_key_the_same_click_makes_ten"
+done = "The request was sent 10 times, each time with another key."
+expected = "Ten reservations. This shows that the test above can fail."
+
+[[checks]]
+name = "Borrow now 10 times at the same moment"
+test = "test_same_request.py::test_borrow_now_10_times_at_the_same_moment"
+done = "Ben's Borrow now was sent 10 times at once with one key."
+expected = "One reservation and one pickup code."
+
+[[checks]]
+name = "A handover twice"
+test = "test_same_request.py::test_a_handover_sent_twice_starts_one_loan"
+done = "Ana's handover was sent twice with one key."
+expected = "One loan."
+
+[[checks]]
+name = "The network drops two answers"
+test = "test_browser.py::test_a_lost_answer_is_asked_for_again_with_the_same_key"
+done = "Ben pressed Send request. The server decided, but the first two answers never reached the page."
+expected = "The page asks three times with one key, and there is one reservation."
+
+[[checks]]
+name = "Another way on after a reload without an answer"
+test = "test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out"
+done = "Ben loaded the page anew, and the question who he is got no answer. Then he pressed \"ResourceHub\" at the top, and not \"Try again\"."
+expected = "The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in."
+
+[[checks]]
+name = "A form submitted 10 times"
+test = "test_browser.py::test_a_double_click_makes_one_request"
+done = "The page submitted Ben's form 10 times in a row."
+expected = "One reservation."
+
+[[checks]]
+name = "The owner does not answer: the reminder"
+test = "test_notifications.py::test_the_reminders_of_one_loan"
+done = "Ben said that the drill is back. 24 hours passed, and then 24 more."
+expected = "After 24 hours Ana has one reminder that the return is not answered. After 48 hours she is told that it is disputed."
+
+[[checks]]
+name = "The owner does not answer: 48 hours"
+test = "test_deadlines.py::test_no_answer_for_48_hours_disputes_the_return"
+done = "The clock moved to one minute before 48 hours, then to 48 hours."
+expected = "Return claimed, then Disputed, and the item is Missing."
+
+[[checks]]
+name = "A refusal is repeated too"
+test = "test_same_request.py::test_a_refusal_is_a_first_result_too"
+done = "Cal was refused, then the slot became free. Cal's request came again with the old key, and then with a new one."
+expected = "The old key gets the old answer. The new key gets a reservation."
+
+[[checks]]
+name = "One wrong pickup code 10 times"
+test = "test_same_request.py::test_one_wrong_pickup_code_sent_10_times_counts_once"
+done = "One wrong code was sent 10 times with one key."
+expected = "It counts as one try."
+
+[[checks]]
+name = "Another member's key"
+test = "test_same_request.py::test_a_key_belongs_to_one_member"
+done = "Cal sent Ben's request with Ben's key."
+expected = "Cal is refused and does not read Ben's pickup code."
+
+[[checks]]
+name = "40 wrong passwords at once"
+test = "test_accounts.py::test_40_guesses_at_once_are_five_guesses"
+done = "40 wrong passwords for one email arrived at the same moment."
+expected = "Five were checked, and 35 were refused without a look."
+
+[[checks]]
+name = "The cookie"
+test = "test_accounts.py::test_the_cookie"
+done = "Ana signed in, and the test read the header that sets the cookie."
+expected = "Scripts cannot read it, other sites do not send it, and it holds no name."
+
+[[checks]]
+name = "Nothing without signing in"
+test = "test_api.py::test_everything_but_signing_in_needs_a_session"
+done = "Every route except the open ones was asked without a session."
+expected = "Every one answers 401."
+
+[[checks]]
+name = "Who sees the code and the address"
+test = "test_api.py::test_only_the_borrower_sees_the_code_and_only_while_confirmed"
+done = "At each point of a loan, everything that Ben and Cal can read was searched for the pickup code and for the address."
+expected = "Ben sees the code only while the reservation is Confirmed. He sees the address until the loan is closed. Cal sees neither."
+
+[[checks]]
+name = "How many tries are left"
+test = "test_api.py::test_only_the_owner_sees_how_many_wrong_codes_were_tried"
+done = "Ana typed a wrong pickup code five times."
+expected = "She reads 1 to 4 wrong tries, and 0 after the fifth, because Ben has a new code. Ben and Cal never read the number."
+
+[[checks]]
+name = "How many tries are left, on the page"
+test = "test_browser.py::test_the_owner_reads_how_many_tries_are_left"
+done = "The same through Pickup and return."
+expected = "The number stands under the field. After the fifth the page says that there is a new code."
+
+[[checks]]
+name = "A request from another site"
+test = "test_accounts.py::test_another_site_cannot_send_requests_for_a_member"
+done = "Three other sites sent a change with Ana's cookie."
+expected = "403 each time, and nothing changes."
+
+[[checks]]
+name = "A search result never decides"
+test = "test_api.py::test_a_search_result_never_decides"
+done = "Cal found the drill free. Ben booked it, and then Cal asked for it."
+expected = "The desk refuses."
+
+[[checks]]
+name = "Every screen on a phone and on a desktop"
+test = "test_browser.py::test_every_screen_is_usable"
+done = "Every screen was opened at 390 and at 1280 pixels, and also a dialog, a settled report and a long list of windows. On the phone the menu and the search were opened too."
+expected = "Nothing is wider than the window, and nothing to press is lower than 40 pixels."
+pictures = [
+  "sign-in-phone", "sign-in-desktop", "explore-phone", "explore-desktop", "item-phone", "item-desktop", "reserve-phone", "reserve-desktop",
+  "borrowing-phone", "borrowing-desktop", "equipment-phone", "equipment-desktop", "manage-phone", "manage-desktop", "new-phone", "new-desktop",
+  "edit-phone", "edit-desktop", "requests-phone", "requests-desktop", "pickup-phone", "pickup-desktop", "notifications-phone",
+  "notifications-desktop", "activity-phone", "activity-desktop", "profile-phone", "profile-desktop", "dialog-retire-phone", "menu-open-phone"]
+
+[[checks]]
+name = "Contrast"
+test = "test_browser.py::test_contrast"
+done = "The contrast of every text, field and bar was worked out from its colors, on every screen for Ana and for Ben, at both sizes."
+expected = "At least 4.5 for text. For large text, and for the edges of fields and bars, at least 3."
+
+[[checks]]
+name = "HTML in a name"
+test = "test_browser.py::test_what_people_write_is_shown_as_text"
+done = "Ana named the drill with HTML that would run a script. Ana and Ben opened every screen."
+expected = "Both read the characters, and nothing runs."
+
+[[checks]]
+name = "What a day says"
+test = "test_browser.py::test_the_calendar_of_another_month"
+done = "Ben, in Tokyo, looked at four days in March around the night in which the clocks change."
+expected = "Each day says what is free on the clock beside the drill."
+
+[[checks]]
+name = "A time that is taken"
+test = "test_browser.py::test_the_loser_can_take_the_next_free_time_with_one_press"
+done = "Cal asked for a time inside Ben's reservation, and then took the next free time that the page offered."
+expected = "The reservation begins at 5:30 PM."
+pictures = ["time-not-free-phone"]
+
+[[checks]]
+name = "The owner cancels"
+test = "test_browser.py::test_the_owner_cancels_a_confirmed_reservation"
+done = "Ana cancelled R-1, once on Manage and once on Pickup and return."
+expected = "Both times it is cancelled by the owner, and Ben is told."
+
+[[checks]]
+name = "What a borrower reads at the end"
+test = "test_browser.py::test_what_a_borrower_reads_at_the_end"
+done = "A lending ended in five ways, and Ben opened Pickup and return afterwards."
+expected = "The page names the ending and what Ben can do next."
+
+[[checks]]
+name = "Both sides of a disputed return"
+test = "test_browser.py::test_both_accounts_after_48_hours"
+done = "Nobody answered for 48 hours. Then Ana and Ben each gave their account."
+expected = "Each reads what the other wrote."
+pictures = ["both-accounts-phone"]
+
+[[checks]]
+name = "100 requests for one slot"
+test = "test_same_request.py::test_100_requests_race_for_one_slot_through_http"
+done = "Ten people sent ten requests each for one slot, all at the same moment."
+expected = "One 200, 99 times 409, and no error."
+
+[[checks]]
+name = "20 browsers at random"
+test = "test_api.py::test_twenty_browsers_at_random"
+done = "20 clients sent 100 random requests each, in three runs."
+expected = "No error in any run, and no rule is broken."
+
+[[checks]]
+name = "The name operator"
+test = "test_accounts.py::test_nobody_takes_the_name_operator_later"
+done = "Ana changed her name in her profile to operator and to Product, and to the words that the history shows for them."
+expected = "Each is refused, and she is still called Ana. In the history these names stand for whoever is no member."
+
+[[checks]]
+name = "At least one hour"
+test = "test_browser.py::test_a_booking_under_an_hour_is_refused"
+done = "Cal asked in Chrome for 59 minutes, and then for an hour. The next day, at 10 AM, Cal borrowed at once, first until 10:59 and then until 11."
+expected = "The page says that a booking lasts at least one hour, and so does the desk. The hour is accepted, both times."
+
+[[checks]]
+name = "Damage found after the return"
+test = "test_browser.py::test_damage_found_after_the_return_is_told_to_the_last_borrower"
+done = "Ana acknowledged the return, found damage and reported it before her inspection. Ben opened the notice on his phone and answered."
+expected = "Ben is told, reads what Ana wrote and answers once. Ana reads his answer."
+pictures = ["damage-after-return-phone"]
+
+[[checks]]
+name = "Who reads a report of damage"
+test = "test_api.py::test_damage_found_after_the_return_can_be_answered_by_the_last_borrower_only"
+done = "The same through the API. Cal tried to answer too, and then borrowed the drill next."
+expected = "Ben can answer once. Cal gets a 404, and reads nothing of it, also as the next borrower."
+
+[[checks]]
+name = "A new pickup address"
+test = "test_notifications.py::test_a_new_pickup_address_is_told_to_the_borrower_who_needs_it"
+done = "Ben's reservation was Confirmed and Cal's still waited. Ana changed the address, saved the same address again, and changed something else."
+expected = "Ben gets one notice, without the address in it, and finds the new address in his reservation. Cal is told nothing."
+
+[[checks]]
+name = "A stranger guesses a password"
+test = "test_accounts.py::test_wrong_passwords_count_for_the_visitor_who_typed_them"
+done = "A stranger typed six wrong passwords for Ana's account. Then Ana signed in from another address."
+expected = "The stranger is stopped at the sixth. Ana signs in."
+
+[[checks]]
+name = "A stranger with made-up addresses"
+test = "test_accounts.py::test_a_made_up_address_gives_no_new_tries"
+done = "The program was started as people start it. A stranger typed eight wrong passwords for Ana's account, and each time claimed to come from another address."
+expected = "The stranger is stopped at the sixth all the same."

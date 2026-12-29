@@ -1,4 +1,5 @@
 import itertools
+import os
 import secrets
 import sys
 import threading
@@ -6,15 +7,21 @@ from collections.abc import Callable
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import uvicorn
+from fastapi import FastAPI
+
+from api import make_app
 from catalog import Catalog
-from clock import SystemClock, TestClock
-from console import DeskConsole
+from clock import Clock, SystemClock, TestClock
 from members import Members
 from models import Category, Member
-from server import DeskServer
+from notifications import Notifications
+from notifier import Notifier
+from sessions import Sessions
 
 DETROIT = ZoneInfo("America/Detroit")
 PORT = 8000
+DEMO_PASSWORD = "demo-password"
 
 
 def random_code() -> str:
@@ -48,25 +55,33 @@ def list_first_items(catalog: Catalog, ana: Member, ben: Member) -> None:
         time_zone=DETROIT)
 
 
-def main() -> None:
-    if "--demo" in sys.argv[1:]:
-        clock = TestClock(datetime(2027, 1, 8, 10, 0, tzinfo=DETROIT))
-        new_code = counted_codes(4821)
-    else:
-        clock = SystemClock()
-        new_code = random_code
+def build(clock: Clock, new_code: Callable[[], str], operator_key: str, demo: bool = False) -> FastAPI:
+    """Wire everything together. Only a demo starts with people and items in it."""
+    members, notifications = Members(clock), Notifications()
+    catalog = Catalog(clock, new_code, tell=Notifier(members, notifications).tell)
+    accounts = []
+    if demo:
+        people = [members.sign_up(name, f"{name.lower()}@example.com", DEMO_PASSWORD, "Ann Arbor, MI")
+                  for name in ("Ana", "Ben", "Cal")]
+        list_first_items(catalog, *people[:2])
+        accounts = [member.email for member in people]
+    app = make_app(catalog, members, Sessions(clock), notifications, operator_key, accounts)
+    app.state.catalog = catalog             # so that tests can look at the records
+    return app
 
-    members = Members()
-    ana, ben, cal = (members.add(name, "Ann Arbor, MI") for name in ("Ana", "Ben", "Cal"))
-    catalog = Catalog(clock, new_code)
-    list_first_items(catalog, ana, ben)
-    server = DeskServer(lambda: DeskConsole(catalog, members, DETROIT), PORT)
-    print(f"The lending desk is open on 127.0.0.1:{PORT}. Join it with: python client.py Ana")
-    print("Ctrl+C closes it, and everything is forgotten.")
-    try:
-        server.run()
-    except KeyboardInterrupt:
-        print()
+
+def main() -> None:
+    demo = "--demo" in sys.argv[1:]
+    if demo:
+        app = build(TestClock(datetime(2027, 1, 8, 10, 0, tzinfo=DETROIT)), counted_codes(4821),
+                    "demo-operator", demo=True)
+        print(f"Demo. Sign in as ana@example.com, ben@example.com or cal@example.com with {DEMO_PASSWORD}")
+    else:
+        operator_key = os.environ.get("OPERATOR_KEY") or secrets.token_urlsafe(16)
+        app = build(SystemClock(), random_code, operator_key)
+        print(f"The operator's key for settle.py is {operator_key}")
+    print(f"ResourceHub is open on http://127.0.0.1:{PORT}. Ctrl+C closes it, and everything is forgotten.")
+    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning", proxy_headers=False)   # a visitor cannot say where they come from
 
 
 if __name__ == "__main__":

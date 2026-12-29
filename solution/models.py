@@ -1,6 +1,7 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 from zoneinfo import ZoneInfo
 
 
@@ -17,6 +18,14 @@ class WrongCode(Refused):
     """The one refusal that leaves a mark: the try has been counted."""
 
 
+class NotAllowed(Refused):
+    """Only somebody else may do this."""
+
+
+class NotFound(Refused):
+    """There is no such thing, or none that this person may know about."""
+
+
 class NotFree(Refused):
     """The item cannot be had at that time. Says when it can, if the calendar knows."""
 
@@ -25,11 +34,44 @@ class NotFree(Refused):
         self.next_free = next_free
 
 
+class NotSignedIn(Refused):
+    """We do not know who is asking."""
+
+
+class TooManyTries(Refused):
+    """Too many wrong sign-ins for one email."""
+
+
+class NotUnderstood(Refused):
+    """The request makes no sense as it stands, whatever the state of the item."""
+
+
 @dataclass(frozen=True)
 class Member:
     id: str                 # M-101
     name: str
+    email: str              # unique, used to sign in, shown to nobody else
     general_area: str
+    password: str = field(repr=False)       # a salt and a scrypt hash, never the password
+    profile: str = ""
+
+
+@dataclass(frozen=True)
+class FirstResult:
+    asked: str              # the request, to notice a key that is used for something else
+    answer: Any             # what was sent back; the desk does not look inside
+
+
+@dataclass(frozen=True)
+class Notification:
+    id: str                 # N-1
+    member_id: str          # who it is for
+    type: str               # "Reservation requested", "Reminder: return is due soon"
+    item: str               # EQ-1001, so that the page can link to it
+    record: str             # the record it is about
+    text: str               # the whole sentence, in the item's time zone
+    sent_at: datetime
+    read: bool = False
 
 
 class ItemState(StrEnum):

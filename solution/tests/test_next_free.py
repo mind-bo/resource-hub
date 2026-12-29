@@ -6,7 +6,7 @@ import pytest
 
 from helpers import BORROWER, OTHER, OWNER, at, bare_desk
 from models import NotFree, Refused
-from test_console import new_console, type_in
+from web import SLOT
 
 MINUTE = timedelta(minutes=1)
 
@@ -84,22 +84,31 @@ def test_borrow_now_while_the_item_is_not_ready():
     assert not isinstance(refusal.value, NotFree)
 
 
-CALENDAR = ["window EQ-1001 2027-01-09 09:00 18:30", "window EQ-1001 2027-01-10 09:00 18:00"]
 NEXT = "The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM."
+LATE = {"kind": "Book for later", "start": "2027-01-09T16:00", "end": "2027-01-09T17:00"}
 
 
-def test_the_loser_reads_the_next_free_time_and_not_who_won():
-    console = new_console()
-    type_in(console, *CALENDAR, "as Ben", "request EQ-1001 2027-01-09 14:00 17:00", "as Cal",
-            "request EQ-1001 2027-01-09 16:00 17:00", "as Ana", "approve EQ-1001 R-1")
-    assert type_in(console, "as Cal")[1:] == [
-        f"* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 declined: slot taken. {NEXT}"]
-    [answer] = type_in(console, "request EQ-1001 2027-01-09 15:00 16:00")
-    assert answer == f"Refused: The slot is taken for part of that time. {NEXT}"
+def newest_notice(person):
+    return person.get("/api/notifications").json()["notifications"][0]["text"]
 
 
-def test_no_next_time_is_named_for_an_item_that_takes_no_requests():
-    console = new_console()
-    type_in(console, *CALENDAR, "as Ben", "request EQ-1001 2027-01-09 14:00 17:00", "as Cal",
-            "request EQ-1001 2027-01-09 16:00 17:00", "as Ana", "approve EQ-1001 R-1", "pause EQ-1001")
-    assert type_in(console, "as Cal")[1].endswith("EQ-1001 R-2 declined: slot taken")
+def test_the_loser_reads_the_next_free_time_and_not_who_won(people):
+    ana, ben, cal = people
+    ben.post("/api/items/EQ-1001/reservations", SLOT)
+    cal.post("/api/items/EQ-1001/reservations", LATE)
+    ana.post("/api/items/EQ-1001/reservations/R-1/approve")
+    assert newest_notice(cal) == ("Declined: Cordless power drill (EQ-1001), Sat, Jan 9, 2027, 4:00 PM to 5:00 PM."
+                                  f" The slot is taken. {NEXT}")
+    answer = cal.post("/api/items/EQ-1001/reservations", LATE)
+    assert answer.status_code == 409
+    assert answer.json() == {"refused": f"The slot is taken for part of that time. {NEXT}",
+                             "next_free": {"start": "2027-01-09T17:30:00-05:00", "end": "2027-01-09T18:30:00-05:00"}}
+
+
+def test_no_next_time_is_named_for_an_item_that_takes_no_requests(people):
+    ana, ben, cal = people
+    ben.post("/api/items/EQ-1001/reservations", SLOT)
+    cal.post("/api/items/EQ-1001/reservations", LATE)
+    ana.post("/api/items/EQ-1001/steps/pause")
+    ana.post("/api/items/EQ-1001/reservations/R-1/approve")
+    assert newest_notice(cal).endswith("The slot is taken. ")

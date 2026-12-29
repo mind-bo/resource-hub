@@ -86,7 +86,7 @@ def test_every_public_step_of_the_desk_is_in_the_table():
     from desk import LendingDesk
     takes_actor = {name for name, f in vars(LendingDesk).items()
                    if look.isfunction(f) and "actor" in look.signature(f).parameters
-                   and not name.startswith("_") and name != "sees"}
+                   and not name.startswith("_") and name not in ("sees", "once")}
     used = {name for _, act, _ in STEPS.values() for name in act.__code__.co_names}
     assert takes_actor <= used and len(takes_actor) == 26
 

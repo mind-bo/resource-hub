@@ -80,6 +80,8 @@ MORE_COMMANDS = {
     "borrow-now on": lambda d: d.set_borrow_now(OWNER, True),
     "borrow-now off": lambda d: d.set_borrow_now(OWNER, False),
     "edit": lambda d: d.edit(OWNER, condition_notes="Worn"),
+    "new address": lambda d: d.edit(OWNER, pickup_address=f"{len(d.activity)} Other Road"),
+    "same address": lambda d: d.edit(OWNER, pickup_address=d.item.pickup_address),
     "wrong code": lambda d: d.hand_over(OWNER, last(d), "0000", "Good"),
     "request by another": lambda d: d.request_later(OTHER, soon(d, 2), soon(d, 5)),
     "borrow by another": lambda d: d.borrow_now(OTHER, soon(d, 2)),

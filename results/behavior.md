@@ -1,105 +1,332 @@
-# Challenge 3, Multiple Clients, Concurrent Access: what was done and what happened
+# Challenge 4, HTTP: what was done and what happened
 
 Written by `run.py`. Every value under "Happened" was recorded by the test while it ran.
 
-Code 9a8fcd9bb243. First group begun 2026-12-28 20:39 UTC, last group 2026-12-28 20:39 UTC.
+Code c0028dc69689. First group begun 2026-12-28 20:40 UTC, last group 2026-12-28 20:40 UTC.
 Python 3.13.18, Linux, 4 processors.
 
-## 1. 100 people race for one slot
+## 1. A loan in two browsers
 
-- **Done:** 100 people borrowed the same slot at the same moment, in 1,000 rounds. Python changed threads as often as it could.
-- **Expected:** Exactly one Confirmed in every round.
-- **Happened:** rounds: 1000; most winners in a round: 1; fewest winners in a round: 1
-- **Test:** `test_races.py::test_100_people_race_for_one_slot_1000_times`, passed
+- **Done:** Ana on a desktop and Ben on a phone went through one loan, through the pages only. The test moved the clock. Ben's browser was set to Tokyo.
+- **Expected:** Ben reads the times beside the drill, the loan ends as Returned, and no script fails.
+- **Happened:** the code Ben reads: 4821; the time Ben reads in Tokyo: Sat, Jan 9, 2027, 2:00 PM. Collect it by 2:30 PM; the loan at the end: Returned; script errors: 0
+- **Test:** `test_browser.py::test_an_owner_and_a_borrower_complete_a_loan_in_two_browsers`, passed
+- ![loan-1-request-sent-phone](screens/loan-1-request-sent-phone.png)
+- ![loan-2-request-waits-desktop](screens/loan-2-request-waits-desktop.png)
+- ![loan-3-code-phone](screens/loan-3-code-phone.png)
+- ![loan-4-hand-over-desktop](screens/loan-4-hand-over-desktop.png)
+- ![loan-5-on-loan-phone](screens/loan-5-on-loan-phone.png)
+- ![loan-6-is-it-back-desktop](screens/loan-6-is-it-back-desktop.png)
+- ![loan-7-inspect-desktop](screens/loan-7-inspect-desktop.png)
+- ![loan-8-returned-phone](screens/loan-8-returned-phone.png)
 
-## 2. The same race without the lock
+## 2. One request 10 times, one after another
 
-- **Done:** The lock was taken out, and the pickup code took 1 ms. 100 people borrowed the same slot, in 20 rounds.
-- **Expected:** At least two Confirmed in every round. This shows that the race can catch a double booking.
-- **Happened:** rounds: 20; rounds with two or more winners: 20
-- **Test:** `test_races.py::test_the_same_race_without_the_lock_is_lost`, passed
+- **Done:** Ben's request was sent 10 times with the same key.
+- **Expected:** One reservation, and the same answer each time.
+- **Happened:** different answers: 1; reservations: 1
+- **Test:** `test_same_request.py::test_one_request_sent_10_times_one_after_another`, passed
 
-## 3. 100 approvals at once
+## 3. One request 10 times at the same moment
 
-- **Done:** 100 people had asked for one slot, and all 100 requests were approved at the same moment, in 50 rounds. The numbers are the sums over all rounds.
-- **Expected:** 1 Confirmed and 99 Declined in every round.
-- **Happened:** rounds: 50; confirmed: 50; declined: 4950
-- **Test:** `test_races.py::test_100_competing_requests_are_approved_at_once`, passed
+- **Done:** The same, but all 10 at once, in 20 rounds. Each round used a new key.
+- **Expected:** One reservation for each of the 20 rounds, and one answer in each round.
+- **Happened:** rounds: 20; most different answers in a round: 1; reservations: 20
+- **Test:** `test_same_request.py::test_one_request_sent_10_times_at_the_same_moment`, passed
 
-## 4. The approvals without the lock
+## 4. The same without a shared key
 
-- **Done:** The lock was taken out, and the 100 approvals were repeated until a round had two Confirmed reservations, at most 1,000 times.
-- **Expected:** Such a round appears. Its number differs from run to run.
-- **Happened:** rounds until two were confirmed: 1
-- **Test:** `test_races.py::test_approvals_without_the_lock_can_confirm_two`, passed
+- **Done:** The request was sent 10 times, each time with another key.
+- **Expected:** Ten reservations. This shows that the test above can fail.
+- **Happened:** reservations: 10
+- **Test:** `test_same_request.py::test_without_a_shared_key_the_same_click_makes_ten`, passed
 
-## 5. 100 terminals, through real connections
+## 5. Borrow now 10 times at the same moment
 
-- **Done:** 100 connected terminals raced for a slot of each of 20 items. The numbers are the sums over all 20 slots.
-- **Expected:** For each slot one terminal reads Confirmed, and 99 read "The slot is taken".
-- **Happened:** slots: 20; confirmed: 20; slot is taken: 1980
-- **Test:** `test_server.py::test_100_terminals_race_for_each_of_20_slots`, passed
+- **Done:** Ben's Borrow now was sent 10 times at once with one key.
+- **Expected:** One reservation and one pickup code.
+- **Happened:** reservations: 1; pickup codes: 4821
+- **Test:** `test_same_request.py::test_borrow_now_10_times_at_the_same_moment`, passed
 
-## 6. The loser reads the next free time
+## 6. A handover twice
 
-- **Done:** One member had borrowed the drill until 5 PM. Another asked for it until 2:30 PM.
-- **Expected:** Refused, with the next free time: 5:30 PM to 6:30 PM.
-- **Happened:** the answer: Refused: The slot is taken for part of that time. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.
-- **Test:** `test_server.py::test_the_loser_is_shown_the_next_free_time`, passed
+- **Done:** Ana's handover was sent twice with one key.
+- **Expected:** One loan.
+- **Happened:** loans: 1
+- **Test:** `test_same_request.py::test_a_handover_sent_twice_starts_one_loan`, passed
 
-## 7. The next free time is the right one
+## 7. The network drops two answers
 
-- **Done:** In 200 random calendars, the answer was compared with the result of trying every minute of a day.
-- **Expected:** The same answer in all 200, also where no time is free.
-- **Happened, in 200 cases:** agreed: 200; a free time existed: 181
-- **Test:** `test_next_free.py::test_the_next_free_time_agrees_with_trying_every_minute`, passed
+- **Done:** Ben pressed Send request. The server decided, but the first two answers never reached the page.
+- **Expected:** The page asks three times with one key, and there is one reservation.
+- **Happened:** tries: 3; different keys: 1; reservations: 1
+- **Test:** `test_browser.py::test_a_lost_answer_is_asked_for_again_with_the_same_key`, passed
 
-## 8. The owner blocks a date while someone books it
+## 8. Another way on after a reload without an answer
 
-- **Done:** The owner blocked a time at the same moment as someone booked it: 300 rounds against approve, and 300 against borrow.
-- **Expected:** Always exactly one of the two, and each side is first at least once.
-- **Happened, approve:** the block won: 149; the booking won: 151; neither or both: 0
-- **Happened, borrow:** the block won: 150; the booking won: 150; neither or both: 0
-- **Test:** `test_races.py::test_a_block_and_a_booking_at_once`, passed
+- **Done:** Ben loaded the page anew, and the question who he is got no answer. Then he pressed "ResourceHub" at the top, and not "Try again".
+- **Expected:** The page still says that it did not load, and shows no sign-in form. As soon as there is an answer, Ben is still signed in.
+- **Happened:** after a press on ResourceHub: This page did not load. No answer. Try again. Try again
+- **Test:** `test_browser.py::test_no_other_way_on_after_a_reload_without_an_answer_signs_out`, passed
 
-## 9. Handover as the pickup deadline passes
+## 9. A form submitted 10 times
 
-- **Done:** The owner handed the drill over at the same moment as the last minute before the pickup deadline passed, in 500 rounds.
-- **Expected:** Fulfilled with one loan, or Expired with none, and both happen.
-- **Happened:** Fulfilled: 248, with 248 loans; Expired: 252, with 0 loans
-- **Test:** `test_races.py::test_a_handover_as_the_deadline_passes`, passed
+- **Done:** The page submitted Ben's form 10 times in a row.
+- **Expected:** One reservation.
+- **Happened:** reservations: 1
+- **Test:** `test_browser.py::test_a_double_click_makes_one_request`, passed
 
-## 10. Time spent waiting for the lock counts
+## 10. The owner does not answer: the reminder
 
-- **Done:** Another thread held the drill's lock at 2:29 PM. The owner began the handover and had to wait. The clock moved to 2:30 PM, and the lock was given back.
-- **Expected:** Refused, because R-1 is Expired. There is no loan.
-- **Happened:** the answer: R-1 is Expired (pickup missed), so it cannot be handed over.
-- **Test:** `test_races.py::test_time_spent_waiting_for_the_lock_counts`, passed
+- **Done:** Ben said that the drill is back. 24 hours passed, and then 24 more.
+- **Expected:** After 24 hours Ana has one reminder that the return is not answered. After 48 hours she is told that it is disputed.
+- **Happened:** reminders after 24 hours: Ana: pickup is near, loan is overdue, return not answered; Ben: pickup is near, return is due soon, loan is overdue; told at 48 hours: Return disputed, Issue reported
+- **Test:** `test_notifications.py::test_the_reminders_of_one_loan`, passed
 
-## 11. Everything at once
+## 11. The owner does not answer: 48 hours
 
-- **Done:** 20 terminals typed 300 random commands each at the same time, on three items, 10 times.
-- **Expected:** 60,000 commands are answered, so no thread is stuck. No rule is broken on any of the 30 items, and some of the commands led to loans.
-- **Happened:** commands: 60000; items: 30; items with a broken rule: 0; loans: 21
-- **Test:** `test_races.py::test_twenty_terminals_type_at_random`, passed
+- **Done:** The clock moved to one minute before 48 hours, then to 48 hours.
+- **Expected:** Return claimed, then Disputed, and the item is Missing.
+- **Happened:** one minute before: loan Return claimed, item In service; at 48 hours: loan Disputed, item Missing
+- **Test:** `test_deadlines.py::test_no_answer_for_48_hours_disputes_the_return`, passed
 
-## 12. The three terminals of the page
+## 12. A refusal is repeated too
 
-- **Done:** The real main.py and three copies of client.py were started. The 13 lines that the page shows were typed into them in the order of their numbers.
-- **Expected:** Each terminal prints every line as on the page.
-- **Happened:** Ana: lines printed as on the page: 14; Ana: lines on the page: 14; Ben: lines printed as on the page: 11; Ben: lines on the page: 11; Cal: lines printed as on the page: 14; Cal: lines on the page: 14
-- **Test:** `test_session.py::test_the_three_terminals_on_the_page`, passed
+- **Done:** Cal was refused, then the slot became free. Cal's request came again with the old key, and then with a new one.
+- **Expected:** The old key gets the old answer. The new key gets a reservation.
+- **Happened:** the first answer: The slot is taken for part of that time. No later time of that length is free.; the same key, when the slot is free: The slot is taken for part of that time. No later time of that length is free.; a new key: R-2 is Pending
+- **Test:** `test_same_request.py::test_a_refusal_is_a_first_result_too`, passed
 
-## 13. At least one hour
+## 13. One wrong pickup code 10 times
 
-- **Done:** A booking of 59 minutes was asked for, and one of an hour, for later and for now.
-- **Expected:** 59 minutes are refused, and an hour is accepted.
-- **Happened:** 59 minutes, for later and for now: refused; an hour for later: Pending; an hour from now: Confirmed
-- **Test:** `test_calendar.py::test_a_booking_lasts_at_least_one_hour`, passed
+- **Done:** One wrong code was sent 10 times with one key.
+- **Expected:** It counts as one try.
+- **Happened:** wrong tries counted: 1
+- **Test:** `test_same_request.py::test_one_wrong_pickup_code_sent_10_times_counts_once`, passed
 
-## 14. Damage found after the return
+## 14. Another member's key
 
-- **Done:** Ana acknowledged the return and then reported damage, before her inspection. After the inspection she reported damage again.
-- **Expected:** The first report belongs to Ben's loan. He reads it and answers once, and nobody else sees it. The second belongs to no loan.
-- **Happened:** the first report belongs to: L-1; the borrower's account: It was bent before; how it closed: passed inspection; the second report belongs to: None
-- **Test:** `test_issues.py::test_damage_found_after_the_return_belongs_to_the_loan_that_just_ended`, passed
+- **Done:** Cal sent Ben's request with Ben's key.
+- **Expected:** Cal is refused and does not read Ben's pickup code.
+- **Happened:** what Cal reads with Ben's key: The slot is taken for part of that time. No later time of that length is free.
+- **Test:** `test_same_request.py::test_a_key_belongs_to_one_member`, passed
+
+## 15. 40 wrong passwords at once
+
+- **Done:** 40 wrong passwords for one email arrived at the same moment.
+- **Expected:** Five were checked, and 35 were refused without a look.
+- **Happened:** guesses that were checked: 5; refused unchecked: 35
+- **Test:** `test_accounts.py::test_40_guesses_at_once_are_five_guesses`, passed
+
+## 16. The cookie
+
+- **Done:** Ana signed in, and the test read the header that sets the cookie.
+- **Expected:** Scripts cannot read it, other sites do not send it, and it holds no name.
+- **Happened:** what the browser is told: HttpOnly, Max-Age=1209600, Path=/, SameSite=lax
+- **Test:** `test_accounts.py::test_the_cookie`, passed
+
+## 17. Nothing without signing in
+
+- **Done:** Every route except the open ones was asked without a session.
+- **Expected:** Every one answers 401.
+- **Happened:** routes: 26; answered 401: 26
+- **Test:** `test_api.py::test_everything_but_signing_in_needs_a_session`, passed
+
+## 18. Who sees the code and the address
+
+- **Done:** At each point of a loan, everything that Ben and Cal can read was searched for the pickup code and for the address.
+- **Expected:** Ben sees the code only while the reservation is Confirmed. He sees the address until the loan is closed. Cal sees neither.
+- **Happened:** Pending: the code: nobody; the address: nobody; Confirmed: the code: Ben; the address: Ben; Active: the code: nobody; the address: Ben; Return claimed: the code: nobody; the address: Ben; Disputed: the code: nobody; the address: Ben; Returned: the code: nobody; the address: nobody
+- **Test:** `test_api.py::test_only_the_borrower_sees_the_code_and_only_while_confirmed`, passed
+
+## 19. How many tries are left
+
+- **Done:** Ana typed a wrong pickup code five times.
+- **Expected:** She reads 1 to 4 wrong tries, and 0 after the fifth, because Ben has a new code. Ben and Cal never read the number.
+- **Happened:** the owner reads after each wrong code: 1, 2, 3, 4, 0; the borrower's code after the fifth: 4822
+- **Test:** `test_api.py::test_only_the_owner_sees_how_many_wrong_codes_were_tried`, passed
+
+## 20. How many tries are left, on the page
+
+- **Done:** The same through Pickup and return.
+- **Expected:** The number stands under the field. After the fifth the page says that there is a new code.
+- **Happened:** said under the field: That is not the pickup code. 4 tries left before a new code is made., That is not the pickup code. 3 tries left before a new code is made., That is not the pickup code. 2 tries left before a new code is made., That is not the pickup code. 1 try left before a new code is made.; said at the top after the fifth: Five wrong tries. A new code was made. Ask Ben to open this reservation again and show the new code.
+- **Test:** `test_browser.py::test_the_owner_reads_how_many_tries_are_left`, passed
+
+## 21. A request from another site
+
+- **Done:** Three other sites sent a change with Ana's cookie.
+- **Expected:** 403 each time, and nothing changes.
+- **Happened:** from another site: 403, This request comes from another site., 403, This request comes from another site., 403, This request comes from another site.
+- **Test:** `test_accounts.py::test_another_site_cannot_send_requests_for_a_member`, passed
+
+## 22. A search result never decides
+
+- **Done:** Cal found the drill free. Ben booked it, and then Cal asked for it.
+- **Expected:** The desk refuses.
+- **Happened:** the answer: The slot is taken for part of that time. No later time of that length is free.
+- **Test:** `test_api.py::test_a_search_result_never_decides`, passed
+
+## 23. Every screen on a phone and on a desktop
+
+- **Done:** Every screen was opened at 390 and at 1280 pixels, and also a dialog, a settled report and a long list of windows. On the phone the menu and the search were opened too.
+- **Expected:** Nothing is wider than the window, and nothing to press is lower than 40 pixels.
+- **Happened, phone:** screens: 19; wider than the window: 0; lower than 40 px: 0
+- **Happened, desktop:** screens: 17; wider than the window: 0; lower than 40 px: 0
+- **Test:** `test_browser.py::test_every_screen_is_usable`, passed
+- ![sign-in-phone](screens/sign-in-phone.png)
+- ![sign-in-desktop](screens/sign-in-desktop.png)
+- ![explore-phone](screens/explore-phone.png)
+- ![explore-desktop](screens/explore-desktop.png)
+- ![item-phone](screens/item-phone.png)
+- ![item-desktop](screens/item-desktop.png)
+- ![reserve-phone](screens/reserve-phone.png)
+- ![reserve-desktop](screens/reserve-desktop.png)
+- ![borrowing-phone](screens/borrowing-phone.png)
+- ![borrowing-desktop](screens/borrowing-desktop.png)
+- ![equipment-phone](screens/equipment-phone.png)
+- ![equipment-desktop](screens/equipment-desktop.png)
+- ![manage-phone](screens/manage-phone.png)
+- ![manage-desktop](screens/manage-desktop.png)
+- ![new-phone](screens/new-phone.png)
+- ![new-desktop](screens/new-desktop.png)
+- ![edit-phone](screens/edit-phone.png)
+- ![edit-desktop](screens/edit-desktop.png)
+- ![requests-phone](screens/requests-phone.png)
+- ![requests-desktop](screens/requests-desktop.png)
+- ![pickup-phone](screens/pickup-phone.png)
+- ![pickup-desktop](screens/pickup-desktop.png)
+- ![notifications-phone](screens/notifications-phone.png)
+- ![notifications-desktop](screens/notifications-desktop.png)
+- ![activity-phone](screens/activity-phone.png)
+- ![activity-desktop](screens/activity-desktop.png)
+- ![profile-phone](screens/profile-phone.png)
+- ![profile-desktop](screens/profile-desktop.png)
+- ![dialog-retire-phone](screens/dialog-retire-phone.png)
+- ![menu-open-phone](screens/menu-open-phone.png)
+
+## 24. Contrast
+
+- **Done:** The contrast of every text, field and bar was worked out from its colors, on every screen for Ana and for Ben, at both sizes.
+- **Expected:** At least 4.5 for text. For large text, and for the edges of fields and bars, at least 3.
+- **Happened, phone:** screens: 42; lowest contrast of a text: 4.52
+- **Happened, desktop:** screens: 41; lowest contrast of a text: 6.26
+- **Test:** `test_browser.py::test_contrast`, passed
+
+## 25. HTML in a name
+
+- **Done:** Ana named the drill with HTML that would run a script. Ana and Ben opened every screen.
+- **Expected:** Both read the characters, and nothing runs.
+- **Happened:** the heading reads: &lt;img src=x onerror="document.title='hacked'"> &lt;b>drill&lt;/b>, &lt;img src=x onerror="document.title='hacked'"> &lt;b>drill&lt;/b>
+- **Test:** `test_browser.py::test_what_people_write_is_shown_as_text`, passed
+
+## 26. What a day says
+
+- **Done:** Ben, in Tokyo, looked at four days in March around the night in which the clocks change.
+- **Expected:** Each day says what is free on the clock beside the drill.
+- **Happened:** the line under the calendar: Friday, March 12: not offered., Saturday, March 13: free 9:00 AM to 12:00 AM., Sunday, March 14: free all day., Monday, March 15: free 12:00 AM to 6:00 PM.
+- **Test:** `test_browser.py::test_the_calendar_of_another_month`, passed
+
+## 27. A time that is taken
+
+- **Done:** Cal asked for a time inside Ben's reservation, and then took the next free time that the page offered.
+- **Expected:** The reservation begins at 5:30 PM.
+- **Happened:** R-2 begins at: 2027-01-09T17:30:00-05:00
+- **Test:** `test_browser.py::test_the_loser_can_take_the_next_free_time_with_one_press`, passed
+- ![time-not-free-phone](screens/time-not-free-phone.png)
+
+## 28. The owner cancels
+
+- **Done:** Ana cancelled R-1, once on Manage and once on Pickup and return.
+- **Expected:** Both times it is cancelled by the owner, and Ben is told.
+- **Happened, manage:** R-1: cancelled by owner
+- **Happened, pickup:** R-1: cancelled by owner
+- **Test:** `test_browser.py::test_the_owner_cancels_a_confirmed_reservation`, passed
+
+## 29. What a borrower reads at the end
+
+- **Done:** A lending ended in five ways, and Ben opened Pickup and return afterwards.
+- **Expected:** The page names the ending and what Ben can do next.
+- **Happened, nobody came:** Ben reads: Expired: pickup missed It was not collected by Sat, Jan 9, 2027, 2:30 PM. The time is free again. Reserve again My borrowing
+- **Happened, not ready:** Ben reads: Cancelled: item not ready It was not ready by Sat, Jan 9, 2027, 2:30 PM. This does not count as a missed pickup. Book again Find another item
+- **Happened, the owner cancels:** Ben reads: Cancelled by owner Reserve again My borrowing
+- **Happened, the owner declines:** Ben reads: Declined Reserve again My borrowing
+- **Happened, lost:** Ben reads: This loan is closed as lost The item is retired. The history is kept. My borrowing
+- **Test:** `test_browser.py::test_what_a_borrower_reads_at_the_end`, passed
+
+## 30. Both sides of a disputed return
+
+- **Done:** Nobody answered for 48 hours. Then Ana and Ben each gave their account.
+- **Expected:** Each reads what the other wrote.
+- **Happened:** Ben reads: Report I-1, dispute Ana said The garage was empty You said I left it in the garage
+- **Test:** `test_browser.py::test_both_accounts_after_48_hours`, passed
+- ![both-accounts-phone](screens/both-accounts-phone.png)
+
+## 31. 100 requests for one slot
+
+- **Done:** Ten people sent ten requests each for one slot, all at the same moment.
+- **Expected:** One 200, 99 times 409, and no error.
+- **Happened:** answered 200: 1; answered 409: 99; errors: 0
+- **Test:** `test_same_request.py::test_100_requests_race_for_one_slot_through_http`, passed
+
+## 32. 20 browsers at random
+
+- **Done:** 20 clients sent 100 random requests each, in three runs.
+- **Expected:** No error in any run, and no rule is broken.
+- **Happened, 0:** answered 200: 701; answered 409: 893; answered 403 or 404: 406; errors: 0
+- **Happened, 1:** answered 200: 772; answered 409: 797; answered 403 or 404: 431; errors: 0
+- **Happened, 2:** answered 200: 754; answered 409: 891; answered 403 or 404: 355; errors: 0
+- **Test:** `test_api.py::test_twenty_browsers_at_random`, passed
+
+## 33. The name operator
+
+- **Done:** Ana changed her name in her profile to operator and to Product, and to the words that the history shows for them.
+- **Expected:** Each is refused, and she is still called Ana. In the history these names stand for whoever is no member.
+- **Happened, operator:** Ana reads: Nobody can be called operator.
+- **Happened, Product:** Ana reads: Nobody can be called Product.
+- **Happened, The operator:** Ana reads: Nobody can be called The operator.
+- **Happened, ResourceHub:** Ana reads: Nobody can be called ResourceHub.
+- **Test:** `test_accounts.py::test_nobody_takes_the_name_operator_later`, passed
+
+## 34. At least one hour
+
+- **Done:** Cal asked in Chrome for 59 minutes, and then for an hour. The next day, at 10 AM, Cal borrowed at once, first until 10:59 and then until 11.
+- **Expected:** The page says that a booking lasts at least one hour, and so does the desk. The hour is accepted, both times.
+- **Happened:** 59 minutes: Not sent. A booking lasts at least one hour.; an hour, for later and from now: R-2 10:00 to 11:00: Confirmed
+- **Test:** `test_browser.py::test_a_booking_under_an_hour_is_refused`, passed
+
+## 35. Damage found after the return
+
+- **Done:** Ana acknowledged the return, found damage and reported it before her inspection. Ben opened the notice on his phone and answered.
+- **Expected:** Ben is told, reads what Ana wrote and answers once. Ana reads his answer.
+- **Happened:** Ben reads: Report I-1, damage Ana said The chuck is bent You said It was bent before
+- **Test:** `test_browser.py::test_damage_found_after_the_return_is_told_to_the_last_borrower`, passed
+- ![damage-after-return-phone](screens/damage-after-return-phone.png)
+
+## 36. Who reads a report of damage
+
+- **Done:** The same through the API. Cal tried to answer too, and then borrowed the drill next.
+- **Expected:** Ben can answer once. Cal gets a 404, and reads nothing of it, also as the next borrower.
+- **Happened:** Ben is told: A report about Cordless power drill (EQ-1001) was opened: damage.; answers to an account: Cal: 404, Ben: 200, Ben, once more: 409
+- **Test:** `test_api.py::test_damage_found_after_the_return_can_be_answered_by_the_last_borrower_only`, passed
+
+## 37. A new pickup address
+
+- **Done:** Ben's reservation was Confirmed and Cal's still waited. Ana changed the address, saved the same address again, and changed something else.
+- **Expected:** Ben gets one notice, without the address in it, and finds the new address in his reservation. Cal is told nothing.
+- **Happened:** Ben is told: Ana changed the pickup address of Cordless power drill (EQ-1001), Sat, Jan 9, 2027, 2:00 PM to 5:00 PM. See Pickup and return.; notices for Ben, Ana and Cal: 1, 0 and 0
+- **Test:** `test_notifications.py::test_a_new_pickup_address_is_told_to_the_borrower_who_needs_it`, passed
+
+## 38. A stranger guesses a password
+
+- **Done:** A stranger typed six wrong passwords for Ana's account. Then Ana signed in from another address.
+- **Expected:** The stranger is stopped at the sixth. Ana signs in.
+- **Happened:** wrong passwords: [401, 401, 401, 401, 401, 429]; the right one, from the stranger and from Ana's place: [429, 200]
+- **Test:** `test_accounts.py::test_wrong_passwords_count_for_the_visitor_who_typed_them`, passed
+
+## 39. A stranger with made-up addresses
+
+- **Done:** The program was started as people start it. A stranger typed eight wrong passwords for Ana's account, and each time claimed to come from another address.
+- **Expected:** The stranger is stopped at the sixth all the same.
+- **Happened:** answers: [401, 401, 401, 401, 401, 429, 429, 429]
+- **Test:** `test_accounts.py::test_a_made_up_address_gives_no_new_tries`, passed

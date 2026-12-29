@@ -124,7 +124,7 @@ def test_damage_found_while_awaiting_inspection_waits_for_the_inspection():
     refused(desk, "damage report", lambda: desk.request_later(OTHER, at(9, 20), at(9, 21)))
 
 
-def test_damage_found_after_the_return_belongs_to_the_loan_that_just_ended(record_property):
+def test_damage_found_after_the_return_belongs_to_the_loan_that_just_ended():
     desk = lent()
     desk.acknowledge_return(OWNER)
     issue = desk.report_damage(OWNER, "The chuck is bent")
@@ -136,12 +136,7 @@ def test_damage_found_after_the_return_belongs_to_the_loan_that_just_ended(recor
     refused(desk, "already has your account", lambda: desk.add_account(BORROWER, issue.id, "And rusty"))
     desk.inspect(OWNER, passed=True, notes="It turns")
     assert (issue.outcome, issue.settled_by) == ("passed inspection", OWNER)
-    later = desk.report_damage(OWNER, "It fell from my table")
-    assert later.loan_id is None                                    # that loan was inspected
-    record_property("the first report belongs to", issue.loan_id)
-    record_property("the borrower's account", issue.borrower_account)
-    record_property("how it closed", issue.outcome)
-    record_property("the second report belongs to", str(later.loan_id))
+    assert desk.report_damage(OWNER, "It fell from my table").loan_id is None       # that loan was inspected
 
 
 # --- borrow now, pause, edit, retire ------------------------------------------------------

@@ -1,6 +1,5 @@
 """Many threads on the same items. Every PRD exception row marked 3 is here."""
 import random
-import sys
 import threading
 import time
 from collections import Counter
@@ -12,24 +11,13 @@ import pytest
 
 from catalog import Catalog
 from clock import TestClock
-from console import DeskConsole
-from helpers import BORROWER, DETROIT, DRILL, FRIDAY_10AM, OTHER, OWNER, at
+from helpers import BORROWER, DRILL, FRIDAY_10AM, OTHER, OWNER, at
 from main import counted_codes
-from members import Members
 from models import Refused, ReservationState
 from race import race, slow_code
 
 R = ReservationState
 MINUTE = timedelta(minutes=1)
-
-
-@pytest.fixture
-def eager():
-    """Let Python change threads as often as it can, so that rare moments happen in a test."""
-    usual = sys.getswitchinterval()
-    sys.setswitchinterval(0.000001)
-    yield
-    sys.setswitchinterval(usual)
 
 
 def new_catalog(items=1, start=FRIDAY_10AM, new_lock=threading.Lock, new_code=None):
@@ -256,66 +244,3 @@ def test_looking_waits_for_a_change_and_other_items_do_not():
         assert seen == ["EQ-1002"]
     looks[0].join()
     assert seen == ["EQ-1002", "EQ-1001"]
-
-
-# --- everything at once --------------------------------------------------------------------
-
-def random_line(dice):
-    item, r = f"EQ-{dice.choice([1001, 1002, 1003])}", f"R-{dice.randint(1, 8)}"
-    hour = dice.randint(0, 21)
-    return dice.choice([
-        f"request {item} 2027-01-{dice.randint(8, 12):02} {hour:02}:00 {hour + 2}:00", f"approve {item} {r}",
-        f"approve {item} {r}", f"decline {item} {r}", f"withdraw {item} {r}", f"cancel {item} {r}",
-        f"borrow {item} {hour + 2}:00", f"borrow {item} {hour + 2}:00", f"borrow {item} {hour + 2}:00",
-        f'handover {item} {r} 4821 "Good"', f'handover {item} {r} 4821 "Good"', f'handover {item} {r} 4821 "Good"',
-        f"claim {item}", f"acknowledge {item}", f'pass {item} "Clean"', f'fail {item} "Bent"', f"repaired {item}",
-        f'damage {item} "It fell"', f"block {item} 2027-01-{dice.randint(8, 12):02} {hour:02}:00 {hour + 1}:00",
-        f"status {item}", f"history {item}", "mine", "items", "wait 2m",
-        f"as {dice.choice(['Ana', 'Ben', 'Cal', 'operator'])}"])
-
-
-def twenty_terminals(seed, typed):
-    catalog, members = Catalog(TestClock(FRIDAY_10AM), lambda: "4821"), Members()
-    ids = [members.add(name, "Ann Arbor, MI").id for name in ("Ana", "Ben", "Cal")]
-    for owner in ids:
-        with catalog.desk(catalog.list_item(owner, **DRILL)) as desk:
-            desk.add_window(owner, FRIDAY_10AM, at(20, 10))
-
-    def terminal(n):
-        dice, console = random.Random(f"{seed} {n}"), DeskConsole(catalog, members, DETROIT)
-        console.answer(f"as {('Ana', 'Ben', 'Cal')[n % 3]}")
-        for _ in range(300):
-            answer = console.answer(random_line(dice))
-            typed.append(seed)                      # one for each answered command
-            assert "\n\n" not in answer             # an empty line ends an answer
-
-    at_once(*[lambda n=n: terminal(n) for n in range(20)])
-    return catalog.desks.values()
-
-
-def test_twenty_terminals_type_at_random(eager, record_property):
-    """No thread is stuck, no error escapes, and every rule about one item still holds."""
-    lent, typed, broken = 0, [], []
-    try:
-        desks = [desk for seed in range(10) for desk in twenty_terminals(seed, typed)]
-    finally:                                                # also when a thread is stuck
-        record_property("commands", len(typed))
-    for desk in desks:
-        try:
-            blocked = sorted((r.start, r.blocked_until) for r in desk.reservations if r.blocks_calendar)
-            assert all(a[1] <= b[0] for a, b in pairwise(blocked))                          # BR-04
-            assert sum(loan.is_open() for loan in desk.loans) <= 1                          # BR-05
-            assert len({loan.reservation_id for loan in desk.loans}) == len(desk.loans)     # BR-07
-            assert [r.id for r in desk.reservations] == [f"R-{n + 1}" for n in range(len(desk.reservations))]
-            times = [entry.at for entry in desk.activity]
-            assert times == sorted(times)                   # the history never jumps back in time
-        except AssertionError as problem:
-            broken.append(problem)
-        lent += len(desk.loans)
-    record_property("items", len(desks))
-    record_property("items with a broken rule", len(broken))
-    record_property("loans", lent)
-    if broken:
-        raise broken[0]
-    assert len(typed) == 10 * 20 * 300                      # no terminal ended early, on a refusal that escaped
-    assert lent > 0                                         # handovers really happened
