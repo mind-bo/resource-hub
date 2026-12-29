@@ -46,6 +46,8 @@ CREATE TABLE places (                           -- the open borrowings of each m
 CREATE INDEX places_by_member ON places (member_id);
 CREATE INDEX places_by_time   ON places (ask_at);
 
+-- One more table is made by leader.py, when an announcer starts: leases.
+
 -- Only with --demo.
 CREATE TABLE demo_clock (id INTEGER PRIMARY KEY CHECK (id = 1), now TIMESTAMPTZ NOT NULL);      -- one row at most
 CREATE SEQUENCE demo_codes START 4821;          -- pickup codes must differ, and nobody goes by their order

@@ -1,20 +1,23 @@
 """Tells Kafka what happened: takes the events that wait in the shards, sends them, and only then notes that they are out.
+Start it twice. One of them leads and does the work, and the other one is there in case it stops.
 
 python announcer.py [--name announcer]"""
 import argparse
 import signal
 import threading
+from collections.abc import Callable
 from contextlib import suppress
 
 from confluent_kafka import KafkaException
 
 from database import ShardDatabase, Unreachable
+from leader import Lease
 from log import Log, note, note_failure, tracing
 from main import open_shards
 from shards import BUCKETS, Shards
 from topic import Topic, open_topic
 
-IDLE = 0.2                  # seconds to wait when no event waits
+IDLE = 0.2                  # seconds to wait when no event waits, or when another one leads
 AT_ONCE = 500               # events
 
 # By item and number: so an event is never sent while an earlier one of its item stays behind.
@@ -29,49 +32,71 @@ WHERE item_id = item AND id = number AND item_id %% {BUCKETS} IN (SELECT bucket 
 
 
 class Announcer:
-    def __init__(self, shards: Shards, topic: Topic, log: Log | None = None):
-        self.shards, self.topic, self.log = shards, topic, log
+    """One of several, of which only one works: the leader. The others wait for its lease to end."""
+
+    def __init__(self, shards: Shards, topic: Topic, lease: Lease, log: Log | None = None):
+        self.shards, self.topic, self.lease, self.log = shards, topic, lease, log
 
     def run(self, stopped: threading.Event) -> None:
         self.topic.wait_for(stopped)
         while not stopped.is_set():
-            if not self.work(stopped):
-                stopped.wait(IDLE)
+            with tracing(self.log), suppress(Unreachable):          # without people nobody can become the leader
+                if self.lease.take():
+                    self.lead(stopped)
+            stopped.wait(IDLE)
 
-    def work(self, stopped: threading.Event) -> bool:
+    def lead(self, stopped: threading.Event) -> None:
+        """One term. Whatever goes wrong with Kafka, we let go: perhaps the other one can do it, and else it is our turn again."""
+        def go_on() -> bool:
+            return not stopped.is_set() and self.lease.holds()
+
+        note("leads", term=self.lease.term)
+        try:
+            # First shut out everyone before us, and only then look whether we are still the one. The other way round,
+            # we could sleep in between, and then shut out the one who came after us.
+            if self.topic.shut_out_others(go_on) and self.lease.renew():
+                while go_on():
+                    if not self.work(go_on):
+                        stopped.wait(IDLE)
+        except KafkaException as problem:                           # nothing is noted, so these events are sent again
+            note("not-sent", error=problem.args[0].name())
+        note("gave-back" if self.lease.give_back() else "replaced", term=self.lease.term)
+
+    def work(self, go_on: Callable[[], bool]) -> bool:
         """Some events of each shard. Were there any?"""
         found = False
         for shard in self.shards.shards:
             with tracing(self.log):
                 try:
-                    found |= self.announce(shard, stopped)
-                except (Unreachable, KafkaException) as error:      # nothing is noted, so they are sent again
+                    found |= go_on() and self.announce(shard, go_on)
+                except Unreachable as error:                        # this shard is away, the others go on
                     note_failure(error)
         return found
 
-    def announce(self, shard: ShardDatabase, stopped: threading.Event) -> bool:
+    def announce(self, shard: ShardDatabase, go_on: Callable[[], bool]) -> bool:
         rows = shard.ask(WAITING, [AT_ONCE])
-        if not rows or not self.topic.send([(f"EQ-{row['item_id']}", row["event"]) for row in rows], stopped):
+        if not rows or not self.topic.send([(f"EQ-{row['item_id']}", row["event"]) for row in rows], self.lease.term, go_on):
             return False
-        with shard.writing() as db:
+        with shard.writing() as db:         # Kafka has them, whoever leads by now. So this is true at any time
             noted = db.execute(SENT, {"items": [row["item_id"] for row in rows], "numbers": [row["id"] for row in rows]}).rowcount
-        note("announced", database=shard.name, events=len(rows))
+        note("announced", database=shard.name, events=len(rows), term=self.lease.term)
         return noted > 0
 
 
 def main() -> None:
     options = argparse.ArgumentParser()
-    options.add_argument("--name", default="announcer", help="the name of its log")
+    options.add_argument("--name", default="announcer", help="its name as the leader, and of its log")
     given = options.parse_args()
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     try:
-        shards = open_shards()
+        shards = open_shards(patience=1, answer_within=2)           # shorter than the lease, or a silent shard would cost us the lead
+        lease = Lease(shards.people, "announcer", given.name)
     except Unreachable as error:
         raise SystemExit(f"The database {error} does not answer.") from None
-    print("ResourceHub announces what happens.", flush=True)
+    print(f"ResourceHub, {given.name}, is ready to announce what happens.", flush=True)
     with suppress(KeyboardInterrupt):
-        Announcer(shards, open_topic(), Log(f"{given.name}.log")).run(stopped)
+        Announcer(shards, open_topic(), lease, Log(f"{given.name}.log")).run(stopped)
     shards.close()
 
 

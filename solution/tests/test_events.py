@@ -9,6 +9,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from itertools import count, zip_longest
 from pathlib import Path
@@ -29,6 +30,7 @@ from explain import explain, read
 from helpers import (BORROWER, FRIDAY_10AM, OTHER, OWNER, at, builder_of, catalog_on, change_all, in_queue, in_shards, lists_of, move_or_finish, notifier_of, open_database,
                      pass_on, saved, urls_of, views_on, views_url, work_off, worker_of)
 from history import History
+from leader import Lease
 from lists import PAGE
 from log import Log
 from models import Refused
@@ -79,10 +81,28 @@ def booked(catalog, code="EQ-1001"):
         desk.approve(OWNER, "R-1")
 
 
+def yes() -> bool:
+    return True
+
+
+def announcer_of(catalog, there, holder="the test", log=None) -> Announcer:
+    """With its own connection to Kafka, as in a process of its own."""
+    return Announcer(catalog.shards, Topic(there.settings["bootstrap.servers"], there.name, **{"socket.timeout.ms": there.settings["socket.timeout.ms"]}), Lease(catalog.shards.people, there.name, holder), log)
+
+
+@contextmanager
+def leading(catalog, there, log=None):
+    """An announcer that leads, without a loop. The test says when it works. In test_leader.py there are several."""
+    one = Announcer(catalog.shards, there, Lease(catalog.shards.people, there.name, "the test"), log)
+    assert one.lease.take() and there.shut_out_others(yes) and one.lease.renew()
+    yield one
+    one.lease.give_back()
+
+
 def announce(catalog, there) -> None:
-    one = Announcer(catalog.shards, there)
-    while one.work(GO_ON):
-        pass
+    with leading(catalog, there) as one:
+        while one.work(yes):
+            pass
 
 
 def reader(catalog, there, role, group=None) -> Reader:
@@ -93,7 +113,7 @@ def reader(catalog, there, role, group=None) -> Reader:
 def read_all(one: Reader) -> int:
     """Until this group has done everything that is there."""
     consumer, seen, over = one.topic.reader(one.group), 0, time.monotonic() + 120
-    while any(done < all_ for done, all_ in one.topic.places(one.group)):
+    while any(one.topic.left(one.group)):
         assert time.monotonic() < over
         seen += one.work(consumer, GO_ON)
     consumer.close()
@@ -118,6 +138,16 @@ def in_order(events) -> bool:
             return False
         highest[event.item] = max(highest[event.item], event.number)
     return True
+
+
+def terms(there) -> list[list[int]]:
+    """Which leader sent the events of each partition, in the order in which they lie there."""
+    return [[int(dict(m.headers())["term"]) for messages in there.from_the_start() for m in messages if m.partition() == n] for n in range(topic.PARTITIONS)]
+
+
+def in_turn(there) -> bool:
+    """No leader ever sent something after a later one."""
+    return all(some == sorted(some) for some in terms(there))
 
 
 def waiting(catalog) -> int:
@@ -163,7 +193,8 @@ def test_the_events_are_saved_with_the_change_or_not_at_all(catalog, record_prop
 def test_the_way_of_an_event(catalog, there, tmp_path):
     booked(catalog), booked(catalog, "EQ-1002")
     log = Log(path := tmp_path / "x.log")
-    assert Announcer(catalog.shards, there, log).work(GO_ON) and waiting(catalog) == 0
+    with leading(catalog, there, log) as one:
+        assert one.work(yes) and waiting(catalog) == 0
     messages = [m for some in there.from_the_start() for m in some]
     assert len(messages) == 4 * 2 + 4 and all(json.loads(m.value())["item"] == m.key().decode() for m in messages)
     of_item = defaultdict(set)
@@ -192,7 +223,7 @@ def test_every_event_delivered_twice_changes_nothing(catalog, there, record_prop
     deliver(catalog, there)
     before, events = effects(catalog), in_topic(there)
     assert len(events) > 60 and len(before["notices"]) > 20
-    assert there.send([(e.item, e.to_json()) for e in events], GO_ON)           # all of them once more, behind the others
+    assert there.send([(e.item, e.to_json()) for e in events], 2, yes)           # all of them once more, behind the others
     for role in topic.READERS:
         assert read_all(reader(catalog, there, role)) == len(events)
     assert effects(catalog) == before
@@ -226,7 +257,7 @@ def test_killed_at_every_point(new_url, new_topic, role, record_property):
     def finish(catalog, there):
         if role == "announcer":
             events = in_topic(there)
-            assert waiting(catalog) == 0 and in_order(events) and len({(e.item, e.number) for e in events}) == 8
+            assert waiting(catalog) == 0 and in_order(events) and in_turn(there) and len({(e.item, e.number) for e in events}) == 8
             deliver(catalog, there)
             return effects(catalog), len(events) - 8
         return effects(catalog), 0
@@ -256,44 +287,6 @@ def test_killed_at_every_point(new_url, new_topic, role, record_property):
     record_property("points", len(points))
     record_property("results that differed", len(differed))
     assert differed == []
-
-
-def test_a_frozen_announcer_wakes_up_and_two_at_once_do_no_harm(catalog, there):
-    """It has read the events, and sleeps. Another one sends them and later ones. Then the old ones come once more, behind the new ones."""
-    booked(catalog)
-    frozen, send = Announcer(catalog.shards, there), there.send
-
-    def slowly(events, stopped):
-        if events[0][0] != "EQ-1001":
-            return send(events, stopped)
-        there.send = send
-        with catalog.desk("EQ-1001", BORROWER) as desk:
-            desk.cancel(BORROWER, "R-1")
-        deliver(catalog, there)
-        return send(events, stopped)
-    there.send = slowly
-    frozen.work(GO_ON)
-    before = effects(catalog)
-    numbers = [e.number for e in in_topic(there) if e.item == "EQ-1001"]
-    assert numbers == [1, 2, 3, 4, 5, 1, 2, 3, 4]
-    deliver(catalog, there)
-    assert effects(catalog) == before
-    others = [Topic(there.settings["bootstrap.servers"], there.name) for _ in range(3)]
-    dice, done = random.Random(3), threading.Event()
-
-    def go_on(one):
-        while not done.is_set():
-            one.work(GO_ON)
-    threads = [threading.Thread(target=go_on, args=[Announcer(catalog.shards, one)]) for one in others]
-    [t.start() for t in threads]
-    for _ in range(100):
-        something_happens(catalog, dice)
-    done.set()
-    [t.join() for t in threads]
-    announce(catalog, there)
-    assert in_order(in_topic(there))
-    deliver(catalog, there)
-    same_as_original(catalog, there)
 
 
 def test_a_reader_that_was_away_for_too_long_does_no_harm(catalog, there):
@@ -328,7 +321,7 @@ def test_without_kafka_booking_goes_on_and_the_events_wait(catalog, there, kafka
     booked(catalog)
     deliver(catalog, there)
     stopped = threading.Event()
-    programs = [Announcer(catalog.shards, Topic(kafka[0], there.name, **QUICK))] + [reader(catalog, there, role) for role in topic.READERS]
+    programs = [announcer_of(catalog, there)] + [reader(catalog, there, role) for role in topic.READERS]
     threads = [threading.Thread(target=one.run, args=[stopped]) for one in programs]
     [t.start() for t in threads]
     subprocess.run(["docker", fault, kafka[1]], check=True, capture_output=True)
@@ -355,7 +348,7 @@ def test_without_kafka_booking_goes_on_and_the_events_wait(catalog, there, kafka
 
 def test_an_announcer_can_be_stopped_while_kafka_is_away(catalog):
     stopped = threading.Event()
-    one = Announcer(catalog.shards, Topic("127.0.0.1:1"))
+    one = announcer_of(catalog, Topic("127.0.0.1:1"))
     one.topic.wait_for = lambda stopped: None
     thread = threading.Thread(target=one.run, args=[stopped])
     thread.start()
@@ -389,7 +382,7 @@ def test_an_event_that_nobody_can_read_does_not_block_the_others(catalog, there,
     good = json.dumps(in_shards(catalog, "SELECT event FROM activity WHERE item_id = 1001 AND id = 3")[0]["event"])
     odd = [b"not json", json.dumps({"item": "EQ-1001"}), good.replace('"M-101"', '"M-101\\u0000"'), good.replace("Reservation requested", "Something new")]
     odd[3] = json.dumps(json.loads(odd[3]) | {"number": 77})
-    there.send([("EQ-1001", one) for one in odd], GO_ON)
+    assert there.shut_out_others(yes) and there.send([("EQ-1001", one) for one in odd], 1, yes)
     announce(catalog, there)
     for role in topic.READERS:
         one = reader(catalog, there, role)
@@ -433,9 +426,9 @@ def test_a_bucket_moves_between_sending_and_noting(catalog, there):
     booked(catalog)
     mover, send = open_database(catalog.shards.people.url), there.send
 
-    def then_it_moves(events, stopped):
+    def then_it_moves(events, term, go_on):
         there.send = send
-        answer = send(events, stopped)
+        answer = send(events, term, go_on)
         if any(code == "EQ-1001" for code, _ in events):
             move_items.move(mover, 1, 1)
             with catalog.desk("EQ-1001", BORROWER) as desk:
@@ -451,10 +444,10 @@ def test_a_bucket_moves_between_sending_and_noting(catalog, there):
 
 
 def test_the_announcer_does_not_wait_for_a_bucket_that_is_moving(catalog, there):
-    with open_database(catalog.shards.people.url).shards[1].writing() as mover:
+    with leading(catalog, there) as one, open_database(catalog.shards.people.url).shards[1].writing() as mover:
         mover.execute("SELECT * FROM buckets WHERE bucket = 1 FOR UPDATE")
         began = time.monotonic()
-        Announcer(catalog.shards, there).work(GO_ON)
+        one.work(yes)
         assert time.monotonic() - began < 2.5 and waiting(catalog) == 2       # EQ-1001 still has its two marks
     deliver(catalog, there)
     assert waiting(catalog) == 0
@@ -568,7 +561,7 @@ def test_the_views_are_made_again_while_people_book(catalog, there, capsys, reco
                 something_happens(catalog, dice)
             except Exception as problem:
                 problems.append(problem)
-    programs = [Announcer(catalog.shards, Topic(there.settings["bootstrap.servers"], there.name))] + [reader(catalog, there, role) for role in topic.READERS]
+    programs = [announcer_of(catalog, there)] + [reader(catalog, there, role) for role in topic.READERS]
     threads = [threading.Thread(target=one.run, args=[stopped]) for one in programs]
     people = [threading.Thread(target=live, args=[n]) for n in range(3)]
     [t.start() for t in threads + people]
@@ -652,12 +645,14 @@ topic.Topic.__init__.__defaults__ = ({there.name!r},)
 reader = topic.Topic.reader
 topic.Topic.reader = lambda self, group: (self.settings.update({QUICK!r}), reader(self, {there.name!r} + '-' + group))[1]
 sys.argv = sys.argv[1:]
-import announcer, reader
+import announcer, leader, reader
+leader.LENGTH = 0.6                # or it would be killed before it is its turn
+leader.RENEW = 0.2
 announcer.main() if sys.argv[0] == 'announcer' else reader.main()"""
     code = code.replace("reader = topic.Topic.reader", "old = topic.Topic.reader").replace("reader(self, ", "old(self, ")
 
     def begin(role):
-        return subprocess.Popen([sys.executable, "-c", code, *{"announcer": ["announcer"]}.get(role, ["reader", role, "--demo"])], env=env, cwd=tmp_path,
+        return subprocess.Popen([sys.executable, "-c", code, *(["announcer", "--name", role] if "announcer" in role else ["reader", role, "--demo"])], env=env, cwd=tmp_path,
                                 stdout=subprocess.PIPE, text=True)
 
     def live(seed):
@@ -675,7 +670,7 @@ announcer.main() if sys.argv[0] == 'announcer' else reader.main()"""
             n += 1
             move_or_finish(mover, 1 + n % 4, 1 + (n // 4) % 2)
             time.sleep(0.05)
-    roles = ["announcer", *topic.READERS]
+    roles = ["announcer", *topic.READERS, "announcer 2"]
     programs = {role: begin(role) for role in roles}
     threads = [threading.Thread(target=live, args=[n]) for n in range(3)] + [threading.Thread(target=move)]
     [t.start() for t in threads]
@@ -721,6 +716,7 @@ def test_databases_of_challenge_14_get_their_events_and_a_lost_topic_can_be_fill
     for _ in range(60):
         something_happens(catalog, dice)
     pass_on(catalog)
+    Lease(catalog.shards.people, "x", "x")                                      # the announcer makes its table itself
     right = shape(url), [shape(one) for one in urls_of(url)[1:]]
     # what Challenge 14 left: no events, and people who were told everything
     change_all(catalog.shards, "DROP INDEX activity_waiting", "ALTER TABLE activity DROP COLUMN event", "ALTER TABLE arriving.activity DROP COLUMN event")
@@ -752,14 +748,14 @@ def test_the_tool_that_shows_the_places(catalog, there, kafka, monkeypatch, caps
     monkeypatch.setattr(topic, "READERS", (f"{there.name}-builder",))
     monkeypatch.setattr(sys, "argv", ["topic.py"])
     topic.main()
-    assert ": 0 of 8 events done, by partition: " in capsys.readouterr().out
+    assert ": 8 events to do, by partition: " in capsys.readouterr().out
     read_all(reader(catalog, there, "builder"))
     topic.main()
-    assert ": 8 of 8 events done" in capsys.readouterr().out
+    assert ": 0 events to do" in capsys.readouterr().out
     monkeypatch.setattr(sys, "argv", ["topic.py", "EQ-1001"])
     topic.main()
     said = capsys.readouterr().out.splitlines()
-    assert len(said) == 2 and "offset" in said[0] and '"what": "listed"' in said[0]
+    assert len(said) == 2 and "offset" in said[0] and "term 1:" in said[0] and '"what": "listed"' in said[0]
     monkeypatch.setattr(topic, "open_topic", lambda: Topic("127.0.0.1:1"))
     with pytest.raises(SystemExit, match="Kafka does not answer"):
         topic.main()

@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="36" time="1675.687" timestamp="2026-12-29T00:34:10.176307+00:00"><testcase classname="tests.test_places" name="test_three_and_no_fourth" file="tests/test_places.py" line="122" time="5.033" /><testcase classname="tests.test_places" name="test_who_approves_uses_no_place_of_their_own_and_a_stranger_uses_nobodys" file="tests/test_places.py" line="138" time="2.302" /><testcase classname="tests.test_places" name="test_a_slot_that_is_gone_declines_the_request_also_at_the_limit" file="tests/test_places.py" line="146" time="2.320" /><testcase classname="tests.test_places" name="test_a_reservation_and_its_loan_are_one" file="tests/test_places.py" line="155" time="2.237" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the borrower cancels]" file="tests/test_places.py" line="189" time="2.232" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the owner cancels]" file="tests/test_places.py" line="189" time="2.168" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the item is retired]" file="tests/test_places.py" line="189" time="2.329" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the pickup is missed]" file="tests/test_places.py" line="189" time="2.174" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the item is not ready]" file="tests/test_places.py" line="189" time="2.280" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[it is back]" file="tests/test_places.py" line="189" time="2.342" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[an operator says it is back]" file="tests/test_places.py" line="189" time="2.404" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[an operator says it is lost]" file="tests/test_places.py" line="189" time="2.323" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[it is found]" file="tests/test_places.py" line="189" time="2.211" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[it is lost]" file="tests/test_places.py" line="189" time="2.347" /><testcase classname="tests.test_places" name="test_the_same_request_claims_once" file="tests/test_places.py" line="202" time="2.561" /><testcase classname="tests.test_places" name="test_the_first_answer_stays_whatever_the_places_say_now" file="tests/test_places.py" line="208" time="2.395" /><testcase classname="tests.test_places" name="test_a_refused_borrowing_gives_its_place_back_at_once" file="tests/test_places.py" line="219" time="2.391" /><testcase classname="tests.test_places" name="test_the_fourth_borrowing[naive-4]" file="tests/test_places.py" line="235" time="3.013" /><testcase classname="tests.test_places" name="test_the_fourth_borrowing[in the shard-3]" file="tests/test_places.py" line="235" time="2.977" /><testcase classname="tests.test_places" name="test_the_fourth_borrowing_by_an_approval[naive-4]" file="tests/test_places.py" line="257" time="2.961" /><testcase classname="tests.test_places" name="test_the_fourth_borrowing_by_an_approval[in the shard-3]" file="tests/test_places.py" line="257" time="2.987" /><testcase classname="tests.test_places" name="test_a_repeat_that_comes_before_the_half_minute_is_over_goes_on" file="tests/test_places.py" line="282" time="2.922" /><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[killed-borrow]" file="tests/test_places.py" line="306" time="101.097"><properties><property name="points" value="52" /><property name="places in use afterwards" value="2 at 51 points, 3 at 1 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[killed-borrow a taken one]" file="tests/test_places.py" line="306" time="100.410"><properties><property name="points" value="49" /><property name="places in use afterwards" value="2 at 49 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[killed-approve]" file="tests/test_places.py" line="306" time="98.099"><properties><property name="points" value="52" /><property name="places in use afterwards" value="2 at 51 points, 3 at 1 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[killed-cancel]" file="tests/test_places.py" line="306" time="81.514"><properties><property name="points" value="42" /><property name="places in use afterwards" value="1 at 6 points, 2 at 36 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[frozen-borrow]" file="tests/test_places.py" line="306" time="147.217"><properties><property name="points" value="52" /><property name="places in use afterwards" value="2 at 51 points, 3 at 1 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[frozen-borrow a taken one]" file="tests/test_places.py" line="306" time="143.692"><properties><property name="points" value="49" /><property name="places in use afterwards" value="2 at 49 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[frozen-approve]" file="tests/test_places.py" line="306" time="138.577"><properties><property name="points" value="52" /><property name="places in use afterwards" value="2 at 51 points, 3 at 1 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[frozen-cancel]" file="tests/test_places.py" line="306" time="101.714"><failure message="database.Unreachable: shard 2">self = &lt;database.ShardDatabase object at 0x7f4ac2511760&gt;
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="36" time="1214.591" timestamp="2026-12-29T01:02:42.422187+00:00"><testcase classname="tests.test_places" name="test_three_and_no_fourth" file="tests/test_places.py" line="122" time="3.975" /><testcase classname="tests.test_places" name="test_who_approves_uses_no_place_of_their_own_and_a_stranger_uses_nobodys" file="tests/test_places.py" line="138" time="1.800" /><testcase classname="tests.test_places" name="test_a_slot_that_is_gone_declines_the_request_also_at_the_limit" file="tests/test_places.py" line="146" time="2.070" /><testcase classname="tests.test_places" name="test_a_reservation_and_its_loan_are_one" file="tests/test_places.py" line="155" time="1.855" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the borrower cancels]" file="tests/test_places.py" line="189" time="1.983" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the owner cancels]" file="tests/test_places.py" line="189" time="1.988" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the item is retired]" file="tests/test_places.py" line="189" time="1.879" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the pickup is missed]" file="tests/test_places.py" line="189" time="1.935" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[the item is not ready]" file="tests/test_places.py" line="189" time="1.868" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[it is back]" file="tests/test_places.py" line="189" time="1.939" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[an operator says it is back]" file="tests/test_places.py" line="189" time="1.934" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[an operator says it is lost]" file="tests/test_places.py" line="189" time="1.904" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[it is found]" file="tests/test_places.py" line="189" time="1.852" /><testcase classname="tests.test_places" name="test_every_way_to_end_gives_the_place_back_at_once[it is lost]" file="tests/test_places.py" line="189" time="1.918" /><testcase classname="tests.test_places" name="test_the_same_request_claims_once" file="tests/test_places.py" line="202" time="1.990" /><testcase classname="tests.test_places" name="test_the_first_answer_stays_whatever_the_places_say_now" file="tests/test_places.py" line="208" time="2.221" /><testcase classname="tests.test_places" name="test_a_refused_borrowing_gives_its_place_back_at_once" file="tests/test_places.py" line="219" time="1.982" /><testcase classname="tests.test_places" name="test_the_fourth_borrowing[naive-4]" file="tests/test_places.py" line="235" time="2.623" /><testcase classname="tests.test_places" name="test_the_fourth_borrowing[in the shard-3]" file="tests/test_places.py" line="235" time="2.635" /><testcase classname="tests.test_places" name="test_the_fourth_borrowing_by_an_approval[naive-4]" file="tests/test_places.py" line="257" time="2.517" /><testcase classname="tests.test_places" name="test_the_fourth_borrowing_by_an_approval[in the shard-3]" file="tests/test_places.py" line="257" time="2.464" /><testcase classname="tests.test_places" name="test_a_repeat_that_comes_before_the_half_minute_is_over_goes_on" file="tests/test_places.py" line="282" time="2.303" /><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[killed-borrow]" file="tests/test_places.py" line="306" time="60.143"><properties><property name="points" value="52" /><property name="places in use afterwards" value="2 at 51 points, 3 at 1 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[killed-borrow a taken one]" file="tests/test_places.py" line="306" time="65.736"><properties><property name="points" value="49" /><property name="places in use afterwards" value="2 at 49 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[killed-approve]" file="tests/test_places.py" line="306" time="63.731"><properties><property name="points" value="52" /><property name="places in use afterwards" value="2 at 51 points, 3 at 1 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[killed-cancel]" file="tests/test_places.py" line="306" time="57.990"><properties><property name="points" value="42" /><property name="places in use afterwards" value="1 at 6 points, 2 at 36 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[frozen-borrow]" file="tests/test_places.py" line="306" time="101.700"><properties><property name="points" value="52" /><property name="places in use afterwards" value="2 at 50 points, 3 at 2 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[frozen-borrow a taken one]" file="tests/test_places.py" line="306" time="112.085"><properties><property name="points" value="49" /><property name="places in use afterwards" value="2 at 49 points" /></properties></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[frozen-approve]" file="tests/test_places.py" line="306" time="12.401"><failure message="database.Unreachable: people">self = &lt;database.Database object at 0x7f5d95f7ef90&gt;
 
     @contextmanager
     def connection(self) -&gt; Iterator[Counting]:
@@ -18,63 +18,61 @@
 
 database.py:125: 
 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
-database.py:146: in writing
+database.py:106: in one_at_a_time
     yield db
-shards.py:80: in _at
-    yield db
-shards.py:58: in writing
-    yield db
-catalog.py:73: in _save_new
-    self._save(db, item_id, {}, LendingDesk(item, self.clock, self.new_code, self.rules), 0, actor)
-catalog.py:138: in _save
-    storage.save(db, item_id, before, after)
-storage.py:117: in save
-    insert(db, table, {"id" if table == "items" else "item_id": item_id} | row)
-storage.py:129: in insert
-    db.execute(f"INSERT INTO {table} ({names}) VALUES ({', '.join(['%s'] * len(row))})", tuple(row.values()))
-database.py:34: in execute
-    answer = super().execute(question, values, **options)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+catalog.py:44: in list_item
+    item_id = self._number_for(actor, key, repr(details))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+catalog.py:51: in _number_for
+    with self.shards.people.writing() as db:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.13/contextlib.py:148: in __exit__
+    next(self.gen)
+database.py:144: in writing
+    with db.transaction():              # BEGIN, and at the end COMMIT or ROLLBACK
+         ^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.13/contextlib.py:148: in __exit__
+    next(self.gen)
+/tmp/scratch/venv/lib/python3.13/site-packages/psycopg/connection.py:380: in transaction
+    with tx:
+         ^^
+/tmp/scratch/venv/lib/python3.13/site-packages/psycopg/transaction.py:295: in __exit__
+    return self._conn.wait(self._exit_gen(exc_type, exc_val, exc_tb))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+database.py:47: in wait
+    return super().wait(answer, timeout=self.patience)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/scratch/venv/lib/python3.13/site-packages/psycopg/connection.py:506: in wait
+    return waiting.wait(
+psycopg_binary/_psycopg/waiting.pyx:416: in psycopg_binary._psycopg.wait_c
+    ???
+/tmp/scratch/venv/lib/python3.13/site-packages/psycopg/transaction.py:132: in _exit_gen
+    yield from self._commit_gen()
+/tmp/scratch/venv/lib/python3.13/site-packages/psycopg/transaction.py:157: in _commit_gen
+    yield from self._conn._exec_command(command)
+/tmp/scratch/venv/lib/python3.13/site-packages/psycopg/_connection_base.py:467: in _exec_command
+    results: list[PGresult] = (yield from generators.execute(self.pgconn))
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+psycopg_binary/_psycopg/generators.pyx:114: in execute
+    ???
+psycopg_binary/_psycopg/generators.pyx:177: in fetch_many
+    ???
+psycopg_binary/_psycopg/generators.pyx:168: in psycopg_binary._psycopg.fetch_many
+    ???
 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
 
-self = &lt;database.Impatient [BAD] at 0x7f4ac250ac30&gt;
-query = 'INSERT INTO items ("id", "display_code", "owner_id", "name", "category", "description", "accessories", "condition_not...ld", "name_folded", "area_folded") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)'
-params = (1003, 'EQ-1003', 'M-101', 'Drill', 'Power tools', '-', ...)
-prepare = None, binary = False
+&gt;   ???
+E   psycopg.OperationalError: consuming input failed: server closed the connection unexpectedly
+E   	This probably means the server terminated abnormally
+E   	before or while processing the request.
 
-    def execute(
-        self,
-        query: Query,
-        params: Params | None = None,
-        *,
-        prepare: bool | None = None,
-        binary: bool = False,
-    ) -&gt; Cursor[Row]:
-        """Execute a query and return a cursor to read its results."""
-        try:
-            cur = self.cursor()
-            if binary:
-                cur.format = BINARY
-    
-            if isinstance(query, Template):
-                if params is not None:
-                    raise TypeError(
-                        "'execute()' with string template query doesn't support parameters"
-                    )
-                return cur.execute(query, prepare=prepare)
-            else:
-                return cur.execute(query, params, prepare=prepare)
-        except e._NO_TRACEBACK as ex:
-&gt;           raise ex.with_traceback(None)
-E           psycopg.errors.IdleInTransactionSessionTimeout: terminating connection due to idle-in-transaction timeout
-
-/tmp/scratch/venv/lib/python3.13/site-packages/psycopg/connection.py:316: IdleInTransactionSessionTimeout
+psycopg_binary/_psycopg/generators.pyx:232: OperationalError
 
 The above exception was the direct cause of the following exception:
 
-new_url = &lt;function new_url.&lt;locals&gt;.new_url at 0x7f4afdaddb20&gt;, what = 'cancel'
-fault = 'frozen'
-record_property = &lt;function record_property.&lt;locals&gt;.append_property at 0x7f4afce63740&gt;
+new_url = &lt;function new_url.&lt;locals&gt;.new_url at 0x7f5d4bd3f600&gt;
+what = 'approve', fault = 'frozen'
+record_property = &lt;function record_property.&lt;locals&gt;.append_property at 0x7f5d7a1ece00&gt;
 
     @pytest.mark.parametrize("what", BOOKINGS)
     @pytest.mark.parametrize("fault", ["killed", "frozen"])
@@ -158,7 +156,7 @@ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
 /usr/local/lib/python3.13/concurrent/futures/_base.py:318: in _result_or_cancel
     return fut.result(timeout)
            ^^^^^^^^^^^^^^^^^^^
-/usr/local/lib/python3.13/concurrent/futures/_base.py:453: in result
+/usr/local/lib/python3.13/concurrent/futures/_base.py:460: in result
     return self.__get_result()
            ^^^^^^^^^^^^^^^^^^^
 /usr/local/lib/python3.13/concurrent/futures/_base.py:402: in __get_result
@@ -169,34 +167,32 @@ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
 tests/test_places.py:347: in stop
     app, catalog, codes = start()
                           ^^^^^^^
-tests/test_places.py:316: in start
-    codes.append(catalog.list_item("M-101", name="Drill", category="Power tools", description="-", accessories=[], condition_notes="-",
-catalog.py:45: in list_item
-    while not self._save_new(item_id, actor, details):
-              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-catalog.py:67: in _save_new
-    with self.shards.writing(item_id, ALONE) as db:         # so a first try that is still on its way has ended
-         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_places.py:313: in start
+    app = demo_app(new_url())
+          ^^^^^^^^^^^^^^^^^^^
+tests/web.py:81: in demo_app
+    return build(shards, views_on(shards, clock), clock, demo_codes(shards.people), "op", log and Log(log), cache_url or cache_of(url), most_requests, **more)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+main.py:106: in build
+    accounts = add_demo(catalog, members)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+main.py:81: in add_demo
+    list_first_items(catalog, *people[:2])
+main.py:66: in list_first_items
+    catalog.list_item(
+catalog.py:43: in list_item
+    with self.listing, self.shards.people.one_at_a_time(LISTING):
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 /usr/local/lib/python3.13/contextlib.py:162: in __exit__
     self.gen.throw(value)
-shards.py:57: in writing
-    with self._at(item_id, lambda shard: shard.writing(), lock) as db:
-         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-/usr/local/lib/python3.13/contextlib.py:162: in __exit__
-    self.gen.throw(value)
-shards.py:75: in _at
-    with opened(shard) as db:
-         ^^^^^^^^^^^^^
-/usr/local/lib/python3.13/contextlib.py:162: in __exit__
-    self.gen.throw(value)
-database.py:139: in writing
+database.py:103: in one_at_a_time
     with self.connection() as db:
          ^^^^^^^^^^^^^^^^^
 /usr/local/lib/python3.13/contextlib.py:162: in __exit__
     self.gen.throw(value)
 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
 
-self = &lt;database.ShardDatabase object at 0x7f4ac2511760&gt;
+self = &lt;database.Database object at 0x7f5d95f7ef90&gt;
 
     @contextmanager
     def connection(self) -&gt; Iterator[Counting]:
@@ -219,6 +215,6 @@ self = &lt;database.ShardDatabase object at 0x7f4ac2511760&gt;
             if ours.silent if ours else len(self.busy) &lt; self.size:
                 self.breaker.failed(error)          # not if a line only broke, and not if we just have too much to do
 &gt;           raise Unreachable(self.name) from error
-E           database.Unreachable: shard 2
+E           database.Unreachable: people
 
-database.py:131: Unreachable</failure></testcase><testcase classname="tests.test_places" name="test_the_answer_does_not_wait_for_a_place_that_cannot_be_given_back" file="tests/test_places.py" line="385" time="2.328" /><testcase classname="tests.test_places" name="test_a_claim_waits_a_second_for_another_one_of_the_same_member" file="tests/test_places.py" line="399" time="3.189" /><testcase classname="tests.test_places" name="test_a_move_that_broke_off_hides_a_borrowing_until_somebody_finishes_it" file="tests/test_places.py" line="412" time="2.401"><properties><property name="in the shards before the move, while it was broken off, and afterwards" value="3, 2, 3" /><property name="a fourth borrowing" value="409, You already have 3 open borrowings, the most at one time." /></properties></testcase><testcase classname="tests.test_places" name="test_twenty_devices_of_one_member_race_for_places" file="tests/test_places.py" line="432" time="688.724"><properties><property name="most in a round" value="3" /><property name="rounds" value="1000" /><property name="rounds with three" value="919" /><property name="told 503" value="26" /><property name="buckets moved" value="489" /></properties></testcase><testcase classname="tests.test_places" name="test_the_tool_finds_what_is_wrong_and_mends_it" file="tests/test_places.py" line="477" time="6.276"><properties><property name="the tool says" value="EQ-1003 R-1 is open, and M-102 has no place for it; M-102 has a place for EQ-1006, and nothing is open there" /><property name="wrong afterwards" value="0" /></properties></testcase><testcase classname="tests.test_places" name="test_a_place_in_use_is_asked_for_again_and_a_wrong_one_does_not_stay" file="tests/test_places.py" line="495" time="3.199" /></testsuite></testsuites>
+database.py:131: Unreachable</failure></testcase><testcase classname="tests.test_places" name="test_a_copy_stops_at_every_point_of_a_booking[frozen-cancel]" file="tests/test_places.py" line="306" time="92.132"><properties><property name="points" value="42" /><property name="places in use afterwards" value="1 at 7 points, 2 at 35 points" /></properties></testcase><testcase classname="tests.test_places" name="test_the_answer_does_not_wait_for_a_place_that_cannot_be_given_back" file="tests/test_places.py" line="385" time="1.956" /><testcase classname="tests.test_places" name="test_a_claim_waits_a_second_for_another_one_of_the_same_member" file="tests/test_places.py" line="399" time="2.846" /><testcase classname="tests.test_places" name="test_a_move_that_broke_off_hides_a_borrowing_until_somebody_finishes_it" file="tests/test_places.py" line="412" time="2.182"><properties><property name="in the shards before the move, while it was broken off, and afterwards" value="3, 2, 3" /><property name="a fourth borrowing" value="409, You already have 3 open borrowings, the most at one time." /></properties></testcase><testcase classname="tests.test_places" name="test_twenty_devices_of_one_member_race_for_places" file="tests/test_places.py" line="432" time="583.706"><properties><property name="most in a round" value="3" /><property name="rounds" value="1000" /><property name="rounds with three" value="922" /><property name="told 503" value="12" /><property name="buckets moved" value="429" /></properties></testcase><testcase classname="tests.test_places" name="test_the_tool_finds_what_is_wrong_and_mends_it" file="tests/test_places.py" line="477" time="6.302"><properties><property name="the tool says" value="EQ-1003 R-1 is open, and M-102 has no place for it; M-102 has a place for EQ-1006, and nothing is open there" /><property name="wrong afterwards" value="0" /></properties></testcase><testcase classname="tests.test_places" name="test_a_place_in_use_is_asked_for_again_and_a_wrong_one_does_not_stay" file="tests/test_places.py" line="495" time="3.678" /></testsuite></testsuites>

@@ -13,6 +13,7 @@ from pathlib import Path
 from log import A_REQUEST_ID
 
 SLOW = 300                  # milliseconds, the target of QR-03
+OLD_LEADER = "_FENCED", "INVALID_PRODUCER_EPOCH"
 TARGETS = {"GET /api/items": 300, "POST /api/items/…/reservations": 500, "POST /api/items/…/reservations/…/approve": 500}
 STATUS = {401: "Not signed in, or the wrong operator's key.", 404: "There is no page at this address.",
           405: "This address does not know that method.", 413: "The body was larger than 64 KB, so it was not read."}
@@ -95,6 +96,14 @@ def step(line: dict) -> str:
             return f"asked {item} about a place: " + ("an open borrowing has it" if in_use else "nobody has it, and nobody can take it any more")
         case {"event": "announced", "database": database, "events": count}:
             return f"sent {count} event{'s' * (count != 1)} of {database} to Kafka, and noted that they are out"
+        case {"event": "leads", "term": term}:
+            return f"leads the announcers now, in term {term}"
+        case {"event": "not-sent", "error": error}:
+            return ("Kafka refused its events, for somebody newer has shut it out" if error in OLD_LEADER else f"could not send its events ({error})") + ". They are not marked as sent"
+        case {"event": "gave-back"}:
+            return "gave its lease back, so another one can lead at once"
+        case {"event": "replaced"}:
+            return "its lease was over, and somebody else has it now"
         case {"event": "built", "items": count, "new": new}:
             return f"asked the shards about {count} item{'s' * (count != 1)}, and wrote the lines of {new}"
         case {"event": "noted", "events": count, "new": new}:
@@ -123,6 +132,9 @@ def in_short(lines: list[dict], log: list[dict]) -> list[str]:
         return [f"The job failed: {by['failed']['error']}. It is tried again later, see python jobs.py." if "failed" in by else
                 "The job is done." if "saved" in by else
                 "It has no end here. The worker stopped, is still busy, or found that another one has the job."]
+    if "leads" in by:
+        return ["It was replaced. The new leader sends what it left." if "replaced" in by else
+                "It let go of its lease." if "gave-back" in by else "It has no end here. It leads now, or it stopped in the middle."]
     if by.keys() & {"announced", "noted", "told", "not-understood", "skipped", "advanced"}:
         return ["Some events were left out, see above." if by.keys() & {"not-understood", "skipped"} else
                 "It failed on the way and went on after a pause." if "failed" in by else "These events are done."]

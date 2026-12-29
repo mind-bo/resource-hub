@@ -112,18 +112,24 @@ services:
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1           # where it notes who may send. We have one server,
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1    # and without these two it would wait for three
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"  # or a wrong name would make a topic with one partition
       KAFKA_LOG_FLUSH_INTERVAL_MESSAGES: 1      # an answer means: it is on the disk
       KAFKA_LOG_DIRS: /var/lib/kafka
     volumes: ["kafka-data:/var/lib/kafka"]
 
-  announcer:                                    # takes the events from the shards to Kafka
+  announcer-a: &announcer                       # takes the events from the shards to Kafka, if it is the leader
     <<: *copy
     entrypoint: ["python", "/app/announcer.py"]
-    command: []
+    command: ["--name", "announcer-a"]
     environment: &with-kafka { <<: *addresses, KAFKA_URL: "kafka:9092" }
     healthcheck: { disable: true }
+
+  announcer-b:                                  # the same. It waits, in case the leader stops
+    <<: *announcer
+    command: ["--name", "announcer-b"]
 
   builder:                                      # reads them, and keeps the views up to date
     <<: *copy

@@ -1,4 +1,4 @@
-"""The whole product in nineteen containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000, 8025 and 5432 to 5434 free."""
+"""The whole product in twenty containers, from a clean copy of the folder. Needs Docker, Chrome, and ports 8000, 8025 and 5432 to 5434 free."""
 import hashlib
 import json
 import random
@@ -150,7 +150,7 @@ FAULTS = {
     "a shard starts again": [("restart", "shard2")],
     "the workers are killed": [("kill", "worker1"), ("start", "worker1"), ("kill", "worker2", "worker1")],
     "kafka is stopped": [("stop", "kafka")],
-    "the announcer and its readers are killed": [("kill", "announcer", "builder", "notifier", "workflow"), ("start", "announcer")],
+    "the announcers and their readers are killed": [("kill", "announcer-a", "announcer-b", "builder", "notifier", "workflow"), ("start", "announcer-a")],
     "the views are killed": [("kill", "views")],
     "the views hang": [("pause", "views"), 4, ("unpause", "views")],
     "the mail server hangs": [("pause", "mail"), 4, ("unpause", "mail")],
@@ -654,7 +654,7 @@ def test_buckets_move_while_people_race_and_the_mover_is_killed(product, record_
 # --- the workers ------------------------------------------------------------------------------------------
 
 WORKERS = "worker1", "worker2"
-PROGRAMS = "announcer", "builder", "notifier", "workflow"
+PROGRAMS = "announcer-a", "announcer-b", "builder", "notifier", "workflow"
 
 
 @pytest.fixture
@@ -697,8 +697,7 @@ def settled(product, seconds=60) -> None:
     def nothing_left() -> bool:
         if due_now() or any(n for n, in saved(SHARDS, "SELECT count(*) FROM activity WHERE event IS NOT NULL")):
             return False
-        places = re.findall(r"([\d,]+) of ([\d,]+) events", product.compose("exec", "-T", "builder", "python", "/app/topic.py", ok=False))
-        return len(places) == 3 and all(done == there for done, there in places) and due_now() == 0
+        return re.findall(r"([\d,]+) events to do", product.compose("exec", "-T", "builder", "python", "/app/topic.py", ok=False)) == ["0"] * 3 and due_now() == 0
     until(nothing_left, seconds)
 
 
@@ -873,8 +872,8 @@ def test_the_announcer_its_readers_and_kafka_are_killed_again_and_again(friday, 
     drills, dice, kills, results = prepare([DOOR], 300), random.Random(15), 0, []
     racing = threading.Thread(target=lambda: results.append(race([DOOR], drills)))
     racing.start()
-    while racing.is_alive() or kills < 16:
-        victim = (*PROGRAMS, "kafka")[kills % 5]
+    while racing.is_alive() or kills < 18:
+        victim = (*PROGRAMS, "kafka")[kills % 6]
         product.compose("kill", victim)
         product.compose("start", victim)
         product.compose("exec", "-T", "a", "python", "/app/move_items.py", str(int(dice.choice(drills)[3:]) % BUCKETS), str(dice.choice([1, 2])))
@@ -897,6 +896,68 @@ def test_the_announcer_its_readers_and_kafka_are_killed_again_and_again(friday, 
     assert "all the same. 0 events are not announced yet" in said
     each_once()
     print(f"\n{kills} kills\n{said}{product.compose('exec', '-T', 'builder', 'python', '/app/topic.py')}")
+
+
+# --- the leader ("done when" of Challenge 19) -----------------------------------------------------------------------
+
+def who_leads(product) -> tuple[str, int]:
+    """Its name and its term, once there is one."""
+    found = []
+    until(lambda: found.extend(re.findall(r"(announcer-[ab]) leads in term (\d+)", product.compose("exec", "-T", "a", "python", "/app/leader.py", ok=False))) or found, 20)
+    return found[0][0], int(found[0][1])
+
+
+TERMS = """import sys; sys.path.insert(0, '/app'); from topic import open_topic
+for m in [m for some in open_topic().from_the_start() for m in some]: print(m.partition(), dict(m.headers())['term'].decode())"""
+
+
+@pytest.mark.parametrize("fault, back, most", [("pause", "unpause", 5), ("kill", "start", 5), ("stop", "start", 3)])
+def test_a_leader_that_stops_is_replaced_and_can_undo_nothing_when_it_returns(friday, fault, back, most, record_property):
+    """While Ben books and gives back without a pause. Three times, so that each of the two leads again. A polite one is replaced at once."""
+    product, ana, ben = friday
+    [drill], took, over = prepare([DOOR], 1), [], threading.Event()
+    settled(product)
+
+    def lives() -> None:
+        while not over.is_set():
+            assert (answer := ben.ask("POST", f"/api/items/{drill}/reservations", twice.BORROW_NOW))[0] == 200
+            give_back(ben, drill)
+    living = threading.Thread(target=lives)
+    living.start()
+    try:
+        for _ in range(3):
+            old, term = who_leads(product)
+            time.sleep(1.5)
+            product.compose(fault, old)
+            began, seen = time.monotonic(), last_sent(drill)
+            until(lambda: last_sent(drill) > seen + 1, 30)                   # the first one could have been on its way
+            took.append(time.monotonic() - began)
+            new, later = who_leads(product)
+            assert new != old and later == term + 1
+            time.sleep(1)
+            product.compose(back, old)                                  # it wakes up in the middle of whatever it did
+            time.sleep(2)
+            assert who_leads(product) == (new, later)                   # and does not get the lead back
+    finally:                                                                # or he would go on after a failure
+        over.set()
+        living.join()
+    settled(product)
+    sent = [tuple(map(int, line.split())) for line in product.compose("exec", "-T", "builder", "python", "-c", TERMS).strip().splitlines()]
+    for partition in range(4):
+        terms = [term for where, term in sent if where == partition]
+        assert terms == sorted(terms)                               # no leader after a later one
+    assert len({term for _, term in sent}) >= 4
+    each_once()
+    assert "all the same" in rebuilt(product)
+    record_property("seconds until the next event", ", ".join(f"{one:.1f}" for one in took))
+    record_property("events", len(sent))
+    record_property("leaders", len({term for _, term in sent}))
+    assert max(took) < most
+
+
+def last_sent(code) -> int:
+    """The number of the last event of this item that is noted as sent."""
+    return max(number for number, in saved(SHARDS, f"SELECT coalesce(max(id), 0) FROM activity WHERE item_id = {code[3:]} AND event IS NULL"))
 
 
 # --- the places and the processes ("done when" of Challenge 18) -------------------------------------------------

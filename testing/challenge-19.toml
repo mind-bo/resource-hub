@@ -1,4 +1,4 @@
-title = "Challenge 18, one process for each reservation, and three places for each member"
+title = "Challenge 19, two announcers and one leader"
 
 [groups.lists]
 files = ["test_lists.py"]
@@ -24,6 +24,10 @@ needs = ["docker"]
 files = ["test_workflow.py"]
 needs = ["docker"]
 
+[groups.leader]
+files = ["test_leader.py"]
+needs = ["docker"]
+
 [groups.browser]
 files = ["test_browser.py"]
 needs = ["docker", "chrome"]
@@ -40,6 +44,90 @@ needs = ["docker"]
 files = ["test_container.py"]
 needs = ["docker", "chrome"]
 alone = true
+
+[[checks]]
+name = "Frozen at every point"
+test = "test_leader.py::test_a_leader_is_frozen_at_every_point_and_wakes_up_after_its_successor_has_worked"
+done = "A real announcer led, and was frozen before each statement, around each commit, and before and after each word with Kafka, once at each point. Another one took over and sent what waited, the bucket moved, and Ben cancelled. Then the first one woke up and went on."
+expected = "All events are in the topic, in order, and no event of an earlier leader comes after one of a later leader. The old one is refused by Kafka, or asks people first and hears that somebody else leads. An event may come twice."
+
+[[checks]]
+name = "The leader stops in containers"
+test = "test_container.py::test_a_leader_that_stops_is_replaced_and_can_undo_nothing_when_it_returns"
+done = "In containers, while Ben borrowed and gave back without a pause. The leader was frozen, killed, or told to stop, three times each. Each time the seconds until an event went out again were taken, and then the old leader came back."
+expected = "Less than 5 seconds, and less than 3 if it was told to stop. The new one goes on leading, the terms never go down, everybody is told once, and the views made again from the topic are the same as the shards."
+
+[[checks]]
+name = "Random stops of announcers"
+test = "test_leader.py::test_announcers_are_frozen_killed_and_stopped_at_random"
+done = "Two and then five real announcers were frozen, killed and stopped again and again for 25 seconds, while people booked and buckets moved."
+expected = "No event is missing, and one leader comes after the other."
+
+[[checks]]
+name = "Without the fence"
+test = "test_leader.py::test_a_lease_alone_does_not_stop_who_sleeps_in_the_middle_of_a_line"
+done = "A mistake put in on purpose: Kafka took events from everybody. A leader had taken the first four events of the drill and slept. Another one sent them, and a fifth. Then the first one woke up."
+expected = "The old events come once more, behind the new ones: 1, 2, 3, 4, 5, 1, 2, 3, 4. The lease alone does not prevent it."
+
+[[checks]]
+name = "With the fence"
+test = "test_leader.py::test_with_the_fence_its_events_are_refused"
+done = "The same story with the real program."
+expected = "The topic is 1, 2, 3, 4, 5. Kafka refuses the old leader with _FENCED."
+
+[[checks]]
+name = "Shut out in the middle of sending"
+test = "test_leader.py::test_whoever_is_shut_out_in_the_middle_of_sending_says_why"
+done = "Two producers with the same name. The older one sent three events, half a second apart, so the library heard of the refusal between two of them."
+expected = "produce only says _FATAL. Our program asks for the commit, which says why: _FENCED. Nothing of the older one is in the topic."
+
+[[checks]]
+name = "Without the second look"
+test = "test_leader.py::test_whoever_shuts_out_others_must_look_again_whether_it_leads"
+done = "A new leader slept before its first word to Kafka, and woke up when another one was at work. Once it looked again whether it leads, as it should. Once this look was taken out on purpose."
+expected = "With the look (True) there is nothing of term 1 in the topic. Without it (False), events of term 1 were sent after those of term 2."
+
+[[checks]]
+name = "The lease"
+test = "test_leader.py::test_of_many_who_ask_at_once_one_leads"
+done = "Twenty asked for the lease at the same moment. When it was over, they asked again, five times in all."
+expected = "One of them leads each time, and the term grows by one."
+
+[[checks]]
+name = "Given back and lost"
+test = "test_leader.py::test_a_lease_is_renewed_given_back_and_lost"
+done = "The leader a was silent for longer than its lease, and b took it. Then a tried to renew it and to give it back."
+expected = "It can do neither. The leader is b, in term 2."
+
+[[checks]]
+name = "A lock is not enough"
+test = "test_leader.py::test_a_lock_of_the_connection_is_gone_with_the_dead_but_not_with_the_frozen"
+done = "A program held a lock of Postgres. It was killed, and in a second run frozen. Somebody else asked for the lock."
+expected = "Free at once after the kill. Not free after 5 seconds while its holder is frozen."
+
+[[checks]]
+name = "Kafka is away for longer than a transaction may take"
+test = "test_leader.py::test_without_kafka_the_announcers_take_turns_and_nothing_is_lost"
+done = "Two announcers ran, and Kafka was frozen for 8 seconds. Ben cancelled in the meantime. Then Kafka went on."
+expected = "The two take turns. The event goes out when Kafka is back, and none is lost."
+
+[[checks]]
+name = "people is away: the events"
+test = "test_leader.py::test_without_people_the_events_still_go_out"
+done = "The leader a was at work, and people did not answer any more. A second announcer, b, started. Then two items were booked."
+expected = "Their ten events go out, and b does not begin."
+
+[[checks]]
+name = "people is away: the lease"
+test = "test_leader.py::test_without_people_the_leader_goes_on_and_nobody_else_begins"
+done = "people did not answer, for longer than the lease. The leader asked whether it still leads, and another one asked for the lease."
+expected = "The leader goes on, and nobody else begins."
+
+[[checks]]
+name = "Who leads?"
+test = "test_leader.py::test_the_log_and_the_tool_say_who_leads"
+done = "announcer-a led, and leader.py was asked. Then it slept, announcer-b took over, and a was refused. explain.py read the log of a."
+expected = "The tool names the leader and its term. The log says that a led, that Kafka refused its events, and that it was replaced."
 
 [[checks]]
 name = "Stopped at every step"
@@ -394,7 +482,7 @@ expected = "The result is always the same as without a kill."
 [[checks]]
 name = "Programs and Kafka killed in containers"
 test = "test_container.py::test_the_announcer_its_readers_and_kafka_are_killed_again_and_again"
-done = "300 rounds with three people through the door, while buckets moved. Meanwhile the announcer, its three readers and Kafka were killed in turn. At the end the lines of the history were compared with those in the shards."
+done = "300 rounds with three people through the door, while buckets moved. Meanwhile both announcers, their three readers and Kafka were killed in turn. At the end the lines of the history were compared with those in the shards."
 expected = "Different is 0, and nobody has a notice twice."
 
 [[checks]]
@@ -760,7 +848,7 @@ expected = "New within 5 seconds. This is the worst case."
 [[checks]]
 name = "Booking without the cache"
 test = "test_container.py::test_every_round_has_one_winner_whatever_happens"
-done = "400 rounds with three people through the door, once for each fault. In the middle of the race nothing happened, or people or a shard started again, or a bucket moved three times, or a replica was stopped or frozen for 4 seconds, or the cache was stopped, frozen or started again, or Kafka was stopped, or the announcer and both readers were killed, or a copy was stopped, killed or frozen."
+done = "400 rounds with three people through the door, once for each fault. In the middle of the race nothing happened, or people or a shard started again, or a bucket moved three times, or a replica was stopped or frozen for 4 seconds, or the cache was stopped, frozen or started again, or Kafka was stopped, or both announcers and their readers were killed, or a copy was stopped, killed or frozen."
 expected = "One winner in each round, nothing promised twice, and nothing told that was not saved. Asked again counts how often a person got no answer from the door and repeated the request with the same key."
 
 [[checks]]
