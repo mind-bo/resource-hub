@@ -1,0 +1,11 @@
+# saved data and logs belong to one machine
+**/*.db*
+**/*.log*
+# secrets
+.env
+# not needed to run
+.git
+.venv
+**/__pycache__
+.pytest_cache
+tests/

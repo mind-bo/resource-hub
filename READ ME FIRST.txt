@@ -1,0 +1,70 @@
+ResourceHub on your own computer (Windows)
+==========================================
+
+README.md has the other ways: GitHub Codespaces in the browser, Mac and Linux.
+
+It opens at http://localhost:8000 on this computer only. Nobody else can reach it.
+
+
+Once, before the first start
+----------------------------
+1. Install Docker Desktop for Windows: https://www.docker.com/products/docker-desktop
+   Start it, and wait until it says "Engine running". You need no Docker account.
+2. Unpack this folder to a place of its own, for example Documents\resourcehub-demo.
+   Do not start the files from inside the zip.
+3. For real email: copy the file .env.example, name the copy .env, open it with Notepad and write your Resend key right behind
+       RESEND_API_KEY=
+   so that the line looks like this, without spaces and without quotes:
+       RESEND_API_KEY=re_xxxxxxxxxxxx
+   Write the address of your Resend account behind RESEND_TO= in the same way.
+   Save it. You can also do this later, and then double-click "1 Start" again.
+   Show this file to nobody, and send it to nobody.
+
+
+Every time
+----------
+1 Start                      starts it and opens the page. The first time takes several minutes, later about half a minute.
+2 Stop                       stops it. All data stays.
+3 Return to starting data    deletes what was done, and makes fresh data up to today. Do this before each demonstration:
+                             the data runs in real time, so after a few days loans are overdue and requests have expired.
+4 Check email                sends one letter to your inbox and says what Resend answered.
+5 Settle the disputed return what the operator does. The page has no screen for it.
+
+If Windows says "Windows protected your PC", press "More info" and "Run anyway".
+
+
+Who to sign in as
+-----------------
+The password is demo-password for everybody.
+   nora@example.com    lends: a request waits, a tent has to be inspected, a tiller is in maintenance, a drill is on loan
+   leo@example.com     borrows: a drill until tomorrow, and a request that waits for its owner
+   The others: priya, marcus, helen, tomas, grace, daniel, mei, owen, samira and ruth, all @example.com
+      marcus   has an oscilloscope out that is overdue, and somebody waits for it
+      helen    has to say whether her kayak is back
+      mei      disagrees about the return of her sewing machine
+      daniel   has a camera that its borrower reported missing
+To show both sides at once, open the second person in a private window.
+
+
+Email
+-----
+What Nora and Leo are told by email comes to the address behind RESEND_TO in .env. The subject says who it was for.
+Everybody else's letters stay in the local inbox: http://localhost:8025
+Without a key, without internet, or if Resend says no, all letters go to the local inbox.
+Resend delivers only to the address of your own Resend account, at most 100 letters a day. Look into Spam too.
+
+
+Time
+----
+It runs in real time. A request that nobody answers expires after a day, and a reminder comes an hour before a pickup.
+To show such things at once, write JUMPS=on in .env (the first start makes this file) and double-click "1 Start" again. The page then has buttons that
+jump ahead by 10 minutes, an hour or a day. "3 Return to starting data" brings you back to the real time.
+
+
+If something is wrong
+---------------------
+"Docker is not running"      start Docker Desktop first.
+"port is already allocated"  another program uses port 8000 or 8025. Close it, or restart the computer.
+It is slow or stops          Docker needs about 4 GB of memory. Close other large programs.
+The page does not load       wait half a minute and reload. Else: 2 Stop, then 1 Start.
+Remove it completely         open a terminal in this folder: docker compose down --volumes --rmi all

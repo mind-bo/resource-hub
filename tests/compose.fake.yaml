@@ -1,0 +1,11 @@
+# For the tests only: a stand-in for Resend, and workers that trust its certificate
+services:
+  worker1: &trusts
+    environment: { SSL_CERT_FILE: /tests/certs/ca.pem }
+    volumes: ["logs:/data", "./tests:/tests:ro"]
+  worker2: *trusts
+  resend:
+    image: python:3.13-slim
+    command: ["python", "/tests/fake_resend.py", "/tests/certs/cert.pem", "/tests/certs/key.pem"]
+    volumes: ["./tests:/tests:ro"]
+    networks: { default: { aliases: ["api.resend.com"] } }
