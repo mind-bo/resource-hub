@@ -1,11 +1,11 @@
-# Challenge 2, Many Items, Many People: test report
+# Challenge 3, Multiple Clients, Concurrent Access: test report
 
 Written by `run.py`. Do not edit.
 
-Code 1e1f5a0b162d. First group begun 2026-12-28 20:39 UTC, last group 2026-12-28 20:39 UTC.
+Code 9a8fcd9bb243. First group begun 2026-12-28 20:39 UTC, last group 2026-12-28 20:39 UTC.
 Python 3.13.18, Linux, 4 processors.
 
-**1,508 tests: 1,508 passed.**
+**1,739 tests: 1,739 passed.**
 
 ## Every test
 
@@ -36,15 +36,15 @@ Cases of one test are one line. Each case is in `raw/`.
 | `test_calendar.py::test_commands_need_the_right_reservation` | 1 | passed | 0.00 |
 | `test_calendar.py::test_overlap_counts_both_buffers` | 1 | passed | 0.00 |
 | `test_calendar.py::test_pending_requests_do_not_hold_the_slot` | 1 | passed | 0.00 |
-| `test_calendar.py::test_random_bookings_never_overlap` | 100 | passed | 3.64 |
-| `test_calendar.py::test_random_loans_keep_every_calendar_rule` | 200 | passed | 4.59 |
+| `test_calendar.py::test_random_bookings_never_overlap` | 100 | passed | 5.06 |
+| `test_calendar.py::test_random_loans_keep_every_calendar_rule` | 200 | passed | 4.90 |
 | `test_calendar.py::test_the_item_on_loan_keeps_its_window` | 1 | passed | 0.00 |
 | `test_calendar.py::test_the_overlap_formula_agrees_with_counting` | 1 | passed | 0.00 |
 | `test_calendar.py::test_two_windows_that_touch_are_still_two_windows` | 1 | passed | 0.00 |
 | `test_calendar.py::test_weekly_repeat_keeps_the_local_time_when_the_clocks_change` | 1 | passed | 0.00 |
 | `test_calendar.py::test_worked_example` | 7 | passed | 0.01 |
 | `test_catalog.py::test_identical_units_are_separate_items` | 1 | passed | 0.00 |
-| `test_catalog.py::test_items_never_affect_each_other` | 100 | passed | 0.23 |
+| `test_catalog.py::test_items_never_affect_each_other` | 100 | passed | 0.41 |
 | `test_catalog.py::test_the_same_slot_can_be_booked_on_every_item` | 1 | passed | 0.00 |
 | `test_catalog.py::test_unknown_item` | 1 | passed | 0.00 |
 | `test_console.py::test_a_passed_deadline_is_announced` | 1 | passed | 0.00 |
@@ -69,12 +69,12 @@ Cases of one test are one line. Each case is in `raw/`.
 | `test_deadlines.py::test_item_not_ready_when_it_is_not` | 1 | passed | 0.00 |
 | `test_deadlines.py::test_no_answer_for_48_hours_disputes_the_return` | 1 | passed | 0.00 |
 | `test_deadlines.py::test_pickup_missed_when_the_item_is_ready` | 1 | passed | 0.00 |
-| `test_deadlines.py::test_random_steps_never_break_a_rule` | 200 | passed | 0.24 |
+| `test_deadlines.py::test_random_steps_never_break_a_rule` | 200 | passed | 0.28 |
 | `test_deadlines.py::test_the_loan_on_the_clock` | 1 | passed | 0.00 |
 | `test_deadlines.py::test_the_start_is_the_deadline_when_it_comes_first` | 1 | passed | 0.00 |
 | `test_desk.py::test_each_record_changed_gets_its_own_entry` | 1 | passed | 0.00 |
 | `test_desk.py::test_ending_a_reservation_keeps_who_ended_it` | 4 | passed | 0.00 |
-| `test_desk.py::test_every_command_in_every_situation` | 336 | passed | 0.01 |
+| `test_desk.py::test_every_command_in_every_situation` | 336 | passed | 0.04 |
 | `test_desk.py::test_leaving_service_declines_a_pending_request` | 3 | passed | 0.00 |
 | `test_desk.py::test_only_a_confirmed_reservation_gets_a_code` | 1 | passed | 0.00 |
 | `test_desk.py::test_only_possible_combinations_are_reached` | 20 | passed | 0.04 |
@@ -120,16 +120,43 @@ Cases of one test are one line. Each case is in `raw/`.
 | `test_models.py::test_loan` | 30 | passed | 0.00 |
 | `test_models.py::test_overdue_is_calculated` | 1 | passed | 0.00 |
 | `test_models.py::test_pickup_times` | 4 | passed | 0.00 |
-| `test_models.py::test_reservation` | 174 | passed | 0.00 |
+| `test_models.py::test_reservation` | 174 | passed | 0.01 |
 | `test_models.py::test_wrong_code_changes_one_number` | 1 | passed | 0.00 |
+| `test_next_free.py::test_borrow_now_while_the_item_is_not_ready` | 1 | passed | 0.00 |
+| `test_next_free.py::test_no_next_time_is_named_for_an_item_that_takes_no_requests` | 1 | passed | 0.00 |
+| `test_next_free.py::test_seconds_are_rounded_up_to_a_time_you_can_type` | 1 | passed | 0.00 |
+| `test_next_free.py::test_the_loser_reads_the_next_free_time_and_not_who_won` | 1 | passed | 0.00 |
+| `test_next_free.py::test_the_next_free_time` | 5 | passed | 0.00 |
+| `test_next_free.py::test_the_next_free_time_agrees_with_trying_every_minute` | 200 | passed | 0.29 |
 | `test_people.py::test_a_past_borrower_is_another_member` | 1 | passed | 0.00 |
 | `test_people.py::test_every_public_step_of_the_desk_is_in_the_table` | 1 | passed | 0.00 |
 | `test_people.py::test_nobody_borrows_their_own_item` | 1 | passed | 0.00 |
 | `test_people.py::test_permission_comes_before_every_other_check` | 1 | passed | 0.00 |
 | `test_people.py::test_who_may_do_each_step` | 120 | passed | 0.00 |
-| `test_session.py::test_it_starts_and_stops_on_the_real_clock` | 1 | passed | 0.05 |
-| `test_session.py::test_the_session_on_the_page` | 2 | passed | 0.14 |
+| `test_races.py::test_100_competing_requests_are_approved_at_once` | 1 | passed | 1.20 |
+| `test_races.py::test_100_people_race_for_one_slot_1000_times` | 1 | passed | 11.55 |
+| `test_races.py::test_a_block_and_a_booking_at_once` | 2 | passed | 0.22 |
+| `test_races.py::test_a_block_and_a_booking_without_the_lock_both_succeed` | 1 | passed | 0.00 |
+| `test_races.py::test_a_handover_as_the_deadline_passes` | 1 | passed | 0.17 |
+| `test_races.py::test_approvals_without_the_lock_can_confirm_two` | 1 | passed | 0.03 |
+| `test_races.py::test_items_listed_at_once_get_different_codes` | 1 | passed | 0.02 |
+| `test_races.py::test_looking_waits_for_a_change_and_other_items_do_not` | 1 | passed | 0.00 |
+| `test_races.py::test_no_hour_and_no_pickup_code_is_lost` | 1 | passed | 0.02 |
+| `test_races.py::test_the_lock_covers_the_whole_gap` | 1 | passed | 0.19 |
+| `test_races.py::test_the_same_race_without_the_lock_is_lost` | 1 | passed | 0.31 |
+| `test_races.py::test_time_spent_waiting_for_the_lock_counts` | 1 | passed | 0.05 |
+| `test_races.py::test_twenty_terminals_type_at_random` | 1 | passed | 13.33 |
+| `test_server.py::test_100_terminals_race_for_each_of_20_slots` | 1 | passed | 1.08 |
+| `test_server.py::test_a_terminal_that_does_not_read_holds_up_nobody` | 1 | passed | 0.30 |
+| `test_server.py::test_a_whole_line_counts_even_if_nobody_reads_the_answer` | 1 | passed | 0.00 |
+| `test_server.py::test_each_terminal_has_its_own_person` | 1 | passed | 0.00 |
+| `test_server.py::test_half_a_line_is_not_a_command` | 1 | passed | 0.00 |
+| `test_server.py::test_help_has_no_empty_line` | 1 | passed | 0.00 |
+| `test_server.py::test_quit_ends_one_terminal` | 1 | passed | 0.00 |
+| `test_server.py::test_strange_input_does_not_stop_the_server` | 2 | passed | 0.01 |
+| `test_server.py::test_the_loser_is_shown_the_next_free_time` | 1 | passed | 0.00 |
+| `test_session.py::test_the_three_terminals_on_the_page` | 1 | passed | 0.12 |
 
 ## Runs on this code
 
-- 2026-12-28 20:39 UTC, rest: 1,508 passed
+- 2026-12-28 20:39 UTC, rest: 1,739 passed

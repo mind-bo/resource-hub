@@ -1,177 +1,103 @@
-# Challenge 2, Many Items, Many People: what was done and what happened
+# Challenge 3, Multiple Clients, Concurrent Access: what was done and what happened
 
 Written by `run.py`. Every value under "Happened" was recorded by the test while it ran.
 
-Code 1e1f5a0b162d. First group begun 2026-12-28 20:39 UTC, last group 2026-12-28 20:39 UTC.
+Code 9a8fcd9bb243. First group begun 2026-12-28 20:39 UTC, last group 2026-12-28 20:39 UTC.
 Python 3.13.18, Linux, 4 processors.
 
-## 1. Owner approves a request whose slot has gone
+## 1. 100 people race for one slot
 
-- **Done:** Ben asked for 2 to 5 PM. The owner then blocked 4 to 6 PM and approved the request.
-- **Expected:** Declined, slot taken.
-- **Happened:** R-1: Declined, slot taken
-- **Test:** `test_exceptions.py::test_approving_a_request_whose_slot_has_gone`, passed
+- **Done:** 100 people borrowed the same slot at the same moment, in 1,000 rounds. Python changed threads as often as it could.
+- **Expected:** Exactly one Confirmed in every round.
+- **Happened:** rounds: 1000; most winners in a round: 1; fewest winners in a round: 1
+- **Test:** `test_races.py::test_100_people_race_for_one_slot_1000_times`, passed
 
-## 2. Two people want the same slot
+## 2. The same race without the lock
 
-- **Done:** Ben asked for 2 to 5 PM and Cal for 3 to 6 PM. The owner approved Cal's request, R-2.
-- **Expected:** R-2 is Confirmed. Ben's request, R-1, is Declined: slot taken.
-- **Happened:** R-1: Declined, slot taken; R-2, approved: Confirmed
-- **Test:** `test_exceptions.py::test_two_people_want_the_same_slot`, passed
+- **Done:** The lock was taken out, and the pickup code took 1 ms. 100 people borrowed the same slot, in 20 rounds.
+- **Expected:** At least two Confirmed in every round. This shows that the race can catch a double booking.
+- **Happened:** rounds: 20; rounds with two or more winners: 20
+- **Test:** `test_races.py::test_the_same_race_without_the_lock_is_lost`, passed
 
-## 3. Owner never answers a request
+## 3. 100 approvals at once
 
-- **Done:** 24 hours passed without an answer.
-- **Expected:** Expired, approval timed out.
-- **Happened:** R-1: Expired, approval timed out
-- **Test:** `test_exceptions.py::test_the_owner_never_answers_a_request`, passed
+- **Done:** 100 people had asked for one slot, and all 100 requests were approved at the same moment, in 50 rounds. The numbers are the sums over all rounds.
+- **Expected:** 1 Confirmed and 99 Declined in every round.
+- **Happened:** rounds: 50; confirmed: 50; declined: 4950
+- **Test:** `test_races.py::test_100_competing_requests_are_approved_at_once`, passed
 
-## 4. Borrow now while overdue or awaiting inspection
+## 4. The approvals without the lock
 
-- **Done:** Cal tried to borrow the drill now, first while Ben's loan was overdue, then while the drill was awaiting inspection.
-- **Expected:** Both are refused: not ready. Nothing is changed.
-- **Happened:** the answer while overdue: EQ-1001 is not ready: it is on loan.; the answer while awaiting inspection: EQ-1001 is not ready: it is Awaiting inspection.
-- **Test:** `test_exceptions.py::test_borrow_now_while_overdue_or_awaiting_inspection`, passed
+- **Done:** The lock was taken out, and the 100 approvals were repeated until a round had two Confirmed reservations, at most 1,000 times.
+- **Expected:** Such a round appears. Its number differs from run to run.
+- **Happened:** rounds until two were confirmed: 1
+- **Test:** `test_races.py::test_approvals_without_the_lock_can_confirm_two`, passed
 
-## 5. Borrower never collects
+## 5. 100 terminals, through real connections
 
-- **Done:** The pickup deadline of Ben's reservation passed. Then Cal borrowed the drill in the same slot.
-- **Expected:** Expired, pickup missed, and the slot can be taken by someone else.
-- **Happened:** R-1: Expired, pickup missed; R-3, by another member: Confirmed
-- **Test:** `test_exceptions.py::test_the_borrower_never_collects`, passed
+- **Done:** 100 connected terminals raced for a slot of each of 20 items. The numbers are the sums over all 20 slots.
+- **Expected:** For each slot one terminal reads Confirmed, and 99 read "The slot is taken".
+- **Happened:** slots: 20; confirmed: 20; slot is taken: 1980
+- **Test:** `test_server.py::test_100_terminals_race_for_each_of_20_slots`, passed
 
-## 6. Owner cancels a confirmed reservation
+## 6. The loser reads the next free time
 
-- **Done:** The owner tried to block the time of Ben's Confirmed reservation, and then cancelled it. Cal asked for the slot, and then the owner blocked it.
-- **Expected:** The block is refused before. After the cancellation, by the owner, the slot can be requested and also blocked.
-- **Happened:** the answer to a block before: R-1 is Confirmed for that time, so the owner cannot block it.; R-1: Cancelled, cancelled by owner; R-3, a new request: Pending; the block after: B-1 added
-- **Test:** `test_exceptions.py::test_the_owner_cancels_and_frees_or_blocks_the_slot`, passed
+- **Done:** One member had borrowed the drill until 5 PM. Another asked for it until 2:30 PM.
+- **Expected:** Refused, with the next free time: 5:30 PM to 6:30 PM.
+- **Happened:** the answer: Refused: The slot is taken for part of that time. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.
+- **Test:** `test_server.py::test_the_loser_is_shown_the_next_free_time`, passed
 
-## 7. Item comes back late
+## 7. The next free time is the right one
 
-- **Done:** The clock moved to one minute before the due time, then to the due time. Then the borrower said that the drill is back.
-- **Expected:** One minute before: nothing. At the due time: overdue, and the next reservation is at risk, with no record changed. After "it is back" the risk is gone.
-- **Happened:** one minute before: overdue no, nothing at risk; at the due time: overdue yes, R-2 at risk: EQ-1001 has not come back on time; after "it is back": overdue no, nothing at risk
-- **Test:** `test_exceptions.py::test_an_item_that_comes_back_late`, passed
+- **Done:** In 200 random calendars, the answer was compared with the result of trying every minute of a day.
+- **Expected:** The same answer in all 200, also where no time is free.
+- **Happened, in 200 cases:** agreed: 200; a free time existed: 181
+- **Test:** `test_next_free.py::test_the_next_free_time_agrees_with_trying_every_minute`, passed
 
-## 8. Still not ready for the next borrower
+## 8. The owner blocks a date while someone books it
 
-- **Done:** The drill was on loan, awaiting inspection, in Maintenance or Missing when the next reservation began. The owner tried to hand it over, and then the pickup deadline passed.
-- **Expected:** The handover is refused. At the deadline: Cancelled, item not ready.
-- **Happened, on loan:** the answer to a handover: EQ-1001 is not ready: it is on loan.; R-2 at the deadline: Cancelled, item not ready
-- **Happened, awaiting inspection:** the answer to a handover: EQ-1001 is not ready: it is Awaiting inspection.; R-2 at the deadline: Cancelled, item not ready
-- **Happened, maintenance:** the answer to a handover: EQ-1001 is not ready: it is Maintenance.; R-2 at the deadline: Cancelled, item not ready
-- **Happened, missing:** the answer to a handover: EQ-1001 is not ready: it is on loan.; R-2 at the deadline: Cancelled, item not ready
-- **Test:** `test_exceptions.py::test_an_item_that_is_still_not_ready_for_the_next_borrower`, passed
+- **Done:** The owner blocked a time at the same moment as someone booked it: 300 rounds against approve, and 300 against borrow.
+- **Expected:** Always exactly one of the two, and each side is first at least once.
+- **Happened, approve:** the block won: 149; the booking won: 151; neither or both: 0
+- **Happened, borrow:** the block won: 150; the booking won: 150; neither or both: 0
+- **Test:** `test_races.py::test_a_block_and_a_booking_at_once`, passed
 
-## 9. Damaged while on loan
+## 9. Handover as the pickup deadline passes
 
-- **Done:** The owner or the borrower reported damage during the loan. Cal asked for the drill, and the owner tried to approve an older request. The drill came back, failed the inspection, was repaired and passed.
-- **Expected:** The issue is saved, and the states of item and loan stay. The next borrower is at risk, and the request and the approval are refused. After the failed inspection the drill is in Maintenance, and the issue closes when it passes.
-- **Happened, by the owner:** after the report: item In service, loan Active, damage issue open; next borrower: R-2 at risk: EQ-1001 has an open damage report; the answer to a request: EQ-1001 has an open damage report and takes no new reservations.; the answer to an approval: EQ-1001 has an open damage report and takes no new reservations.; after a failed inspection: item Maintenance, damage issue open; after the repair: item In service, damage issue passed inspection
-- **Happened, by the borrower:** after the report: item In service, loan Active, damage issue open; next borrower: R-2 at risk: EQ-1001 has an open damage report; the answer to a request: EQ-1001 has an open damage report and takes no new reservations.; the answer to an approval: EQ-1001 has an open damage report and takes no new reservations.; after a failed inspection: item Maintenance, damage issue open; after the repair: item In service, damage issue passed inspection
-- **Test:** `test_exceptions.py::test_an_item_damaged_while_on_loan`, passed
+- **Done:** The owner handed the drill over at the same moment as the last minute before the pickup deadline passed, in 500 rounds.
+- **Expected:** Fulfilled with one loan, or Expired with none, and both happen.
+- **Happened:** Fulfilled: 248, with 248 loans; Expired: 252, with 0 loans
+- **Test:** `test_races.py::test_a_handover_as_the_deadline_passes`, passed
 
-## 10. Fault found while not on loan
+## 10. Time spent waiting for the lock counts
 
-- **Done:** The owner found a fault while the drill was in the shed, and used maintenance or damage. Cal tried both ways of borrowing.
-- **Expected:** The drill is in Maintenance, and both ways are refused.
-- **Happened, with maintenance:** item: Maintenance; the answer to a request: EQ-1001 is Maintenance and takes no requests.; the answer to borrow now: EQ-1001 is not ready: it is Maintenance.
-- **Happened, with damage:** item: Maintenance; the answer to a request: EQ-1001 is Maintenance and takes no requests.; the answer to borrow now: EQ-1001 is not ready: it is Maintenance.
-- **Test:** `test_exceptions.py::test_a_fault_found_while_the_item_is_not_on_loan`, passed
+- **Done:** Another thread held the drill's lock at 2:29 PM. The owner began the handover and had to wait. The clock moved to 2:30 PM, and the lock was given back.
+- **Expected:** Refused, because R-1 is Expired. There is no loan.
+- **Happened:** the answer: R-1 is Expired (pickup missed), so it cannot be handed over.
+- **Test:** `test_races.py::test_time_spent_waiting_for_the_lock_counts`, passed
 
-## 11. Item is lost, not on loan
+## 11. Everything at once
 
-- **Done:** The owner reported the drill missing from each of three states, and then confirmed the loss.
-- **Expected:** Missing, then Retired.
-- **Happened, from In service:** item before: In service; after the report: Missing; after the owner confirmed: Retired, loss issue closed: the loss was confirmed
-- **Happened, from Maintenance:** item before: Maintenance; after the report: Missing; after the owner confirmed: Retired, loss issue closed: the loss was confirmed
-- **Happened, from Awaiting inspection:** item before: Awaiting inspection; after the report: Missing; after the owner confirmed: Retired, loss issue closed: the loss was confirmed
-- **Test:** `test_exceptions.py::test_a_lost_item_that_was_not_on_loan`, passed
+- **Done:** 20 terminals typed 300 random commands each at the same time, on three items, 10 times.
+- **Expected:** 60,000 commands are answered, so no thread is stuck. No rule is broken on any of the 30 items, and some of the commands led to loans.
+- **Happened:** commands: 60000; items: 30; items with a broken rule: 0; loans: 21
+- **Test:** `test_races.py::test_twenty_terminals_type_at_random`, passed
 
-## 12. Item is lost, on loan
+## 12. The three terminals of the page
 
-- **Done:** The owner or the borrower reported the drill missing during the loan. Then the owner confirmed the loss.
-- **Expected:** Missing, and the loan stays open. Then the loan is Lost, the drill is Retired, and the next reservation is Cancelled: item unavailable.
-- **Happened, by the owner:** after the report: item Missing, loan Active; after the owner confirmed: item Retired, loan Lost; R-2: Cancelled, item unavailable
-- **Happened, by the borrower:** after the report: item Missing, loan Active; after the owner confirmed: item Retired, loan Lost; R-2: Cancelled, item unavailable
-- **Test:** `test_exceptions.py::test_a_lost_item_that_was_on_loan`, passed
+- **Done:** The real main.py and three copies of client.py were started. The 13 lines that the page shows were typed into them in the order of their numbers.
+- **Expected:** Each terminal prints every line as on the page.
+- **Happened:** Ana: lines printed as on the page: 14; Ana: lines on the page: 14; Ben: lines printed as on the page: 11; Ben: lines on the page: 11; Cal: lines printed as on the page: 14; Cal: lines on the page: 14
+- **Test:** `test_session.py::test_the_three_terminals_on_the_page`, passed
 
-## 13. Request pending when the item leaves service
-
-- **Done:** A request was Pending when the owner used maintenance, missing or retire.
-- **Expected:** Declined, item unavailable.
-- **Happened, maintenance:** item: Maintenance; R-1: Declined, item unavailable
-- **Happened, missing:** item: Missing; R-1: Declined, item unavailable
-- **Happened, retire:** item: Retired; R-1: Declined, item unavailable
-- **Test:** `test_exceptions.py::test_a_request_is_pending_when_the_item_leaves_service`, passed
-
-## 14. Owner and borrower disagree about a return
-
-- **Done:** The borrower said the drill is back, and the owner disputed it. Both gave their account. Cal asked for the drill, the owner tried three ways to end the loan, and the operator settled it, once as back and once as lost.
-- **Expected:** Both accounts are saved. The request and the owner's three tries are refused. The operator can end it both ways: Returned, or Lost with the drill Retired.
-- **Happened, settled as back:** both accounts: owner: The porch is empty, borrower: I left it on the porch; after the dispute: item Missing, loan Disputed; the answer to a request: EQ-1001 is Missing and takes no requests.; the answer to mark_found: L-1 is Disputed, so it cannot be acknowledged as returned.; the answer to confirm_loss: L-1 is Disputed, so it cannot be confirmed as lost.; the answer to acknowledge_return: L-1 is Disputed, so it cannot be acknowledged as returned.; after the operator: item Awaiting inspection, loan Returned
-- **Happened, settled as lost:** both accounts: owner: The porch is empty, borrower: I left it on the porch; after the dispute: item Missing, loan Disputed; the answer to a request: EQ-1001 is Missing and takes no requests.; the answer to mark_found: L-1 is Disputed, so it cannot be acknowledged as returned.; the answer to confirm_loss: L-1 is Disputed, so it cannot be confirmed as lost.; the answer to acknowledge_return: L-1 is Disputed, so it cannot be acknowledged as returned.; after the operator: item Retired, loan Lost
-- **Test:** `test_exceptions.py::test_owner_and_borrower_disagree_about_a_return`, passed
-
-## 15. Owner never answers "it is back"
-
-- **Done:** The borrower said the drill is back. The clock moved to one minute before 48 hours, then to 48 hours.
-- **Expected:** One minute before: still Return claimed. At 48 hours: Disputed, the drill is Missing, and the operator can see the loan.
-- **Happened:** one minute before 48 hours: loan Return claimed, item In service; at 48 hours: loan Disputed, item Missing; operator sees the loan: yes
-- **Test:** `test_exceptions.py::test_the_owner_never_answers_it_is_back`, passed
-
-## 16. Owner tries to delete an item on loan
-
-- **Done:** The owner tried to retire the drill during a loan.
-- **Expected:** Refused, and nothing is changed.
-- **Happened:** the answer to retire: EQ-1001 is on loan, so it cannot be retired.
-- **Test:** `test_exceptions.py::test_an_item_on_loan_cannot_be_removed`, passed
-
-## 17. Who may do each step
-
-- **Done:** Each of 30 steps was tried by the owner, the borrower, another member and the operator, in a situation in which the step is possible.
-- **Expected:** 36 allowed, 84 refused, and no refusal changes anything.
-- **Happened, in 120 cases:** allowed: 36; refused: 84; refusals that changed something: 0
-- **Test:** `test_people.py::test_who_may_do_each_step`, passed
-
-## 18. Who sees the code and the address
-
-- **Done:** Ben had a Confirmed reservation for Ana's drill. Ana, Ben, Cal and the operator each looked at everything they can print.
-- **Expected:** Only Ben sees the pickup code and the exact address.
-- **Happened:** sees the code: Ben; sees the address: Ben
-- **Test:** `test_console.py::test_only_the_borrower_sees_the_code_and_the_address`, passed
-
-## 19. Five wrong codes
-
-- **Done:** The owner typed a wrong pickup code five times, then the old code, then the new one.
-- **Expected:** The fifth wrong code replaces the code, and the count starts again. The old code is refused, and the new one works.
-- **Happened:** code before: 4821; tries counted after the fifth: 0; code after: 4823; the old code: That is not the pickup code.; the new code: R-1 is Fulfilled
-- **Test:** `test_issues.py::test_the_fifth_wrong_code_replaces_the_code`, passed
-
-## 20. Random steps
-
-- **Done:** 200 runs of 200 random commands on one item, with the clock running.
-- **Expected:** Never two open loans, never an impossible pair of states, and never an open dispute without a Disputed loan.
-- **Happened, in 200 cases:** steps: 40,000; steps refused: 32,867; steps with two open loans: 0; impossible pairs: 0; disputes without a disputed loan: 0
-- **Test:** `test_deadlines.py::test_random_steps_never_break_a_rule`, passed
-
-## 21. The sessions of the page
-
-- **Done:** The lines that the page shows after > were typed into the real program, started with --demo. For the second session, the nine lines that the page says to type first came before them.
-- **Expected:** Every printed line is as on the page, and no line differs.
-- **Happened, session-1:** lines typed: 29; lines printed as on the page: 61; lines that differ: 0
-- **Happened, session-2:** lines typed: 19; lines printed as on the page: 20; lines that differ: 0
-- **Test:** `test_session.py::test_the_session_on_the_page`, passed
-
-## 22. At least one hour
+## 13. At least one hour
 
 - **Done:** A booking of 59 minutes was asked for, and one of an hour, for later and for now.
 - **Expected:** 59 minutes are refused, and an hour is accepted.
 - **Happened:** 59 minutes, for later and for now: refused; an hour for later: Pending; an hour from now: Confirmed
 - **Test:** `test_calendar.py::test_a_booking_lasts_at_least_one_hour`, passed
 
-## 23. Damage found after the return
+## 14. Damage found after the return
 
 - **Done:** Ana acknowledged the return and then reported damage, before her inspection. After the inspection she reported damage again.
 - **Expected:** The first report belongs to Ben's loan. He reads it and answers once, and nobody else sees it. The second belongs to no loan.

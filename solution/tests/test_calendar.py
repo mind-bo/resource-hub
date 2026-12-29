@@ -198,6 +198,7 @@ def test_borrow_now_counts_from_the_minute_that_has_begun():
     desk.clock.advance(timedelta(seconds=40))       # 10:00:40, and nobody types seconds
     refused(desk, "at least one hour", lambda: desk.borrow_now(BORROWER, at(8, 10, 59)))
     assert desk.borrow_now(BORROWER, at(8, 11)).start == at(8, 10) + timedelta(seconds=40)
+    assert desk.next_free(desk.clock.now(), at(8, 11)) == (at(8, 11, 30), at(8, 12, 30))       # an hour, not 40 seconds less
 
 
 # --- pending requests ------------------------------------------------------------

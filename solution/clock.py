@@ -1,3 +1,4 @@
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -18,12 +19,15 @@ class TestClock:
 
     def __init__(self, start: datetime):
         self._now = start.astimezone(UTC)
+        self._lock = threading.Lock()
 
     def now(self) -> datetime:
-        return self._now
+        with self._lock:
+            return self._now
 
     def advance(self, duration: timedelta) -> None:
-        self._now += duration
+        with self._lock:
+            self._now += duration
 
 
 def to_utc(local: datetime) -> datetime:

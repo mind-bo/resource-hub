@@ -13,19 +13,22 @@ from models import Refused
 def new_catalog(items):
     catalog = Catalog(TestClock(FRIDAY_10AM), lambda: "4821")
     for _ in range(items):
-        catalog.list_item(OWNER, **DRILL).add_window(OWNER, FRIDAY_10AM, FRIDAY_10AM + timedelta(days=365))
+        with catalog.desk(catalog.list_item(OWNER, **DRILL)) as desk:
+            desk.add_window(OWNER, FRIDAY_10AM, FRIDAY_10AM + timedelta(days=365))
     return catalog
 
 
 def test_identical_units_are_separate_items():
     catalog = new_catalog(3)
     assert list(catalog.desks) == ["EQ-1001", "EQ-1002", "EQ-1003"]
-    assert catalog.desk("EQ-1002").item.display_code == "EQ-1002"
+    with catalog.desk("EQ-1002") as desk:
+        assert desk.item.display_code == "EQ-1002"
 
 
 def test_unknown_item():
     with pytest.raises(Refused, match="There is no item EQ-9999"):
-        new_catalog(1).desk("EQ-9999")
+        with new_catalog(1).desk("EQ-9999"):
+            pass
 
 
 def test_the_same_slot_can_be_booked_on_every_item():
@@ -38,7 +41,8 @@ def perform(catalog, step):
     command, code, wait = step
     catalog.clock.advance(wait)
     try:
-        ALL_COMMANDS[command](catalog.desk(code))
+        with catalog.desk(code) as desk:
+            ALL_COMMANDS[command](desk)
     except Refused:
         pass
 
@@ -63,5 +67,5 @@ def test_items_never_affect_each_other(seed, record_property):
             else:
                 alone.clock.advance(wait)       # time passes, but the others do nothing
         alone.apply_deadlines()
-        record_property("items whose records differ", int(snapshot(alone.desk(code)) != snapshot(together.desk(code))))
-        assert snapshot(alone.desk(code)) == snapshot(together.desk(code))
+        record_property("items whose records differ", int(snapshot(alone.desks[code]) != snapshot(together.desks[code])))
+        assert snapshot(alone.desks[code]) == snapshot(together.desks[code])

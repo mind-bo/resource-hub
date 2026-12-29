@@ -17,6 +17,14 @@ class WrongCode(Refused):
     """The one refusal that leaves a mark: the try has been counted."""
 
 
+class NotFree(Refused):
+    """The item cannot be had at that time. Says when it can, if the calendar knows."""
+
+    def __init__(self, reason: str, next_free: tuple[datetime, datetime] | None):
+        super().__init__(reason)
+        self.next_free = next_free
+
+
 @dataclass(frozen=True)
 class Member:
     id: str                 # M-101

@@ -11,18 +11,21 @@
     "test_exceptions.py",
     "test_issues.py",
     "test_models.py",
+    "test_next_free.py",
     "test_people.py",
+    "test_races.py",
+    "test_server.py",
     "test_session.py"
    ],
    "computer": "Python 3.13.18, Linux, 4 processors",
-   "code": "1e1f5a0b162d"
+   "code": "9a8fcd9bb243"
   }
  },
  "runs": [
   [
-   "1e1f5a0b162d",
-   "2026-12-28 20:39 UTC, rest: 1,508 passed"
+   "9a8fcd9bb243",
+   "2026-12-28 20:39 UTC, rest: 1,739 passed"
   ]
  ],
- "code": "1e1f5a0b162d"
+ "code": "9a8fcd9bb243"
 }

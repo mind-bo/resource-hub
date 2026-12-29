@@ -1,0 +1,85 @@
+title = "Challenge 3, Multiple Clients, Concurrent Access"
+
+[[checks]]
+name = "100 people race for one slot"
+test = "test_races.py::test_100_people_race_for_one_slot_1000_times"
+done = "100 people borrowed the same slot at the same moment, in 1,000 rounds. Python changed threads as often as it could."
+expected = "Exactly one Confirmed in every round."
+
+[[checks]]
+name = "The same race without the lock"
+test = "test_races.py::test_the_same_race_without_the_lock_is_lost"
+done = "The lock was taken out, and the pickup code took 1 ms. 100 people borrowed the same slot, in 20 rounds."
+expected = "At least two Confirmed in every round. This shows that the race can catch a double booking."
+
+[[checks]]
+name = "100 approvals at once"
+test = "test_races.py::test_100_competing_requests_are_approved_at_once"
+done = "100 people had asked for one slot, and all 100 requests were approved at the same moment, in 50 rounds. The numbers are the sums over all rounds."
+expected = "1 Confirmed and 99 Declined in every round."
+
+[[checks]]
+name = "The approvals without the lock"
+test = "test_races.py::test_approvals_without_the_lock_can_confirm_two"
+done = "The lock was taken out, and the 100 approvals were repeated until a round had two Confirmed reservations, at most 1,000 times."
+expected = "Such a round appears. Its number differs from run to run."
+
+[[checks]]
+name = "100 terminals, through real connections"
+test = "test_server.py::test_100_terminals_race_for_each_of_20_slots"
+done = "100 connected terminals raced for a slot of each of 20 items. The numbers are the sums over all 20 slots."
+expected = "For each slot one terminal reads Confirmed, and 99 read \"The slot is taken\"."
+
+[[checks]]
+name = "The loser reads the next free time"
+test = "test_server.py::test_the_loser_is_shown_the_next_free_time"
+done = "One member had borrowed the drill until 5 PM. Another asked for it until 2:30 PM."
+expected = "Refused, with the next free time: 5:30 PM to 6:30 PM."
+
+[[checks]]
+name = "The next free time is the right one"
+test = "test_next_free.py::test_the_next_free_time_agrees_with_trying_every_minute"
+done = "In 200 random calendars, the answer was compared with the result of trying every minute of a day."
+expected = "The same answer in all 200, also where no time is free."
+
+[[checks]]
+name = "The owner blocks a date while someone books it"
+test = "test_races.py::test_a_block_and_a_booking_at_once"
+done = "The owner blocked a time at the same moment as someone booked it: 300 rounds against approve, and 300 against borrow."
+expected = "Always exactly one of the two, and each side is first at least once."
+
+[[checks]]
+name = "Handover as the pickup deadline passes"
+test = "test_races.py::test_a_handover_as_the_deadline_passes"
+done = "The owner handed the drill over at the same moment as the last minute before the pickup deadline passed, in 500 rounds."
+expected = "Fulfilled with one loan, or Expired with none, and both happen."
+
+[[checks]]
+name = "Time spent waiting for the lock counts"
+test = "test_races.py::test_time_spent_waiting_for_the_lock_counts"
+done = "Another thread held the drill's lock at 2:29 PM. The owner began the handover and had to wait. The clock moved to 2:30 PM, and the lock was given back."
+expected = "Refused, because R-1 is Expired. There is no loan."
+
+[[checks]]
+name = "Everything at once"
+test = "test_races.py::test_twenty_terminals_type_at_random"
+done = "20 terminals typed 300 random commands each at the same time, on three items, 10 times."
+expected = "60,000 commands are answered, so no thread is stuck. No rule is broken on any of the 30 items, and some of the commands led to loans."
+
+[[checks]]
+name = "The three terminals of the page"
+test = "test_session.py::test_the_three_terminals_on_the_page"
+done = "The real main.py and three copies of client.py were started. The 13 lines that the page shows were typed into them in the order of their numbers."
+expected = "Each terminal prints every line as on the page."
+
+[[checks]]
+name = "At least one hour"
+test = "test_calendar.py::test_a_booking_lasts_at_least_one_hour"
+done = "A booking of 59 minutes was asked for, and one of an hour, for later and for now."
+expected = "59 minutes are refused, and an hour is accepted."
+
+[[checks]]
+name = "Damage found after the return"
+test = "test_issues.py::test_damage_found_after_the_return_belongs_to_the_loan_that_just_ended"
+done = "Ana acknowledged the return and then reported damage, before her inspection. After the inspection she reported damage again."
+expected = "The first report belongs to Ben's loan. He reads it and answers once, and nobody else sees it. The second belongs to no loan."

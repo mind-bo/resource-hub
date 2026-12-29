@@ -1,0 +1,14 @@
+You are Ana.
+Ana> window EQ-1001 2027-01-09 09:00 18:30                      [1]
+W-1 is open Sat, Jan 9, 2027, 9:00 AM to 6:30 PM.
+Ana> approve EQ-1001 R-1                                        [4]
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-1 requested (Ben)
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 requested (Cal)
+R-1 is Confirmed for Ben, Sat, Jan 9, 2027, 2:00 PM to 5:00 PM. Ask Ben for the pickup code.
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 declined: slot taken
+Ana> approve EQ-1001 R-3                                        [8]
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-3 requested (Cal)
+R-3 is Confirmed for Cal, Sat, Jan 9, 2027, 5:30 PM to 6:30 PM. Ask Cal for the pickup code.
+Ana> handover EQ-1001 R-1 4821 "Good"                           [11]
+R-1 is Fulfilled.
+L-1 is Active, due Sat, Jan 9, 2027, 5:00 PM. Ben has it.

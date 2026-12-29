@@ -1,37 +1,50 @@
-"""The program itself, as a person starts it: the sessions printed on the page, line by line."""
+"""The programs themselves, as people start them: the three terminals printed on the page, typed in the order of their numbers."""
 import re
 import subprocess
 import sys
-from itertools import zip_longest
+import time
 from pathlib import Path
-
-import pytest
 
 HERE = Path(__file__).parent
 
 
-def play(typed: str, *options: str) -> str:
-    done = subprocess.run([sys.executable, "main.py", *options], cwd=HERE.parent, input=typed, capture_output=True, text=True)
-    assert (done.returncode, done.stderr) == (0, "")
-    return done.stdout
+def start(*command):
+    return subprocess.Popen([sys.executable, *command], cwd=HERE.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, bufsize=0)
 
 
-@pytest.mark.parametrize("session", sorted(HERE.glob("session-*.txt")), ids=lambda path: path.stem)
-def test_the_session_on_the_page(session, record_property):
-    """A line with > is typed. Above a line of dashes stands what is typed first, without its answers."""
-    text = session.read_text()
-    typed = "".join(line + "\n" for line in re.findall(r"^\w*> (.*)$", text, re.M))
-    expected = re.sub(r"(?m)^(\w*> ).*\n", r"\1", text.rpartition("---\n")[2]).splitlines()
-    printed = play(typed, "--demo").splitlines()
-    assert printed.pop().endswith("> ")         # the prompt that found nothing more to read
-    start = next((n for n, line in enumerate(printed) if line.endswith(expected[0])), 0)
-    pairs = list(zip_longest(expected, printed[start:]))
-    differ = [(line, there) for n, (line, there) in enumerate(pairs) if not (there == line or n == 0 and there.endswith(line))]
-    record_property("lines typed", typed.count("\n"))
-    record_property("lines printed as on the page", len(pairs) - len(differ))
-    record_property("lines that differ", len(differ))
-    assert not differ
+def read_to(program, end: bytes) -> str:
+    """Everything up to the next prompt, or to the end of the program."""
+    seen = b""
+    while not seen.endswith(end) and (byte := program.stdout.read(1)):
+        seen += byte
+    return seen.decode()
 
 
-def test_it_starts_and_stops_on_the_real_clock():
-    assert "EQ-1001 Cordless power drill is In service and ready." in play("quit\n")
+def test_the_three_terminals_on_the_page(record_property):
+    page = {name: (HERE / f"session-{name}.txt").read_text() for name in ("Ana", "Ben", "Cal")}
+    typed = sorted((int(number), name, line) for name, text in page.items()
+                   for line, number in re.findall(rf"^{name}>(.*?) *\[(\d+)\]$", text, re.M))
+    desk = start("-u", "main.py", "--demo")
+    people, printed = {}, {}
+    try:
+        assert "is open on 127.0.0.1:8000" in read_to(desk, b"forgotten.\n")
+        for name in page:
+            people[name] = start("client.py", name)
+            printed[name] = read_to(people[name], b"> ")
+        for number, name, line in typed:
+            people[name].stdin.write(line.strip().encode() + b"\n")
+            printed[name] += line.strip() + "\n" + read_to(people[name], b"> ")
+    finally:
+        for program in [*people.values(), desk]:
+            program.kill()
+            program.wait()
+    same = {}
+    for name, text in page.items():
+        expected = re.sub(r" *\[\d+\]$", "", text, flags=re.M).splitlines()
+        got = [line.rstrip() for line in printed[name].removesuffix(f"{name}> ").splitlines()]
+        same[name] = expected == got
+        if not same[name]: print(name, expected, got, sep="\n")
+        record_property(f"{name}: lines printed as on the page", sum(a == b for a, b in zip(expected, got)))
+        record_property(f"{name}: lines on the page", len(expected))
+    assert len(typed) == 13 and all(same.values())

@@ -1,0 +1,14 @@
+You are Cal.
+Cal> request EQ-1001 2027-01-09 16:00 17:00                     [3]
+R-2 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
+Cal>                                                            [5]
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-2 declined: slot taken. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.
+Cal> request EQ-1001 2027-01-09 17:30 18:30                     [6]
+R-3 is Pending. The owner has until Sat, Jan 9, 2027, 10:00 AM to approve it.
+Cal> request EQ-1001 2027-01-09 14:30 15:30                     [7]
+Refused: The slot is taken for part of that time. The next free time is Sat, Jan 9, 2027, 5:30 PM to 6:30 PM.
+Cal> wait 28h10m                                                [10]
+* Fri, Jan 8, 2027, 10:00 AM: EQ-1001 R-3 approved (Ana)
+It is Sat, Jan 9, 2027, 2:10 PM.
+Cal> borrow EQ-1001 15:20                                       [13]
+Refused: EQ-1001 is not ready: it is on loan.

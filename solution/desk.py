@@ -6,11 +6,12 @@ from datetime import datetime, timedelta
 from clock import Clock, to_utc
 from models import (MOST_WRONG_CODES, OPERATOR, PRODUCT, ActivityEntry, AvailabilityPeriod, CheckMoment,
                     ConditionCheck, EndReason, Issue, IssueType, Item, ItemState, Loan, LoanState,
-                    PeriodKind, Refused, Reservation, ReservationKind, ReservationState, WrongCode,
+                    NotFree, PeriodKind, Refused, Reservation, ReservationKind, ReservationState, WrongCode,
                     overlaps)
 
 MOST_WEEKS = 52
 SHORTEST = timedelta(hours=1)
+MINUTE = timedelta(minutes=1)
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,10 @@ class LendingDesk:
         return self.item.state is ItemState.IN_SERVICE and self.open_loan is None
 
     @property
+    def is_open_to_requests(self) -> bool:
+        return self._why_no_requests() is None
+
+    @property
     def has_open_damage(self) -> bool:
         return any(i.type is IssueType.DAMAGE and i.is_open() for i in self.issues)
 
@@ -75,6 +80,18 @@ class LendingDesk:
             return next_up, "has not come back on time"
         if next_up.start <= now and not self.is_ready:
             return next_up, "is not ready yet"
+        return None
+
+    def next_free(self, start: datetime, end: datetime) -> tuple[datetime, datetime] | None:
+        """The first period as long as this one, starting at start or later, that is available."""
+        length = minute(end) - minute(start)
+        starts = [start]                    # the only moments at which a taken time can become free
+        for p in self.availability:
+            starts.append(p.start if p.kind is PeriodKind.WINDOW else p.end)
+        starts += [r.blocked_until for r in self.reservations if r.blocks_calendar]
+        for begin in sorted(whole_minute(s) for s in starts if s >= start):
+            if self._why_not_available(begin, begin + length) is None:
+                return begin, begin + length
         return None
 
     # --- who may see what --------------------------------------------------
@@ -178,7 +195,7 @@ class LendingDesk:
     def request_later(self, actor: str, start: datetime, end: datetime) -> Reservation:
         now = self.apply_deadlines()
         self._check_can_borrow(actor)
-        self._check_open_to_requests()
+        self._check(self._why_no_requests())
         if start <= now:
             raise Refused("The start must be in the future. To start now, use borrow.")
         check_length(start, end)
@@ -200,11 +217,11 @@ class LendingDesk:
     def borrow_now(self, actor: str, end: datetime) -> Reservation:
         now = self.apply_deadlines()
         self._check_can_borrow(actor)
-        self._check_ready()
-        self._check_open_to_requests()
+        check_length(now, end)              # before a next free time of that length is offered
+        self._check_ready_to_borrow(now, end)
+        self._check(self._why_no_requests())
         if not self.item.borrow_now:
             raise Refused(f"Borrow now is off for {self.item.display_code}. Use request.")
-        check_length(now, end)
         self._check_available(now, end)
         reservation = Reservation(
             id=f"R-{len(self.reservations) + 1}",
@@ -231,7 +248,7 @@ class LendingDesk:
                 reservation.decline(EndReason.SLOT_TAKEN)
                 self._note(now, actor, "tried to approve, declined: slot taken", reservation.id)
                 return reservation
-            self._check_no_open_damage()
+            self._check(self._why_damaged())
         reservation.confirm(now)            # the last step that can refuse
         reservation.pickup_code = self.new_code()
         self._note(now, actor, "approved", reservation.id)
@@ -579,17 +596,23 @@ class LendingDesk:
 
     # --- checks on the records -------------------------------------------------
 
-    def _check_open_to_requests(self) -> None:
+    def _why_no_requests(self) -> str | None:
+        """Why the item is not open to requests, or None if it is."""
         code, state = self.item.display_code, self.item.state
         if state not in (ItemState.IN_SERVICE, ItemState.AWAITING_INSPECTION):
-            raise Refused(f"{code} is {state} and takes no requests.")
+            return f"{code} is {state} and takes no requests."
         if self.item.paused:
-            raise Refused(f"{code} is paused and takes no requests.")
-        self._check_no_open_damage()
+            return f"{code} is paused and takes no requests."
+        return self._why_damaged()
 
-    def _check_no_open_damage(self) -> None:
+    def _why_damaged(self) -> str | None:
         if self.has_open_damage:
-            raise Refused(f"{self.item.display_code} has an open damage report and takes no new reservations.")
+            return f"{self.item.display_code} has an open damage report and takes no new reservations."
+        return None
+
+    def _check(self, why_not: str | None) -> None:
+        if why_not:
+            raise Refused(why_not)
 
     def _accessories_present(self, without: Sequence[str]) -> list[str]:
         for name in without:
@@ -602,6 +625,16 @@ class LendingDesk:
         if not self.is_ready:
             why = "on loan" if self.open_loan else self.item.state
             raise Refused(f"{self.item.display_code} is not ready: it is {why}.")
+
+    def _check_ready_to_borrow(self, now: datetime, end: datetime) -> None:
+        """As _check_ready, and names the next free time if the calendar knows one."""
+        try:
+            self._check_ready()
+        except Refused as refusal:
+            next_free = self.next_free(now, end) if self.is_open_to_requests and end > now else None
+            if next_free and next_free[0] > now + MINUTE:
+                raise NotFree(str(refusal), next_free) from None
+            raise
 
     def _check_not_on_loan(self, action: str) -> None:
         if self.open_loan:
@@ -623,7 +656,7 @@ class LendingDesk:
     def _check_available(self, start: datetime, end: datetime) -> None:
         why_not = self._why_not_available(start, end)
         if why_not:
-            raise Refused(why_not)
+            raise NotFree(why_not, self.next_free(start, end))
 
     def _check_period(self, start: datetime, end: datetime, now: datetime) -> None:
         if end <= start:
@@ -643,6 +676,11 @@ class LendingDesk:
 
     def _note(self, at: datetime, who: str, what: str, record: str) -> None:
         self.activity.append(ActivityEntry(at, who, what, record))
+
+
+def whole_minute(moment: datetime) -> datetime:
+    """The same moment, or the next whole minute: people cannot type seconds."""
+    return minute(moment) if minute(moment) == moment else minute(moment) + MINUTE
 
 
 def in_one_window(periods: list[AvailabilityPeriod], start: datetime, end: datetime) -> bool:

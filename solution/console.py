@@ -7,8 +7,8 @@ from catalog import Catalog
 from clock import TestClock, to_utc
 from desk import LendingDesk
 from members import Members
-from models import (OPERATOR, PRODUCT, ActivityEntry, AvailabilityPeriod, Category, ConditionCheck, Issue,
-                    ItemState, Loan, LoanState, PeriodKind, Refused, Reservation, ReservationState)
+from models import (OPERATOR, PRODUCT, ActivityEntry, AvailabilityPeriod, Category, ConditionCheck, EndReason,
+                    Issue, ItemState, Loan, LoanState, NotFree, PeriodKind, Refused, Reservation, ReservationState)
 
 HELP = """\
 Anyone     as <name> | as operator | items | status <item> | history <item> | condition <item>
@@ -49,42 +49,43 @@ ITEM_COMMANDS = {
 
 
 class DeskConsole:
-    """Turns typed lines into calls on the right desk, and results into text."""
+    """One per terminal. Turns its lines into calls on the right desk, and results into text."""
 
-    def __init__(self, catalog: Catalog, members: Members, actor: str, home_zone: ZoneInfo):
+    def __init__(self, catalog: Catalog, members: Members, home_zone: ZoneInfo):
         self.catalog = catalog
         self.members = members
-        self.actor = actor                  # who is typing now
+        self.actor: str | None = None       # who sits at this terminal; nobody yet
         self.home_zone = home_zone          # for the time after wait, which belongs to no item
         self.seen: dict[tuple[str, str], int] = {}  # entries already read, per person and item
 
     @property
     def prompt(self) -> str:
-        return f"{self.members.name(self.actor)}> "
+        return f"{self.members.name(self.actor) if self.actor else 'nobody'}> "
 
-    def handle(self, line: str) -> bool:
-        """Run one command. Return False when it is time to stop."""
+    def answer(self, line: str) -> str | None:
+        """Run one command. Return all the text for this terminal, or None when it is done."""
         if line.split() == ["quit"]:
-            return False
-        self.catalog.apply_deadlines()
-        self._announce()
+            return None
+        lines = self._news()
         try:
             words = read_words(line)
             if words:
-                print(self._run(words))
+                lines.append(self._run(words))
         except Refused as refusal:
-            print(f"Refused: {refusal}")
-        self._announce()
-        return True
+            lines.append(f"Refused: {refusal}")
+        return "\n".join([*lines, *self._news(), self.prompt])
 
     def _run(self, words: list[str]) -> str:
         match words:
             case ["as", name]:
                 self.actor = self.members.find(name)
                 return f"You are {self.members.name(self.actor)}."
+            case _ if self.actor is None:
+                raise Refused("Say who you are first, such as: as Ben.")
             case ["list", *details]:
-                desk = self.catalog.list_item(self.actor, **read_listing(details))
-                return f"{desk.item.display_code} {desk.item.name} is listed. Nobody can borrow it until you add a window."
+                listing = read_listing(details)
+                code = self.catalog.list_item(self.actor, **listing)
+                return f"{code} {listing['name']} is listed. Nobody can borrow it until you add a window."
             case ["items"]:
                 return self.items()
             case ["mine"]:
@@ -96,7 +97,11 @@ class DeskConsole:
                 self.catalog.apply_deadlines()
                 return f"It is {show_time(self.catalog.clock.now(), self.home_zone)}."
             case [command, code, *rest]:
-                return self._run_on(self.catalog.desk(code), [command, *rest])
+                with self.catalog.desk(code) as desk:       # the lock is held until the text is made
+                    try:
+                        return self._run_on(desk, [command, *rest])
+                    except NotFree as refusal:
+                        raise Refused(f"{refusal} {show_next(refusal.next_free, desk.item.time_zone)}") from None
         raise Refused("That is not a command. Type help.")
 
     def _run_on(self, desk: LendingDesk, words: list[str]) -> str:
@@ -194,7 +199,11 @@ class DeskConsole:
     # --- writing: every line about a record is for the person who is looking ----
 
     def items(self) -> str:
-        return "\n".join(self._item(desk) for desk in self.catalog.desks.values())
+        lines = []
+        for code in self.catalog.codes():
+            with self.catalog.desk(code) as desk:
+                lines.append(self._item(desk))
+        return "\n".join(lines)
 
     def _status(self, desk: LendingDesk) -> str:
         """The item and its calendar for everyone, and the records this person is part of."""
@@ -234,10 +243,11 @@ class DeskConsole:
     def _mine(self) -> str:
         """Everything open that this person is part of, item by item."""
         lines = []
-        for desk in self.catalog.desks.values():
-            records = self._open_reservations(desk) + self._open_matters(desk)
-            if records or desk.item.owner_id == self.actor:
-                lines += [self._item(desk)] + [f"  {line}" for r in records for line in r.split("\n")]
+        for code in self.catalog.codes():
+            with self.catalog.desk(code) as desk:
+                records = self._open_reservations(desk) + self._open_matters(desk)
+                if records or desk.item.owner_id == self.actor:
+                    lines += [self._item(desk)] + [f"  {line}" for r in records for line in r.split("\n")]
         return "\n".join(lines) or "Nothing is open."
 
     def _slot(self, desk: LendingDesk, r: Reservation) -> str:
@@ -305,21 +315,33 @@ class DeskConsole:
         return "\n".join(f"{show_time(e.at, zone):<26} {self.members.name(e.who):<9} {e.record:<8} {e.what}"
                          for e in desk.activity if desk.sees(self.actor, e.record)) or "Nothing you are part of."
 
-    def _announce(self) -> None:
-        """Print what others did to this person's records since they last looked, in time order."""
-        if self.actor == OPERATOR:          # has no records of its own; mine lists the disputes
-            return
-        new: list[tuple[ActivityEntry, LendingDesk]] = []
-        for code, desk in self.catalog.desks.items():
-            start = self.seen.get((self.actor, code), 0)
-            new += [(e, desk) for e in desk.activity[start:]
-                    if e.who != self.actor and desk.sees(self.actor, e.record)]
-            self.seen[self.actor, code] = len(desk.activity)
-        for entry, desk in sorted(new, key=lambda pair: pair[0].at):
-            code = desk.item.display_code
-            record = code if entry.record == code else f"{code} {entry.record}"
-            by = f" ({self.members.name(entry.who)})" if entry.who != PRODUCT else ""
-            print(f"* {show_time(entry.at, desk.item.time_zone)}: {record} {entry.what}{by}")
+    def _news(self) -> list[str]:
+        """What others did to this person's records since this terminal last looked, in time order."""
+        if self.actor in (None, OPERATOR):  # has no records of its own; mine lists the disputes
+            return []
+        news: list[tuple[datetime, str]] = []
+        for code in self.catalog.codes():
+            with self.catalog.desk(code) as desk:
+                start = self.seen.get((self.actor, code), 0)
+                news += [(e.at, self._entry(desk, e)) for e in desk.activity[start:]
+                         if e.who != self.actor and desk.sees(self.actor, e.record)]
+                self.seen[self.actor, code] = len(desk.activity)
+        return [text for _, text in sorted(news, key=lambda pair: pair[0])]
+
+    def _entry(self, desk: LendingDesk, entry: ActivityEntry) -> str:
+        code, zone = desk.item.display_code, desk.item.time_zone
+        record = code if entry.record == code else f"{code} {entry.record}"
+        by = f" ({self.members.name(entry.who)})" if entry.who != PRODUCT else ""
+        return f"* {show_time(entry.at, zone)}: {record} {entry.what}{by}{self._lost_slot(desk, entry)}"
+
+    def _lost_slot(self, desk: LendingDesk, entry: ActivityEntry) -> str:
+        """For the borrower who lost a slot to someone else: the next free time, worked out now."""
+        for r in desk.reservations:
+            if (r.id == entry.record and r.end_reason is EndReason.SLOT_TAKEN
+                    and r.borrower_id == self.actor and desk.is_open_to_requests):
+                start = max(r.start, desk.clock.now())
+                return f". {show_next(desk.next_free(start, start + (r.end - r.start)), desk.item.time_zone)}"
+        return ""
 
 
 # --- text in, text out -------------------------------------------------------
@@ -390,6 +412,12 @@ def show_end(start: datetime, end: datetime, zone: ZoneInfo) -> str:
 
 def show_span(start: datetime, end: datetime, zone: ZoneInfo) -> str:
     return f"{show_time(start, zone)} to {show_end(start, end, zone)}"
+
+
+def show_next(period: tuple[datetime, datetime] | None, zone: ZoneInfo) -> str:
+    if period is None:
+        return "No later time of that length is free."
+    return f"The next free time is {show_span(*period, zone)}."
 
 
 def show_check(check: ConditionCheck) -> str:
