@@ -8,8 +8,8 @@ The finished product, ready to try, with sample people, items and loans. It is t
 
 Anyone with a GitHub account can do this. Nothing is installed on your computer.
 
-1. Press the button above. You can also choose the branch `product-demo` on GitHub.
-2. Press **Code**, then **Codespaces**, then **Create codespace on product-demo**. The button does this step for you.
+1. Press the button above.
+2. On the page that opens, press **Create codespace**. Without the button: choose the branch `product-demo` on GitHub, then press **Code**, **Codespaces**, **Create codespace on product-demo**.
 3. Wait. The first start takes several minutes, because everything is downloaded and built. The terminal says "ResourceHub is ready".
 4. Open the **PORTS** tab and open port **8000**. Port **8025** is the inbox with the demo's email.
 
