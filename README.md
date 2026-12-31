@@ -4,6 +4,8 @@ An illustrated website about system design. It builds an app that lends a drill 
 
 This branch, `challenge-walkthrough`, holds only the website.
 
+To run the app that this website describes, use the branch [`product-demo`](https://github.com/mind-bo/resource-hub/tree/product-demo).
+
 ## Give feedback
 
 I'm glad about every kind: a passage that lost you, a mistake, a picture that doesn't work on your phone, or a different solution you would have chosen.
