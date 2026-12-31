@@ -2,7 +2,7 @@
 
 An illustrated website about system design. It builds an app that lends a drill to a neighbor, 22 times. It starts as one small program and ends as twenty that work together, and each version exists because the one before it failed.
 
-This branch, `challenge-walkthrough`, holds only the website.
+This branch, `challenge-walkthrough`, holds only the [walkthrough-website](https://mind-bo.github.io/resource-hub/).
 
 To run the app that this website describes, use the branch [`product-demo`](https://github.com/mind-bo/resource-hub/tree/product-demo).
 
