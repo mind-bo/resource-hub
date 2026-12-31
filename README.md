@@ -4,10 +4,12 @@ The finished product, ready to try, with sample people, items and loans. It is t
 
 ## Open it in GitHub Codespaces
 
-Anyone who can read this repository can do this. Nothing is installed on your computer.
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/mind-bo/resource-hub/tree/product-demo?quickstart=1)
 
-1. On GitHub, choose the branch `product-demo`.
-2. Press **Code**, then **Codespaces**, then **Create codespace on product-demo**.
+Anyone with a GitHub account can do this. Nothing is installed on your computer.
+
+1. Press the button above. You can also choose the branch `product-demo` on GitHub.
+2. Press **Code**, then **Codespaces**, then **Create codespace on product-demo**. The button does this step for you.
 3. Wait. The first start takes several minutes, because everything is downloaded and built. The terminal says "ResourceHub is ready".
 4. Open the **PORTS** tab and open port **8000**. Port **8025** is the inbox with the demo's email.
 
@@ -20,6 +22,15 @@ If the demo did not start by itself, run `bash .devcontainer/start.sh` in the te
 ## Or run it on your own computer
 
 You need [Docker Desktop](https://www.docker.com/products/docker-desktop), about 4 GB of free memory, and the ports 8000 and 8025.
+
+Get the files with Git. You can also press **Code**, then **Download ZIP** on this branch, and unpack the file.
+
+```
+git clone -b product-demo https://github.com/mind-bo/resource-hub.git
+cd resource-hub
+```
+
+Start Docker Desktop. Then start the demo from that folder:
 
 - **Windows:** double-click `1 Start.bat`. [READ ME FIRST.txt](READ%20ME%20FIRST.txt) explains the other files.
 - **Mac and Linux:** run `bash .devcontainer/start.sh`, then open http://localhost:8000.
